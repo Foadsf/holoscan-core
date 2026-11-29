@@ -1,6 +1,6 @@
 foreach(t test_capture test_sensing test_sweep test_tsdf)
   add_executable(${t} ${t}.cpp)
-  target_link_libraries(${t} PRIVATE scan3d_core)
+  target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 

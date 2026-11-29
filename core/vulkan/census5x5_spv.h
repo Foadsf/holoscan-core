@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace scan3d_vk_spv {
+namespace holoscan_core_vk_spv {
 
 static const uint32_t kCensus5x5[] = {
     0x07230203, 0x00010000, 0x000d000b, 0x000000eb, 0x00000000, 0x00020011,
@@ -141,4 +141,4 @@ static const uint32_t kCensus5x5[] = {
 };
 static const size_t kCensus5x5Words = sizeof(kCensus5x5) / sizeof(kCensus5x5[0]);
 
-}  // namespace scan3d_vk_spv
+}  // namespace holoscan_core_vk_spv

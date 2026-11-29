@@ -1,5 +1,5 @@
 // Bounded producer/consumer capture sink: camera and IMU threads enqueue, one writer thread drives the
-// core's C API (s3d_capture_*). Producers never block: a full queue drops and counts.
+// core's C API (hsc_capture_*). Producers never block: a full queue drops and counts.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -12,9 +12,9 @@
 #include <thread>
 #include <vector>
 
-#include "scan3d/capture.hpp"
+#include "holoscan_core/capture.hpp"
 
-namespace s3d_app {
+namespace hsc_app {
 
 uint64_t boottime_ns();  // CLOCK_BOOTTIME == SystemClock.elapsedRealtimeNanos()
 
@@ -28,7 +28,7 @@ public:
     // header128: encoded FrameHeaderV1. plane: Y plane with row_stride bytes per row (copied compact).
     bool offer_frame(const uint8_t* header128, const uint8_t* plane, size_t plane_capacity, int width,
                      int height, int row_stride, int pixel_stride, uint64_t arrival_ns);
-    void offer_sensor(const scan3d::SensorEventV1& e, uint64_t arrival_ns);
+    void offer_sensor(const holoscan_core::SensorEventV1& e, uint64_t arrival_ns);
     // Drains the queues, writes stats.json into the file and closes it. Returns the stats as JSON.
     std::string close(bool* ok);
 
@@ -38,7 +38,7 @@ private:
         uint64_t arrival_ns = 0;
     };
     struct Sensor {
-        scan3d::SensorEventV1 e;
+        holoscan_core::SensorEventV1 e;
         uint64_t arrival_ns;
     };
     void writer_loop();
@@ -60,4 +60,4 @@ private:
         sensor_dropped_{0}, write_errors_{0};
 };
 
-}  // namespace s3d_app
+}  // namespace hsc_app

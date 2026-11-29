@@ -1,23 +1,23 @@
-# Capture format (MCAP profile `scan3d`)
+# Capture format (MCAP profile `holoscan_core`)
 
-A scan is one [MCAP](https://mcap.dev) file written on the phone by the C++ core (`core/src/capture.cpp`, `core/src/mcap_writer.cpp`) and read on the host by `python/scan3d/mcapio.py`. The Python writer produces byte-identical files (tested in `python/tests/test_capture_io.py`), and any MCAP reader can open the file, list its channels and dump messages.
+A scan is one [MCAP](https://mcap.dev) file written on the phone by the C++ core (`core/src/capture.cpp`, `core/src/mcap_writer.cpp`) and read on the host by `python/holoscan_core/mcapio.py`. The Python writer produces byte-identical files (tested in `python/tests/test_capture_io.py`), and any MCAP reader can open the file, list its channels and dump messages.
 
 ## Records
 
 | Record | Content |
 |---|---|
-| Header | profile `scan3d`, library `android-3dscan <version>` |
-| Schema | `scan3d.FrameV1` and `scan3d.SensorEventV1`, encoding `scan3d-c-struct`; the schema data is a plain-text description of the layout below |
-| Channel | `/camera/<id>/image` per camera, `/sensor/<name>` per Android sensor type (`/sensor/gyroscope_uncalibrated`, `/sensor/accelerometer`, unknown types as `/sensor/type_<n>`), message encoding `scan3d-le` |
+| Header | profile `holoscan_core`, library `holoscan-core <version>` |
+| Schema | `holoscan_core.FrameV1` and `holoscan_core.SensorEventV1`, encoding `holoscan-core-c-struct`; the schema data is a plain-text description of the layout below |
+| Channel | `/camera/<id>/image` per camera, `/sensor/<name>` per Android sensor type (`/sensor/gyroscope_uncalibrated`, `/sensor/accelerometer`, unknown types as `/sensor/type_<n>`), message encoding `holoscan-core-le` |
 | Message | log time = frame `t_sensor_ns` or `SensorEvent.timestamp`; publish time = arrival time |
 | Attachment `device.json` | phone model, Android version, every camera's characteristics (sizes, orientation, facing, timestamp source, intrinsics if published), sensor list |
 | Attachment `session.json` | the scan parameters and the controls actually applied (AE/AF lock outcome, exposure, ISO) |
 | Attachment `stats.json` | frames, sensor events, drops, queue overflows, write errors |
-| Metadata `scan3d` | `run_id` |
+| Metadata `holoscan_core` | `run_id` |
 
 All integers and floats are little-endian. Timestamps are signed 64-bit nanoseconds on `CLOCK_BOOTTIME` when the camera reports `SENSOR_INFO_TIMESTAMP_SOURCE = REALTIME`.
 
-## `scan3d.FrameV1` (128-byte header + payload)
+## `holoscan_core.FrameV1` (128-byte header + payload)
 
 | Offset | Type | Field | Notes |
 |---|---|---|---|
@@ -44,7 +44,7 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 | 112 | i64 | t_arrival_ns | `elapsedRealtimeNanos()` on arrival; diagnostics only |
 | 120 | — | reserved | zero |
 
-## `scan3d.SensorEventV1` (40 bytes)
+## `holoscan_core.SensorEventV1` (40 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -56,14 +56,14 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 ## Compatibility rules
 
 - A reader rejects a frame whose magic or version it does not know, and skips channels whose schema it does not know.
-- New fields go into the reserved bytes or a new schema version (`scan3d.FrameV2`); offsets of existing fields never move.
+- New fields go into the reserved bytes or a new schema version (`holoscan_core.FrameV2`); offsets of existing fields never move.
 - Frame and sensor messages are written in arrival order. Readers sort by log time.
 
-## Reconstruction outputs (`scan3d recon -o DIR`)
+## Reconstruction outputs (`holoscan-core recon -o DIR`)
 
 | File | Content |
 |---|---|
 | `trajectory.tum` | `t_s tx ty tz qx qy qz qw` per frame anchor (mid-exposure of the middle row), metric, gravity along −z |
-| `recon.json` | schema `scan3d.recon/1`: intrinsics and their source, `t_d`, gyro and accel bias, scale, gravity, BA statistics, dense statistics |
+| `recon.json` | schema `holoscan_core.recon/1`: intrinsics and their source, `t_d`, gyro and accel bias, scale, gravity, BA statistics, dense statistics |
 | `points.ply` | dense point cloud (binary little-endian PLY) |
 | `mesh.ply` | TSDF mesh (marching tetrahedra) |

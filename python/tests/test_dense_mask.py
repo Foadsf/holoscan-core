@@ -2,7 +2,7 @@
 mask keeps textured pixels (plus the grow margin) while dropping flat, noisy ones."""
 import numpy as np
 
-from scan3d.dense import image_noise, texture_mask
+from holoscan_core.dense import image_noise, texture_mask
 
 
 def test_noise_and_texture_mask():

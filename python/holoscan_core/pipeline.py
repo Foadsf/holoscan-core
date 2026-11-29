@@ -194,7 +194,7 @@ def write_tum(path: Path, t_ns: np.ndarray, R: np.ndarray, p: np.ndarray) -> Non
 
 
 def recon_summary(pr: PoseResult) -> dict:
-    return {"schema": "scan3d.recon/1", "camera_id": pr.camera_id,
+    return {"schema": "holoscan_core.recon/1", "camera_id": pr.camera_id,
             "intrinsics": {"fx": pr.intr.fx, "fy": pr.intr.fy, "cx": pr.intr.cx, "cy": pr.intr.cy,
                            "source": pr.intr.source, "dist_opencv_k1k2p1p2k3": pr.intr.dist.tolist(),
                            "dist_source": pr.intr.dist_source},

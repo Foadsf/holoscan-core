@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "io.github.foadsf.scan3d"
+    namespace = "io.github.foadsf.holoscan"
     compileSdk {
         version = release(37) { minorApiLevel = 0 }
     }
@@ -12,7 +12,7 @@ android {
     ndkVersion = "26.1.10909125"
 
     defaultConfig {
-        applicationId = "io.github.foadsf.scan3d"
+        applicationId = "io.github.foadsf.holoscan"
         minSdk = 21
         targetSdk = 35
         versionCode = 2

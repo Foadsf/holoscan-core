@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "scan3d/capture.hpp"
+#include "holoscan_core/capture.hpp"
 
 #include <cstring>
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 template <typename T>
@@ -20,7 +20,7 @@ T get(const uint8_t* base, size_t off) {
 }  // namespace
 
 const char* const kFrameSchemaText =
-    "# scan3d.FrameV1: little-endian, 128-byte header then payload_bytes of pixels\n"
+    "# holoscan_core.FrameV1: little-endian, 128-byte header then payload_bytes of pixels\n"
     "u32 magic=0x46443353 @0; u16 version=1 @4; u16 header_size=128 @6\n"
     "i64 t_sensor_ns @8; i64 exposure_ns @16; i64 frame_duration_ns @24; i64 rolling_shutter_skew_ns @32\n"
     "i64 frame_number @40; i32 iso @48; f32 focus_distance_diopters @52; f32 focal_length_mm @56\n"
@@ -30,7 +30,7 @@ const char* const kFrameSchemaText =
     "i64 t_arrival_ns @112; u8[8] reserved @120\n";
 
 const char* const kSensorSchemaText =
-    "# scan3d.SensorEventV1: little-endian, 40 bytes\n"
+    "# holoscan_core.SensorEventV1: little-endian, 40 bytes\n"
     "i64 t_ns @0; i32 type @8 (android.hardware.Sensor TYPE_*); i32 accuracy @12; f32 values[6] @16\n";
 
 void encode_frame_header(const FrameHeaderV1& h, uint8_t out[kFrameHeaderBytes]) {
@@ -134,7 +134,7 @@ bool CaptureWriter::open(const std::string& path, const std::string& library, co
     sensor_schema_ = mcap_.add_schema(kSensorSchemaName, kSchemaEncoding, kSensorSchemaText);
     mcap_.add_attachment("device.json", "application/json", create_time_ns, create_time_ns, device_json);
     mcap_.add_attachment("session.json", "application/json", create_time_ns, create_time_ns, session_json);
-    mcap_.add_metadata("scan3d", metadata);
+    mcap_.add_metadata("holoscan_core", metadata);
     return frame_schema_ != 0 && sensor_schema_ != 0 && !mcap_.failed();
 }
 
@@ -176,4 +176,4 @@ bool CaptureWriter::close(const std::string& stats_json, uint64_t time_ns) {
     return mcap_.close();
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
@@ -43,7 +43,7 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
     volatile boolean awbLockSeen;
     /**
      * Frames whose predicted motion blur exceeds this many pixels count as blurry in the HUD and report. Must equal
-     * the host's keyframe threshold (python/scan3d/blur.py BLUR_THRESHOLD_PX) so phone and host agree on "blurry".
+     * the host's keyframe threshold (python/holoscan_core/blur.py BLUR_THRESHOLD_PX) so phone and host agree on "blurry".
      */
     static final float BLUR_PX_LIMIT = 1.0f;
 

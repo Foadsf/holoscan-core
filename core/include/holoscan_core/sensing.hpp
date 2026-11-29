@@ -1,11 +1,11 @@
-// android-3dscan: capture-time sensing helpers — rolling-shutter row time, OIS-shifted projection,
+// holoscan-core: capture-time sensing helpers — rolling-shutter row time, OIS-shifted projection,
 // gyro blur gate, keyframe selection, co-located flash photometric stereo, stereo disparity bounds.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>
 
-namespace scan3d {
+namespace holoscan_core {
 
 // Time at which image row `row` (0..height-1) started exposing, given the first-row timestamp and the
 // first-to-last-row readout skew. Monotone in row; equals t0 at row 0 and t0 + skew at the last row.
@@ -71,4 +71,4 @@ private:
 // Returns false when the light vectors are degenerate. n is unit length, rho >= 0.
 bool photometric_normal(const double* s, double a, const double (*l)[3], int K, double n[3], double* rho);
 
-}  // namespace scan3d
+}  // namespace holoscan_core

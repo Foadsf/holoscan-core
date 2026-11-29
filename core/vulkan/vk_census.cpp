@@ -8,7 +8,7 @@
 
 #include "census5x5_spv.h"
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 std::string ver_str(uint32_t v) {
@@ -75,7 +75,7 @@ bool VkCensus::Impl::make_instance(std::string* err) {
   }
   VkApplicationInfo app{};
   app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-  app.pApplicationName = "scan3d_vk";
+  app.pApplicationName = "holoscan_core_vk";
   app.apiVersion = VK_API_VERSION_1_0;
   VkInstanceCreateInfo ci{};
   ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -88,7 +88,7 @@ bool VkCensus::Impl::make_instance(std::string* err) {
 #define X(name)                                                                      \
   f.name = reinterpret_cast<PFN_##name>(gipa(inst, #name));                          \
   if (!f.name) return vk_fail(err, std::string("missing Vulkan entry point ") + #name);
-  SCAN3D_VK_FNS(X)
+  HOLOSCAN_CORE_VK_FNS(X)
 #undef X
   return true;
 }
@@ -152,8 +152,8 @@ bool VkCensus::Impl::make_device(std::string* err) {
 bool VkCensus::Impl::make_pipeline(std::string* err) {
   VkShaderModuleCreateInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-  si.codeSize = scan3d_vk_spv::kCensus5x5Words * sizeof(uint32_t);
-  si.pCode = scan3d_vk_spv::kCensus5x5;
+  si.codeSize = holoscan_core_vk_spv::kCensus5x5Words * sizeof(uint32_t);
+  si.pCode = holoscan_core_vk_spv::kCensus5x5;
   VkResult r = f.vkCreateShaderModule(dev, &si, nullptr, &shader);
   if (r != VK_SUCCESS) return vk_fail(err, "vkCreateShaderModule failed", r);
   VkDescriptorSetLayoutBinding b[2]{};
@@ -266,4 +266,4 @@ bool VkCensus::run(const uint8_t* img, int w, int h, int stride, uint32_t* out, 
 std::string VkCensus::device_name() const { return impl_->props.deviceName; }
 std::string VkCensus::api_version() const { return ver_str(impl_->props.apiVersion); }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

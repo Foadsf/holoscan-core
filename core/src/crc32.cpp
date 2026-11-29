@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "scan3d/crc32.hpp"
+#include "holoscan_core/crc32.hpp"
 
 #include <array>
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 std::array<uint32_t, 256> make_table() {
@@ -26,4 +26,4 @@ uint32_t crc32_update(uint32_t crc, const void* data, size_t n) {
     return c ^ 0xFFFFFFFFu;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

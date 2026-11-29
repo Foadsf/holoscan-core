@@ -1,8 +1,8 @@
-"""Behaviour model of the android-3dscan app on the sim3d digital twin (entry point ``sim3d.twin.apps``).
+"""Behaviour model of the holoscan-core app on the sim3d digital twin (entry point ``sim3d.twin.apps``).
 
 Same intents, file names and report fields as android/app (ScanActivity):
 
-    am start -n io.github.foadsf.scan3d/.ScanActivity --es action scan --es run_id R [--ei duration_ms 6000] \
+    am start -n io.github.foadsf.holoscan/.ScanActivity --es action scan --es run_id R [--ei duration_ms 6000] \
         [--ei width 320 --ei height 240] [--ei fps 30] [--ei orbit_ms 20000] [--es camera 0] [--ei t_d_us 3000] \
         [--ei seed 7] [--ei render_workers 0]
 
@@ -11,7 +11,7 @@ its CPU ray tracer costs ~3 s per frame per core at that size (see docs/SPEC_DEV
 independent, so they render in worker processes (`render_workers`, 0 = all cores but two; output is identical
 to serial rendering because each frame's noise is seeded by its index).
 
-writes ``files/scan_<run>.mcap`` and ``files/report_<run>.json`` (schema scan3d.report/1). The frames and IMU
+writes ``files/scan_<run>.mcap`` and ``files/report_<run>.json`` (schema holoscan_core.report/1). The frames and IMU
 come from sim3d's physics: a handheld helical orbit with tremor, a rolling-shutter ray-traced camera, CMOS
 noise and an IMU with bias, noise, misalignment and quantisation. Like the SM-N950F, the frame headers carry
 no intrinsics (no LENS_INTRINSIC_CALIBRATION); reconstruction gets them from a rig profile.
@@ -85,7 +85,7 @@ def build_sim(p: dict[str, Any]):
                      distortion_model="PINHOLE", fps=float(p["fps"]), rolling_shutter_s=p["rolling_shutter_s"],
                      exposure_s=p["exposure_s"])
     cfg = ExperimentConfig(
-        name="scan3d_twin", backend="tier1_cpu", master_seed=p["seed"],
+        name="holoscan_core_twin", backend="tier1_cpu", master_seed=p["seed"],
         rig=RigConfig(name="sm-n950f-wide", cameras=(cam,), imu=ImuSpec(rate_hz=p["imu_rate_hz"])),
         trajectory=TrajectoryConfig(pattern="helical_orbit", duration_s=max(p["orbit_s"], p["duration_s"] + 0.6),
                                     radius_m=0.40,
@@ -108,7 +108,7 @@ def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
     physical_ids = entry.get("physical_ids") or []
     if not isinstance(chars, dict):
         chars = {}
-    return {"schema": "scan3d.device/1", "manufacturer": dev.get("manufacturer"), "model": dev.get("model"),
+    return {"schema": "holoscan_core.device/1", "manufacturer": dev.get("manufacturer"), "model": dev.get("model"),
             "sdk_int": dev.get("sdk_int"), "abis": dev.get("abis", []),
             "cameras": {p["camera"]: {
                 "facing": {0: "front", 1: "back", 2: "external"}.get(chars.get("android.lens.facing", 1), "back"),
@@ -249,7 +249,7 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
                   to_boot) -> dict[str, Any]:
     exp_ns, ro_ns = int(p["exposure_s"] * 1e9), int(p["rolling_shutter_s"] * 1e9)
     create_ns = int(to_boot(np.array([frames[0][0] - 0.2]))[0])
-    w = CaptureWriter(path_host, f"scan3d-twin/{__version__}", json.dumps(dev), json.dumps(session), create_ns,
+    w = CaptureWriter(path_host, f"holoscan-core-twin/{__version__}", json.dumps(dev), json.dumps(session), create_ns,
                       {"run_id": run_id})
     msgs: list[tuple[int, int, Any]] = []
     t_ns = to_boot(imu["t_ns"] * 1e-9)
@@ -288,11 +288,11 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
 
 class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
     package = PACKAGE
-    label = "3D Scan"
+    label = "HoloScan Core"
 
     def report(self, run_id: str, body: dict[str, Any]) -> str:
         path = posixpath.join(self.files_dir, f"report_{run_id}.json")
-        body = {"schema": "scan3d.report/1", "run_id": run_id, "app_version": __version__, **body,
+        body = {"schema": "holoscan_core.report/1", "run_id": run_id, "app_version": __version__, **body,
                 "sim3d_twin": {"twin": True, "profile": self.device.profile.root.name,
                                "physics": "sim3d tier1_cpu raycaster + synthesize_imu"}}
         self.device.vfs.write(path, (json.dumps(body, indent=2) + "\n").encode())
@@ -302,7 +302,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         ex = intent.extras
         action = str(ex.get("action", "ui"))
         if action == "ui":
-            self.log("I", "Scan3D", "scan UI shown; waiting for an action intent")
+            self.log("I", "HoloScan", "scan UI shown; waiting for an action intent")
             self.stop_event.wait()
             return
         run_id = str(ex.get("run_id") or time.strftime("%H%M%S-twin"))
@@ -317,14 +317,14 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
             self.scan(run_id, p)
         else:
             self.report(run_id, {"action": action, "status": "error", "errors": [f"unknown action {action}"]})
-        self.log("I", "Scan3D", f"{action} {run_id} done")
+        self.log("I", "HoloScan", f"{action} {run_id} done")
 
     def scan(self, run_id: str, p: dict[str, Any]) -> None:
         if p["camera"] not in self.device.camera_ids():
             self.report(run_id, {"action": "scan", "status": "error", "errors": [f"no camera {p['camera']}"]})
             return
         t_wall = time.time()
-        self.log("I", "Scan3D", f"scan {run_id}: {p['width']}x{p['height']} {p['fps']} fps {p['duration_s']} s")
+        self.log("I", "HoloScan", f"scan {run_id}: {p['width']}x{p['height']} {p['fps']} fps {p['duration_s']} s")
         out = render_scan(p, stop=self.stop_event.is_set)
         if out is None:
             return
@@ -336,7 +336,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
             return (base_ns + np.round((np.asarray(t_s) - t_ref) * 1e9)).astype(np.int64)
 
         dev = device_json(self, p)
-        session = {"schema": "scan3d.session/1", "run_id": run_id, "camera_id": p["camera"], "width": p["width"],
+        session = {"schema": "holoscan_core.session/1", "run_id": run_id, "camera_id": p["camera"], "width": p["width"],
                    "height": p["height"], "target_fps": p["fps"], "duration_ms": int(p["duration_s"] * 1000),
                    "controls": {"ae_lock": True, "af_lock": True, "awb_lock": True, "ois": "off",
                                 "noise_reduction": "off", "edge": "off",

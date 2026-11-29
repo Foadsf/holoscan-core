@@ -8,10 +8,10 @@
 #include <vector>
 
 #include "check.hpp"
-#include "scan3d/capture.hpp"
-#include "scan3d/crc32.hpp"
+#include "holoscan_core/capture.hpp"
+#include "holoscan_core/crc32.hpp"
 
-using namespace scan3d;
+using namespace holoscan_core;
 
 namespace {
 
@@ -25,7 +25,7 @@ T rd(const std::vector<uint8_t>& b, size_t off) {
 std::string write_sample(const std::string& dir) {
     const std::string path = dir + "/test_capture.mcap";
     CaptureWriter w;
-    CHECK(w.open(path, "android-3dscan-test", "{\"model\":\"test\"}", "{\"cameras\":[]}", 1000, {{"run_id", "t1"}}));
+    CHECK(w.open(path, "holoscan-core-test", "{\"model\":\"test\"}", "{\"cameras\":[]}", 1000, {{"run_id", "t1"}}));
     std::vector<uint8_t> px(16 * 8);
     for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * 7);
     for (int k = 0; k < 3; ++k) {

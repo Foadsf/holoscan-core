@@ -4,8 +4,8 @@ Rules for AI agents (and humans) changing this repository.
 
 ## Contracts that must not drift
 
-- **Capture format** ([docs/FORMAT.md](docs/FORMAT.md)): the C++ writer (`core/src/capture.cpp`), the Python writer/reader (`python/scan3d/mcapio.py`) and the app must agree byte for byte; `python/tests/test_capture_io.py` checks it. Never move an existing field; add fields in the reserved bytes or a new schema version.
-- **App intents and report** (`scan3d.report/1`): the app (`android/app/src/main/java/io/github/foadsf/scan3d/`) and its twin model (`python/scan3d/twin_app.py`) take the same extras, write the same file names and report fields, and use the same default parameters (except the twin's render size). Change both in the same commit.
+- **Capture format** ([docs/FORMAT.md](docs/FORMAT.md)): the C++ writer (`core/src/capture.cpp`), the Python writer/reader (`python/holoscan_core/mcapio.py`) and the app must agree byte for byte; `python/tests/test_capture_io.py` checks it. Never move an existing field; add fields in the reserved bytes or a new schema version.
+- **App intents and report** (`holoscan_core.report/1`): the app (`android/app/src/main/java/io/github/foadsf/holoscan/`) and its twin model (`python/holoscan_core/twin_app.py`) take the same extras, write the same file names and report fields, and use the same default parameters (except the twin's render size). Change both in the same commit.
 - **Units, frames and gates** ([docs/UNITS.md](docs/UNITS.md)): the gates were fixed before the first evaluated run. Do not relax them to make a result pass; fix the cause or report the failure.
 
 ## Testing against the twin
@@ -18,7 +18,7 @@ Rules for AI agents (and humans) changing this repository.
 ## Checks before committing
 
 ```sh
-cmake -S core -B build/core -DSCAN3D_VULKAN=OFF && cmake --build build/core --config Release && ctest --test-dir build/core -C Release
+cmake -S core -B build/core -DHOLOSCAN_CORE_VULKAN=OFF && cmake --build build/core --config Release && ctest --test-dir build/core -C Release
 ruff check --select F,E9 python
 python -m pytest -q python/tests -m "not twin"
 cd android && ./gradlew assembleDebug        # when android/ changed

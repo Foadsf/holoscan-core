@@ -7,7 +7,7 @@
 #include "check.hpp"
 #include "synth.hpp"
 
-using namespace scan3d;
+using namespace holoscan_core;
 
 int main(int argc, char** argv) {
     const double c[3] = {0.0, 0.0, 0.5}, radius = 0.1, voxel = 0.004;

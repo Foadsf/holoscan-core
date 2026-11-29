@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "android-3dscan"
+rootProject.name = "holoscan-core"
 include(":app")

@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.Manifest;
 import android.content.Context;
@@ -19,7 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** The scan3d actions probe, selftest and scan: each ends by writing report_<run>.json atomically. */
+/** The holoscan_core actions probe, selftest and scan: each ends by writing report_<run>.json atomically. */
 final class ScanRunner {
     private static final int FRAME_SLOTS = 12;
     private static final int SENSOR_QUEUE = 16384;
@@ -49,9 +49,9 @@ final class ScanRunner {
         }
         try {
             File out = Report.write(dir, p.runId, report);
-            android.util.Log.i("Scan3D", "report " + out + " status=" + report.optString("status"));
+            android.util.Log.i("HoloScan", "report " + out + " status=" + report.optString("status"));
         } catch (IOException e) {
-            android.util.Log.e("Scan3D", "report write failed", e);
+            android.util.Log.e("HoloScan", "report write failed", e);
         }
         return report;
     }
@@ -249,7 +249,7 @@ final class ScanRunner {
 
     private JSONObject session(ScanParams p, String id, CameraCapture cam) {
         JSONObject s = new JSONObject();
-        Report.put(s, "schema", "scan3d.session/1");
+        Report.put(s, "schema", "holoscan_core.session/1");
         Report.put(s, "run_id", p.runId);
         Report.put(s, "camera_id", id);
         Report.put(s, "width", cam.size().getWidth());

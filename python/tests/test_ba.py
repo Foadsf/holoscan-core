@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 from synth_scene import K, scene
 
-from scan3d.scale import IntraFrameMotion, _Bilinear, estimate_scale
-from scan3d.sfm import _Problem, bundle_adjust, linear_init, position_covariance, triangulate
-from scan3d.tracks import Tracks
-from scan3d.viba import _preintegrated, _VIProblem, vi_bundle_adjust
+from holoscan_core.scale import IntraFrameMotion, _Bilinear, estimate_scale
+from holoscan_core.sfm import _Problem, bundle_adjust, linear_init, position_covariance, triangulate
+from holoscan_core.tracks import Tracks
+from holoscan_core.viba import _preintegrated, _VIProblem, vi_bundle_adjust
 
 
 def _fd_check(prob, x, cols, steps, tol):

@@ -1,9 +1,9 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.content.Intent;
 import android.os.Bundle;
 
-/** Intent extras of the scan actions (same names as python/scan3d/twin_app.py). */
+/** Intent extras of the scan actions (same names as python/holoscan_core/twin_app.py). */
 final class ScanParams {
     final String action;
     final String runId;

@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-PKG = "io.github.foadsf.scan3d"
+PKG = "io.github.foadsf.holoscan"
 FILES = f"/storage/emulated/0/Android/data/{PKG}/files"
 
 
@@ -69,7 +69,7 @@ def run_e2e(a) -> int:
     t0 = time.time()
     summary = recon(out / "scan.mcap", out / "recon", a.profile)
     ev = evaluate_dir(out / "recon", out / "gt.npz")
-    result = {"schema": "scan3d.e2e/1", "sim3d_twin": rep.get("sim3d_twin", True), "run_id": a.run_id,
+    result = {"schema": "holoscan_core.e2e/1", "sim3d_twin": rep.get("sim3d_twin", True), "run_id": a.run_id,
               "params": {"duration_ms": a.duration_ms, "width": a.width, "height": a.height, "fps": a.fps,
                          "seed": a.seed},
               "recon_wall_s": round(time.time() - t0, 1), "recon": summary, **ev}

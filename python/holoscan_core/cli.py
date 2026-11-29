@@ -1,4 +1,4 @@
-"""scan3d command line: inspect | recon | evaluate | twin-e2e.
+"""holoscan-core command line: inspect | recon | evaluate | twin-e2e.
 
 Exit codes: 0 pass / success, 1 gate failed, 2 usage or input error, 3 inconclusive (missing data)."""
 from __future__ import annotations
@@ -53,8 +53,8 @@ def cmd_twin_e2e(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="scan3d", description=__doc__)
-    ap.add_argument("--version", action="version", version=f"scan3d {__version__}")
+    ap = argparse.ArgumentParser(prog="holoscan-core", description=__doc__)
+    ap.add_argument("--version", action="version", version=f"holoscan_core {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("inspect", help="summarise and CRC-check a capture")
     p.add_argument("capture")
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return a.fn(a)
     except (FileNotFoundError, ValueError) as e:
-        print(f"scan3d: error: {e}", file=sys.stderr)
+        print(f"holoscan_core: error: {e}", file=sys.stderr)
         return 2
 
 

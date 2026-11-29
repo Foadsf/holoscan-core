@@ -1,4 +1,4 @@
-// android-3dscan: the capture contract (docs/FORMAT.md) — fixed little-endian message layouts and the
+// holoscan-core: the capture contract (docs/FORMAT.md) — fixed little-endian message layouts and the
 // MCAP capture writer used on the phone and by the desktop tests.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
@@ -7,15 +7,15 @@
 #include <map>
 #include <string>
 
-#include "scan3d/mcap_writer.hpp"
+#include "holoscan_core/mcap_writer.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
-constexpr const char* kCaptureProfile = "scan3d";
-constexpr const char* kSchemaEncoding = "scan3d-c-struct";
-constexpr const char* kMessageEncoding = "scan3d-le";
-constexpr const char* kFrameSchemaName = "scan3d.FrameV1";
-constexpr const char* kSensorSchemaName = "scan3d.SensorEventV1";
+constexpr const char* kCaptureProfile = "holoscan_core";
+constexpr const char* kSchemaEncoding = "holoscan-core-c-struct";
+constexpr const char* kMessageEncoding = "holoscan-core-le";
+constexpr const char* kFrameSchemaName = "holoscan_core.FrameV1";
+constexpr const char* kSensorSchemaName = "holoscan_core.SensorEventV1";
 
 // Pixel formats of the frame payload.
 enum PixelFormat : uint32_t { kPixY8 = 1 };
@@ -106,4 +106,4 @@ private:
     uint64_t frames_ = 0, sensor_events_ = 0;
 };
 
-}  // namespace scan3d
+}  // namespace holoscan_core

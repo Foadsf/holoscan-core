@@ -3,10 +3,10 @@ tremor), random points in front of the camera, observations projected at each ro
 position solved by fixed-point iteration), camera-IMU offset t_d, white pixel noise."""
 import numpy as np
 
-from scan3d.geom import distort_normalized
-from scan3d.imu import GyroIntegrator
-from scan3d.sfm import FrameTiming
-from scan3d.tracks import Tracks
+from holoscan_core.geom import distort_normalized
+from holoscan_core.imu import GyroIntegrator
+from holoscan_core.sfm import FrameTiming
+from holoscan_core.tracks import Tracks
 
 G_W = np.array([0.0, 0.0, -9.80665])
 TREMOR = [(5.9, 0.8e-3, 0.0), (7.5, 0.6e-3, 1.0), (10.3, 0.5e-3, 2.0)]  # Hz, metres, phase

@@ -13,7 +13,7 @@
 
 #include "native_capture.hpp"
 
-namespace s3d_app {
+namespace hsc_app {
 
 // Last ~2 s of gyro magnitudes (bias-corrected for the uncalibrated sensor), for the per-frame blur norm and
 // live telemetry. Written by the sensor thread, read by the camera and UI threads.
@@ -62,4 +62,4 @@ private:
     std::atomic<bool> failed_{false};
 };
 
-}  // namespace s3d_app
+}  // namespace hsc_app

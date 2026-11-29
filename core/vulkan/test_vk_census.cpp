@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Bit-exact parity of the Vulkan Census 5x5 against scan3d::census5x5 over many shapes.
+// Bit-exact parity of the Vulkan Census 5x5 against holoscan_core::census5x5 over many shapes.
 // Exit codes: 0 pass, 1 mismatch or Vulkan failure, 77 no Vulkan device (ctest SKIP_RETURN_CODE).
 // --inject-error flips one oracle bit; the run must then report a mismatch (negative control).
 #include <cstdint>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 #include "vk_census.hpp"
 
 namespace {
@@ -28,12 +28,12 @@ void fill(std::vector<uint8_t>& img, uint32_t seed, int mode) {
 }
 
 // Returns mismatch count (>=0) or -1 on a Vulkan failure.
-long run_shape(scan3d::VkCensus& vk, const Shape& sh, uint32_t seed, int mode, bool inject) {
+long run_shape(holoscan_core::VkCensus& vk, const Shape& sh, uint32_t seed, int mode, bool inject) {
   std::vector<uint8_t> img(static_cast<size_t>(sh.stride) * sh.h);
   fill(img, seed, mode);
   const size_t n = static_cast<size_t>(sh.w) * sh.h;
   std::vector<uint32_t> cpu(n), gpu(n, 0xdeadbeefu);
-  scan3d::census5x5(img.data(), sh.w, sh.h, sh.stride, cpu.data());
+  holoscan_core::census5x5(img.data(), sh.w, sh.h, sh.stride, cpu.data());
   if (inject) cpu[n / 2] ^= 1u;
   std::string err;
   if (!vk.run(img.data(), sh.w, sh.h, sh.stride, gpu.data(), &err)) {
@@ -60,13 +60,13 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--inject-error") == 0) inject = true;
     if (std::strcmp(argv[i], "--selftest") == 0) {  // prints the JSON the Android app consumes
       std::string json;
-      const bool ok = scan3d::vk_census_selftest(&json);
+      const bool ok = holoscan_core::vk_census_selftest(&json);
       std::printf("%s\n", json.c_str());
       return ok ? 0 : 77;
     }
   }
   std::string err;
-  std::unique_ptr<scan3d::VkCensus> vk = scan3d::VkCensus::create(&err);
+  std::unique_ptr<holoscan_core::VkCensus> vk = holoscan_core::VkCensus::create(&err);
   if (!vk) {
     std::printf("SKIP: no usable Vulkan device: %s\n", err.c_str());
     return 77;

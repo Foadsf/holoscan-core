@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 from synth_scene import K, scene
 
-from scan3d.geom import (Intrinsics, android_to_opencv_distortion, distort_normalized, resolve_intrinsics)
-from scan3d.sfm import bundle_adjust, linear_init
-from scan3d.tracks import Tracks
+from holoscan_core.geom import (Intrinsics, android_to_opencv_distortion, distort_normalized, resolve_intrinsics)
+from holoscan_core.sfm import bundle_adjust, linear_init
+from holoscan_core.tracks import Tracks
 
 DIST = np.array([0.20, -0.15, 0.0020, -0.0015, 0.0])   # OpenCV [k1, k2, p1, p2, k3]; ~25 px at the corners
 HDR = SimpleNamespace(width=640, height=480, fx=0.0, fy=0.0, cx=0.0, cy=0.0, focal_length_mm=0.0)

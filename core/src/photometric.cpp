@@ -2,9 +2,9 @@
 #include <algorithm>
 #include <cmath>
 
-#include "scan3d/sensing.hpp"
+#include "holoscan_core/sensing.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
 DisparityRange stereo_disparity_range(double f_px, double baseline_m, double z_min_m, double z_max_m) {
     DisparityRange r;
@@ -58,4 +58,4 @@ bool photometric_normal(const double* s, double a, const double (*l)[3], int K, 
     return true;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

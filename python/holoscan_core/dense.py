@@ -121,7 +121,7 @@ def depth_range(pr, i: int) -> tuple[float, float, float]:
 def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int = 96, min_agree: int = 2,
                 log=print) -> dict:
     if not native.available():
-        raise native.NativeUnavailable("dense stage needs the scan3d core library (set SCAN3D_LIB)")
+        raise native.NativeUnavailable("dense stage needs the holoscan_core core library (set HOLOSCAN_CORE_LIB)")
     meds = [depth_range(pr, i)[1] for i in range(len(pr.p_wc))]
     depth_med = float(np.median(meds))
     refs, sources = select_keyframes(pr, depth_med)
@@ -185,7 +185,7 @@ def write_glb(path: Path, V: np.ndarray, F: np.ndarray) -> bool:
     N = np.ascontiguousarray(N, dtype="<f4")
     pos, nrm, idx = V.tobytes(), N.tobytes(), F.tobytes()
     binary = pos + nrm + idx                                               # all lengths are multiples of 4
-    doc = {"asset": {"version": "2.0", "generator": "scan3d"},
+    doc = {"asset": {"version": "2.0", "generator": "holoscan_core"},
            "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "mode": 4}]}],
            "buffers": [{"byteLength": len(binary)}],

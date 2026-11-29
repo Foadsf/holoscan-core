@@ -44,13 +44,13 @@ def render(words):
              "#include <cstddef>",
              "#include <cstdint>",
              "",
-             "namespace scan3d_vk_spv {",
+             "namespace holoscan_core_vk_spv {",
              "",
              "static const uint32_t kCensus5x5[] = {"]
     for i in range(0, len(words), 6):
         lines.append("    " + ", ".join("0x%08x" % w for w in words[i:i + 6]) + ",")
     lines += ["};", "static const size_t kCensus5x5Words = sizeof(kCensus5x5) / sizeof(kCensus5x5[0]);",
-              "", "}  // namespace scan3d_vk_spv", ""]
+              "", "}  // namespace holoscan_core_vk_spv", ""]
     return "\n".join(lines)
 
 

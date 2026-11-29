@@ -22,7 +22,7 @@ jobs:
       - name: SPIR-V header matches the shader source
         run: python3 core/vulkan/compile_shaders.py --check
       - name: Configure
-        run: cmake -S core -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCAN3D_VULKAN=ON
+        run: cmake -S core -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOLOSCAN_CORE_VULKAN=ON
       - name: Build
         run: cmake --build build
       - name: Test on lavapipe (a skip is a failure)
@@ -44,7 +44,7 @@ jobs:
           glslc --version
           python3 core/vulkan/compile_shaders.py
           git diff --stat -- core/vulkan/census5x5_spv.h || true
-          cmake -S core -B build2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCAN3D_VULKAN=ON
+          cmake -S core -B build2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOLOSCAN_CORE_VULKAN=ON
           cmake --build build2
           ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
           export VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD"

@@ -8,9 +8,9 @@
 #include <limits>
 #include <vector>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 constexpr uint16_t kInvalidCost = 24 * 8;  // mean Hamming distance x 8, worst case
@@ -169,4 +169,4 @@ int filter_depth_consistency(const RowPoseView& ref, float* ref_depth, const Row
     return kept;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

@@ -1,12 +1,12 @@
 # Deviations from the source design
 
-android-3dscan started from two inputs: a design conversation ("Android Smartphone 3D Scanning Algorithms") and an MVP archive targeting one phone (`holoscan-core-mvp-sm-n970f.zip`, Samsung Galaxy Note10, Exynos 9825, arm64 only, API 31). This file lists where the implementation differs from them and why. Items marked **open** are known gaps.
+HoloScan Core started from three inputs: a design conversation ("Android Smartphone 3D Scanning Algorithms"), an MVP archive targeting one phone (`holoscan-core-mvp-sm-n970f.zip`, Samsung Galaxy Note10, Exynos 9825, arm64 only, API 31) and a platform-agnostic UI prototype. This file lists where the implementation differs from them and why. Items marked **open** are known gaps. [TRACEABILITY.md](TRACEABILITY.md) goes requirement by requirement.
 
 ## Scope and naming
 
 | Source | Here | Why |
 |---|---|---|
-| Name "HoloScan" | android-3dscan | "Holoscan" is NVIDIA's sensor-processing SDK; a FLOSS project should not collide with it |
+| Name "HoloScan" | Project "HoloScan Core"; Python package `holoscan_core`, command `holoscan-core`, app id `io.github.foadsf.holoscan` | NVIDIA's Holoscan SDK owns `holoscan` on PyPI and as a command; the suffixed names avoid a clash |
 | One phone (SM-N970F), arm64-v8a, API 31 | minSdk 21 (Android 5.0) to targetSdk 35, ABIs arm64-v8a, armeabi-v7a, x86, x86_64, 16 KB page aligned | The goal is as many Android versions and devices as possible, vendor and architecture agnostic |
 | `rig_profile.toml` | `profiles/*.json` | No TOML parser in the Python standard library before 3.11 and none in the NDK; JSON needs no dependency on either side |
 | Kotlin + WebView HUD + touch overlay | Java; the HUD is the UI prototype adapted as a local asset (`assets/scanner_ui.html`) in a WebView over the camera preview, fed by a JS bridge (telemetry every 200 ms, final report). A native status line and button replace it when the WebView is missing or too old (no CSS variables, Chromium < 49) | No Kotlin runtime or AndroidX dependency. The page is bundled and loads nothing remote, so the app still has no INTERNET permission |
@@ -57,9 +57,9 @@ android-3dscan started from two inputs: a design conversation ("Android Smartpho
 
 ## The twin is kinder than a phone
 
-The twin is a model of the phone's cameras, IMU and this app's capture behaviour (`python/scan3d/twin_app.py`), served over the adb protocol. It does not run Android and does not execute the APK: the installed APK is checked and stored, and the model writes the files the real app would write. The APK's own code runs only on emulators (CI) and phones. A twin pass shows that the reconstruction, file formats and host flows work end to end. It does not show the accuracy of a physical phone. In particular:
+The twin is a model of the phone's cameras, IMU and this app's capture behaviour (`python/holoscan_core/twin_app.py`), served over the adb protocol. It does not run Android and does not execute the APK: the installed APK is checked and stored, and the model writes the files the real app would write. The APK's own code runs only on emulators (CI) and phones. A twin pass shows that the reconstruction, file formats and host flows work end to end. It does not show the accuracy of a physical phone. In particular:
 
-- **Resolution**: `scan3d twin-e2e` renders 640×480 (CPU ray tracer); the app records 1280×720. At 320×240 the per-frame hand tremor (~0.9 px) falls below the tracking noise (~1.2 px), and the accelerometer scale comes out 12–17 % low.
+- **Resolution**: `holoscan-core twin-e2e` renders 640×480 (CPU ray tracer); the app records 1280×720. At 320×240 the per-frame hand tremor (~0.9 px) falls below the tracking noise (~1.2 px), and the accelerometer scale comes out 12–17 % low.
 - **Scene**: a textured synthetic object with ideal Lambertian shading; no specular highlights, no auto-exposure drift. The SM-N950F profile publishes no distortion, so the undistortion path is tested on synthetic data only.
 - **Motion**: a helical orbit (one loop in 20 s) with multi-sine tremor at 5.9–11.3 Hz; real hands are broadband and less regular.
 - **IMU**: modelled bias, noise, misalignment and scale; no temperature drift, no sensor-hub batching jitter.

@@ -1,5 +1,5 @@
 name: Device report
-description: Report how 3D Scan behaves on your phone (works, fails, or partly works)
+description: Report how HoloScan Core behaves on your phone (works, fails, or partly works)
 labels: [device]
 body:
   - type: markdown
@@ -36,4 +36,4 @@ body:
     id: notes
     attributes:
       label: What happened
-      description: Steps, what you expected, and any crash_*.txt from Android/data/io.github.foadsf.scan3d/files
+      description: Steps, what you expected, and any crash_*.txt from Android/data/io.github.foadsf.holoscan/files

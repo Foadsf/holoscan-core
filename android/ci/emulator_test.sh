@@ -2,12 +2,12 @@
 # Runs on the CI host against a booted emulator/device: install the APK, then selftest, probe and (API >= 24)
 # a short scan, polling report_<run>.json written by the app. Usage: emulator_test.sh <apk> [out-dir]
 # Reports live in the app's external files dir (internal files dir when no external storage is mounted); the app
-# also logs "report <path> status=<s>" to logcat (tag Scan3D).
+# also logs "report <path> status=<s>" to logcat (tag HoloScan).
 set -eu
 
 APK=$1
 OUT=${2:-ci-out}
-PKG=io.github.foadsf.scan3d
+PKG=io.github.foadsf.holoscan
 DIR=/sdcard/Android/data/$PKG/files
 mkdir -p "$OUT"
 
@@ -37,7 +37,7 @@ run_action() {
     fi
     i=$((i + 1)); sleep 1
   done
-  echo "timeout waiting for report_$run.json"; adb logcat -d -s Scan3D AndroidRuntime:E | tail -50
+  echo "timeout waiting for report_$run.json"; adb logcat -d -s HoloScan AndroidRuntime:E | tail -50
   return 1
 }
 
@@ -46,7 +46,7 @@ check() {
   python3 - "$1" "$2" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d.get("schema") == "scan3d.report/1", d
+assert d.get("schema") == "holoscan_core.report/1", d
 assert d["status"] == "ok", d.get("errors")
 assert eval(sys.argv[2]), (sys.argv[2], d)
 print("check ok:", sys.argv[2])
@@ -84,7 +84,7 @@ if [ "$API" -ge 24 ]; then
     exit 1
   fi
   ls -l "$F"
-  scan3d inspect "$OUT/scan_sc$API.mcap"
+  holoscan-core inspect "$OUT/scan_sc$API.mcap"
 else
   echo "scan skipped on API $API (< 24)"
 fi

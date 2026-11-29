@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>scan3d</title>
+<title>holoscan_core</title>
 <style>
 /* ===== 1. Tokens + themes (dark field / outdoor daylight) ===== */
 :root{
@@ -418,8 +418,8 @@ html.demo #toast-container{top:34px}
   }
   function store(k, v) {
     try {
-      if (v === undefined) { return window.localStorage.getItem("scan3d." + k); }
-      window.localStorage.setItem("scan3d." + k, String(v));
+      if (v === undefined) { return window.localStorage.getItem("holoscan_core." + k); }
+      window.localStorage.setItem("holoscan_core." + k, String(v));
     } catch (e) { /* storage may be unavailable */ }
     return null;
   }
@@ -691,8 +691,8 @@ html.demo #toast-container{top:34px}
       h += '<div class="card"><div class="card-header"><h2 class="card-title">Camera ' + esc(id) + "</h2>" + badge("info", c.facing === undefined || c.facing === null ? "facing ?" : String(c.facing)) + "</div>";
       h += chk("Hardware level", hwk, (hwk === "ok" ? "PASS " : (hwk === "bad" ? "FAIL " : "WARN ")) + hw, hw === "LEGACY" ? "LEGACY gives no manual sensor control guarantees" : "");
       h += chk("Timestamp source", tsk, (tsk === "ok" ? "PASS " : "WARN ") + ts, ts === "REALTIME" ? "Frame times share the sensor-event clock" : "Camera and IMU clock alignment is not guaranteed; estimate the offset");
-      h += chk("Intrinsics", hasK ? "ok" : "warn", hasK ? "PASS present" : "WARN missing", hasK ? "Factory intrinsic_calibration reported" : "No factory intrinsics: run scan3d calibrate");
-      h += chk("Lens distortion", hasD ? "ok" : "warn", hasD ? "PASS present" : "WARN missing", hasD ? "Distortion coefficients reported" : "Needs ChArUco calibration: scan3d calibrate");
+      h += chk("Intrinsics", hasK ? "ok" : "warn", hasK ? "PASS present" : "WARN missing", hasK ? "Factory intrinsic_calibration reported" : "No factory intrinsics: run holoscan-core calibrate");
+      h += chk("Lens distortion", hasD ? "ok" : "warn", hasD ? "PASS present" : "WARN missing", hasD ? "Distortion coefficients reported" : "Needs ChArUco calibration: holoscan-core calibrate");
       h += chk("Manual sensor", manual ? "ok" : "warn", manual ? "PASS" : "WARN", manual ? "Exposure and ISO can be locked" : "MANUAL_SENSOR not listed");
       h += '<div style="margin-top:8px" class="chips">';
       caps.forEach(function (x) { h += '<span class="chip">' + esc(x) + "</span>"; });
@@ -765,11 +765,11 @@ html.demo #toast-container{top:34px}
     h += '<div class="card" style="margin-top:14px"><div class="card-header"><h2 class="card-title">Reconstruct on the host</h2>' + badge("info", "Python / desktop") + "</div>";
     if (m) {
       h += '<div class="note">1. Pull the MCAP from the phone</div>' + cmdBlock('adb pull "' + m + '" .') +
-        '<div class="note" style="margin-top:10px">2. Run reconstruction</div>' + cmdBlock("scan3d reconstruct " + f + " --out out/");
+        '<div class="note" style="margin-top:10px">2. Run reconstruction</div>' + cmdBlock("holoscan-core reconstruct " + f + " --out out/");
     } else {
       h += '<div class="note">The report has no MCAP path, so there is nothing to pull.</div>';
     }
-    h += '<div class="note" style="margin-top:10px">Lens distortion missing on Inspect? Calibrate first:</div>' + cmdBlock("scan3d calibrate");
+    h += '<div class="note" style="margin-top:10px">Lens distortion missing on Inspect? Calibrate first:</div>' + cmdBlock("holoscan-core calibrate");
     h += "</div>";
     el.innerHTML = h;
     $$("[data-copy]", el).forEach(function (b) { b.onclick = function () { copyText(b.getAttribute("data-copy")); }; });
@@ -801,7 +801,7 @@ html.demo #toast-container{top:34px}
     var R = S.rig, tS = R.expMs / 1000, d = S.device, c = null, id = null;
     if (d && d.cameras) { var ks = Object.keys(d.cameras); if (ks.length) { id = ks[0]; c = d.cameras[id]; } }
     var ses = S.scan && S.scan.session ? S.scan.session : {};
-    // Same shape as profiles/*.json that `scan3d reconstruct --profile` reads; capture settings are not part of it.
+    // Same shape as profiles/*.json that `holoscan-core reconstruct --profile` reads; capture settings are not part of it.
     var w = num(ses.width), hgt = num(ses.height), model = d && d.model ? String(d.model) : "phone";
     var cams = {};
     cams[id || "0"] = {
@@ -811,8 +811,8 @@ html.demo #toast-container{top:34px}
     };
     return {
       name: model.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-      description: "Preview from the app (principal point assumed at the image centre). Profiles are applied on the host; replace with `scan3d calibrate` output for metric work.",
-      source: "scan3d app Rig & Calib sliders" + (c && c.timestamp_source ? "; camera timestamp source " + norm(c.timestamp_source, TS_NAMES) : ""),
+      description: "Preview from the app (principal point assumed at the image centre). Profiles are applied on the host; replace with `holoscan-core calibrate` output for metric work.",
+      source: "holoscan_core app Rig & Calib sliders" + (c && c.timestamp_source ? "; camera timestamp source " + norm(c.timestamp_source, TS_NAMES) : ""),
       cameras: cams
     };
   }
@@ -864,10 +864,10 @@ html.demo #toast-container{top:34px}
     } else if (p === "finishing" && el > 600) {
       p = demoSim.phase = "idle";
       var fr = Math.round(demoSim.dur / 1000 * 30);
-      window.scan3d.onReport(demoReport("scan", fr));
+      window.holoscan_core.onReport(demoReport("scan", fr));
     }
     if (p === "recording" || p === "finishing") { dm = demoSim.dur; if (rec === null) { rec = demoSim.dur; } }
-    window.scan3d.onTelemetry({
+    window.holoscan_core.onTelemetry({
       phase: p, gyro_hz: 200, w_rad_s: w, exposure_ms: 8.3, iso: 400, blur_px: (p === "recording" ? blur : 0.2),
       blur_limit_px: 1.5, blurry_frames: demoSim.blurry, preview: true, recording_ms: rec, duration_ms: dm, steady_threshold_rad_s: 0.05
     });
@@ -900,10 +900,10 @@ html.demo #toast-container{top:34px}
     if (action === "device_report") { delete r.session; delete r.mcap; delete r.frames; delete r.dropped_frames; delete r.blurry_frames; delete r.steady; r.action = "device_report"; }
     return r;
   }
-  function demoDeviceReport() { window.scan3d.onReport(demoReport("device_report", 0)); }
+  function demoDeviceReport() { window.holoscan_core.onReport(demoReport("device_report", 0)); }
 
   /* ---------- public API for the Java side ---------- */
-  window.scan3d = {
+  window.holoscan_core = {
     onTelemetry: function (obj) {
       try {
         var t = parseReport(obj); if (!t) { return; }

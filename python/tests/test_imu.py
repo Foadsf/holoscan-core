@@ -3,8 +3,8 @@ analytic one to << 0.1 ms of equivalent delay; holding each sample over its inte
 half a sample period (1.25 ms), which BA would absorb into the camera-IMU offset."""
 import numpy as np
 
-from scan3d.geom import so3_log
-from scan3d.imu import GyroIntegrator
+from holoscan_core.geom import so3_log
+from holoscan_core.imu import GyroIntegrator
 
 
 def _lag_ms(angle, t, A, f):

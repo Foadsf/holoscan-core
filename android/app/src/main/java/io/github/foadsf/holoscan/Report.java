@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -9,9 +9,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
-/** The scan3d.report/1 JSON, written atomically (temp file, fsync, rename) so a poller never sees half of it. */
+/** The holoscan_core.report/1 JSON, written atomically (temp file, fsync, rename) so a poller never sees half of it. */
 final class Report {
-    static final String SCHEMA = "scan3d.report/1";
+    static final String SCHEMA = "holoscan_core.report/1";
 
     private Report() {}
 

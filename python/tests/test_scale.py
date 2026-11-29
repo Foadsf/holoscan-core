@@ -2,9 +2,9 @@
 that biases the naive regression (negative control), and the IMU intra-frame motion must match the truth."""
 import numpy as np
 
-from scan3d.imu import GyroIntegrator
-from scan3d.scale import IntraFrameMotion, accel_noise_density, estimate_scale
-from scan3d.sfm import FrameTiming
+from holoscan_core.imu import GyroIntegrator
+from holoscan_core.scale import IntraFrameMotion, accel_noise_density, estimate_scale
+from holoscan_core.sfm import FrameTiming
 
 G_W = np.array([0.0, 0.0, -9.80665])
 TREMOR = [(5.9, 0.8e-3, 0.0), (7.5, 0.6e-3, 1.0), (10.3, 0.5e-3, 2.0)]  # Hz, metres, phase

@@ -1,19 +1,19 @@
 name: Bug report (host pipeline or core)
-description: Something wrong in scan3d (Python), the C++ core or the file format
+description: Something wrong in holoscan_core (Python), the C++ core or the file format
 labels: [bug]
 body:
   - type: input
     id: version
     attributes:
       label: Versions
-      placeholder: scan3d --version, OS, Python version
+      placeholder: holoscan-core --version, OS, Python version
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
       label: Reproduction
-      description: Command(s) run. If you can, attach the output of `scan3d inspect <file.mcap>`, or say which twin preset reproduces it.
+      description: Command(s) run. If you can, attach the output of `holoscan-core inspect <file.mcap>`, or say which twin preset reproduces it.
     validations:
       required: true
   - type: textarea

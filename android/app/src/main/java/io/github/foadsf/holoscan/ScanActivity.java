@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
@@ -40,7 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Entry point. {@code am start -n io.github.foadsf.scan3d/.ScanActivity --es action scan --es run_id R ...}
+ * Entry point. {@code am start -n io.github.foadsf.holoscan/.ScanActivity --es action scan --es run_id R ...}
  * runs one action headlessly and writes report_R.json; without an action it shows the scanner UI: live preview,
  * a HUD with gyro rate, motion and predicted blur, and a device-report share button.
  */
@@ -126,7 +126,7 @@ public class ScanActivity extends Activity {
                 if (web != null) {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
-                            web.evaluateJavascript("window.scan3d&&window.scan3d.onReport(" + json + ")", null);
+                            web.evaluateJavascript("window.holoscan_core&&window.holoscan_core.onReport(" + json + ")", null);
                         }
                     });
                 }
@@ -166,7 +166,7 @@ public class ScanActivity extends Activity {
     private final Runnable hudTick = new Runnable() {
         @Override public void run() {
             if (web != null) {
-                web.evaluateJavascript("window.scan3d&&window.scan3d.onTelemetry(" + telemetry() + ")", null);
+                web.evaluateJavascript("window.holoscan_core&&window.holoscan_core.onTelemetry(" + telemetry() + ")", null);
             } else {
                 hud.setText(hudText());
             }
@@ -174,7 +174,7 @@ public class ScanActivity extends Activity {
         }
     };
 
-    /** The JSON the web UI's scan3d.onTelemetry() consumes (see assets/scanner_ui.html). */
+    /** The JSON the web UI's holoscan_core.onTelemetry() consumes (see assets/scanner_ui.html). */
     private String telemetry() {
         JSONObject t = new JSONObject();
         ScanRunner r = running;
@@ -326,7 +326,7 @@ public class ScanActivity extends Activity {
             w.loadUrl("file:///android_asset/scanner_ui.html");
             return w;
         } catch (Throwable t) {
-            android.util.Log.w("Scan3D", "no WebView, using the native UI", t);
+            android.util.Log.w("HoloScan", "no WebView, using the native UI", t);
             return null;
         }
     }
@@ -385,7 +385,7 @@ public class ScanActivity extends Activity {
             return;
         }
         Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_SUBJECT, "scan3d report " + Build.MANUFACTURER + " " + Build.MODEL)
+                .putExtra(Intent.EXTRA_SUBJECT, "holoscan_core report " + Build.MANUFACTURER + " " + Build.MODEL)
                 .putExtra(Intent.EXTRA_TEXT, r);
         startActivity(Intent.createChooser(send, "Share report"));
     }

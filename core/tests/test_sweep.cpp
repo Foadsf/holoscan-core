@@ -8,7 +8,7 @@
 #include "check.hpp"
 #include "synth.hpp"
 
-using namespace scan3d;
+using namespace holoscan_core;
 
 namespace {
 

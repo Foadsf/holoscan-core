@@ -3,9 +3,9 @@
 #include <cmath>
 
 #include "check.hpp"
-#include "scan3d/sensing.hpp"
+#include "holoscan_core/sensing.hpp"
 
-using namespace scan3d;
+using namespace holoscan_core;
 
 int main(int argc, char** argv) {
     // Scanline time: endpoints and monotonicity.

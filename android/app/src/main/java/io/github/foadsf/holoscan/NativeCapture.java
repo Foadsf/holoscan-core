@@ -1,16 +1,16 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import java.nio.ByteBuffer;
 
 /** JNI facade of the native capture writer (MCAP through the core's C API) and IMU reader. */
 final class NativeCapture {
     static {
-        System.loadLibrary("scan3d_jni");
+        System.loadLibrary("holoscan_core_jni");
     }
 
     private NativeCapture() {}
 
-    /** s3d_abi_version() of the linked core. */
+    /** hsc_abi_version() of the linked core. */
     static native int abiVersion();
 
     /** SystemClock.elapsedRealtimeNanos() equivalent (CLOCK_BOOTTIME). */

@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.annotation.SuppressLint;
 import android.graphics.ImageFormat;
@@ -32,7 +32,7 @@ final class CameraCapture {
     private Surface preview;
     private volatile boolean previewActive;
     private final StringBuilder configureLog = new StringBuilder();
-    private final HandlerThread thread = new HandlerThread("scan3d-camera");
+    private final HandlerThread thread = new HandlerThread("holoscan-core-camera");
     private Handler handler;
     private ImageReader reader;
     private CameraDevice camera;

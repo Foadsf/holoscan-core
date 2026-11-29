@@ -10,7 +10,7 @@ Thanks for helping. Issues and pull requests are welcome.
 
 ## Adding a phone
 
-If your phone publishes no `LENS_INTRINSIC_CALIBRATION`, add a rig profile in `profiles/` (see `profiles/sm-n950f.json`) with the intrinsics at a stated resolution and where they come from: a calibration you ran (tool and board), or a spec-sheet estimate. Run `adb shell am start -n io.github.foadsf.scan3d/.ScanActivity --es action probe --es run_id probe` and attach the report, after removing serial numbers.
+If your phone publishes no `LENS_INTRINSIC_CALIBRATION`, add a rig profile in `profiles/` (see `profiles/sm-n950f.json`) with the intrinsics at a stated resolution and where they come from: a calibration you ran (tool and board), or a spec-sheet estimate. Run `adb shell am start -n io.github.foadsf.holoscan/.ScanActivity --es action probe --es run_id probe` and attach the report, after removing serial numbers.
 
 ## License
 

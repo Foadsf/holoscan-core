@@ -1,4 +1,4 @@
-// android-3dscan: dense reconstruction primitives — Census 5x5, rolling-shutter-aware plane-sweep with
+// holoscan-core: dense reconstruction primitives — Census 5x5, rolling-shutter-aware plane-sweep with
 // semi-global matching, multi-view depth consistency, voxel-hash TSDF with marching tetrahedra.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace scan3d {
+namespace holoscan_core {
 
 // Census 5x5: 24 bits, neighbours in row-major order skipping the centre; bit k (k = 0 for the top-left
 // neighbour) is set when that neighbour is strictly darker than the centre. Pixels within 2 px of the
@@ -83,4 +83,4 @@ private:
 bool write_ply_mesh(const char* path, const Mesh& m);
 bool write_ply_points(const char* path, const float* xyz, size_t n);
 
-}  // namespace scan3d
+}  // namespace holoscan_core

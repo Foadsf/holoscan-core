@@ -1,4 +1,4 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -18,14 +18,14 @@ import org.json.JSONObject;
 
 import java.util.List;
 
-/** device.json-equivalent description (schema scan3d.device/1) read from CameraCharacteristics and sensors. */
+/** device.json-equivalent description (schema holoscan_core.device/1) read from CameraCharacteristics and sensors. */
 final class DeviceInfo {
     private DeviceInfo() {}
 
     /** Device description with the given camera ids (all cameras for a probe, one for a scan). */
     static JSONObject device(Context ctx, CameraManager cm, List<String> cameraIds, boolean withSizes) {
         JSONObject dev = new JSONObject();
-        Report.put(dev, "schema", "scan3d.device/1");
+        Report.put(dev, "schema", "holoscan_core.device/1");
         Report.put(dev, "manufacturer", Build.MANUFACTURER);
         Report.put(dev, "model", Build.MODEL);
         Report.put(dev, "sdk_int", Build.VERSION.SDK_INT);
@@ -95,7 +95,7 @@ final class DeviceInfo {
     /**
      * Android order [k1, k2, k3, p1, p2] (LENS_DISTORTION, API 28; the deprecated LENS_RADIAL_DISTORTION on
      * 23-27 has the same layout per the framework docs). null when the HAL publishes none, which is common:
-     * the host then needs a ChArUco calibration (scan3d calibrate) before metric reconstruction.
+     * the host then needs a ChArUco calibration (holoscan-core calibrate) before metric reconstruction.
      */
     @SuppressWarnings("deprecation")
     private static Object distortion(CameraCharacteristics c) {

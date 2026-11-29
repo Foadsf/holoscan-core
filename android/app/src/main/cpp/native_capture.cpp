@@ -6,9 +6,9 @@
 #include <cstdio>
 #include <cstring>
 
-#include "scan3d/c_api.h"
+#include "holoscan_core/c_api.h"
 
-namespace s3d_app {
+namespace hsc_app {
 
 uint64_t boottime_ns() {
     timespec ts{};
@@ -24,7 +24,7 @@ NativeCapture::~NativeCapture() {
 bool NativeCapture::open(const std::string& path, const std::string& camera_id, const std::string& device_json,
                          const std::string& session_json, uint64_t create_ns, const std::string& run_id,
                          size_t payload_bytes, size_t frame_slots, size_t sensor_capacity) {
-    cap_ = s3d_capture_open(path.c_str(), "scan3d-android/0.1.0", device_json.c_str(), session_json.c_str(),
+    cap_ = hsc_capture_open(path.c_str(), "holoscan-core-android/0.2.0", device_json.c_str(), session_json.c_str(),
                             create_ns, run_id.c_str());
     if (!cap_) return false;
     camera_id_ = camera_id;
@@ -32,7 +32,7 @@ bool NativeCapture::open(const std::string& path, const std::string& camera_id, 
     sensor_capacity_ = sensor_capacity;
     slots_.resize(frame_slots);
     for (Slot& s : slots_) {
-        s.bytes.resize(scan3d::kFrameHeaderBytes + payload_bytes);
+        s.bytes.resize(holoscan_core::kFrameHeaderBytes + payload_bytes);
         free_.push_back(&s);
     }
     writer_ = std::thread(&NativeCapture::writer_loop, this);
@@ -56,8 +56,8 @@ bool NativeCapture::offer_frame(const uint8_t* header128, const uint8_t* plane, 
         s = free_.back();
         free_.pop_back();
     }
-    std::memcpy(s->bytes.data(), header128, scan3d::kFrameHeaderBytes);
-    uint8_t* dst = s->bytes.data() + scan3d::kFrameHeaderBytes;
+    std::memcpy(s->bytes.data(), header128, holoscan_core::kFrameHeaderBytes);
+    uint8_t* dst = s->bytes.data() + holoscan_core::kFrameHeaderBytes;
     for (size_t y = 0; y < h; ++y) {
         const uint8_t* src = plane + y * static_cast<size_t>(row_stride);
         if (pixel_stride == 1) {
@@ -75,7 +75,7 @@ bool NativeCapture::offer_frame(const uint8_t* header128, const uint8_t* plane, 
     return true;
 }
 
-void NativeCapture::offer_sensor(const scan3d::SensorEventV1& e, uint64_t arrival_ns) {
+void NativeCapture::offer_sensor(const holoscan_core::SensorEventV1& e, uint64_t arrival_ns) {
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (stopping_) return;
@@ -106,14 +106,14 @@ void NativeCapture::writer_loop() {
         }
         lk.unlock();
         for (const Sensor& s : sensors) {
-            uint8_t buf[scan3d::kSensorEventBytes];
-            scan3d::encode_sensor_event(s.e, buf);
-            if (s3d_capture_write_sensor(cap_, buf, s.arrival_ns)) sensor_events_++; else write_errors_++;
+            uint8_t buf[holoscan_core::kSensorEventBytes];
+            holoscan_core::encode_sensor_event(s.e, buf);
+            if (hsc_capture_write_sensor(cap_, buf, s.arrival_ns)) sensor_events_++; else write_errors_++;
             if (s.arrival_ns > last_arrival_ns_) last_arrival_ns_ = s.arrival_ns;
         }
         if (frame) {
-            if (s3d_capture_write_frame(cap_, camera_id_.c_str(), frame->bytes.data(),
-                                        frame->bytes.data() + scan3d::kFrameHeaderBytes, frame->arrival_ns)) {
+            if (hsc_capture_write_frame(cap_, camera_id_.c_str(), frame->bytes.data(),
+                                        frame->bytes.data() + holoscan_core::kFrameHeaderBytes, frame->arrival_ns)) {
                 frames_++;
             } else {
                 write_errors_++;
@@ -147,10 +147,10 @@ std::string NativeCapture::close(bool* ok) {
     *ok = false;
     if (cap_) {
         const uint64_t t = last_arrival_ns_ > 0 ? last_arrival_ns_ + 1 : boottime_ns();
-        *ok = s3d_capture_close(cap_, stats.c_str(), t) != 0;
+        *ok = hsc_capture_close(cap_, stats.c_str(), t) != 0;
         cap_ = nullptr;
     }
     return stats;
 }
 
-}  // namespace s3d_app
+}  // namespace hsc_app

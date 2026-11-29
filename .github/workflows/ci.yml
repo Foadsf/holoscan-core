@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
       - name: Configure
-        run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release -DSCAN3D_VULKAN=OFF
+        run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release -DHOLOSCAN_CORE_VULKAN=OFF
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
@@ -40,7 +40,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Build the core shared library
         run: |
-          cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release -DSCAN3D_BUILD_TESTS=OFF -DSCAN3D_VULKAN=OFF
+          cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release -DHOLOSCAN_CORE_BUILD_TESTS=OFF -DHOLOSCAN_CORE_VULKAN=OFF
           cmake --build build/core --config Release --parallel
       - name: Install
         run: python -m pip install -e "./python[test]" ruff

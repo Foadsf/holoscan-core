@@ -7,7 +7,7 @@
 #include <cstring>
 #include <limits>
 
-namespace s3d_app {
+namespace hsc_app {
 
 void GyroTap::push(int64_t t_ns, float norm) {
     std::lock_guard<std::mutex> lk(mu_);
@@ -151,7 +151,7 @@ void ImuReader::loop() {
             const uint64_t arrival = boottime_ns();
             NativeCapture* sink = sink_.load();
             for (ssize_t i = 0; i < n; ++i) {
-                scan3d::SensorEventV1 e;
+                holoscan_core::SensorEventV1 e;
                 e.t_ns = ev[i].timestamp;
                 e.type = ev[i].type;
                 e.accuracy = ev[i].acceleration.status;
@@ -174,4 +174,4 @@ void ImuReader::loop() {
     ASensorManager_destroyEventQueue(mgr_, q);
 }
 
-}  // namespace s3d_app
+}  // namespace hsc_app

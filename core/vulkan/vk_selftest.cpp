@@ -3,10 +3,10 @@
 #include <string>
 #include <vector>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 #include "vk_census.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 std::string json_str(const std::string& s) {
@@ -75,4 +75,4 @@ bool vk_census_selftest(std::string* json_out) {
   }
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

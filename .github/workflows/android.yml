@@ -40,7 +40,7 @@ jobs:
           AAPT2="$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2"
           APK=android/app/build/outputs/apk/debug/app-debug.apk
           "$AAPT2" dump badging "$APK" | tee badging.txt
-          grep -q "^package: name='io.github.foadsf.scan3d'" badging.txt
+          grep -q "^package: name='io.github.foadsf.holoscan'" badging.txt
           grep -q "^minSdkVersion:'21'" badging.txt
           grep -q "^targetSdkVersion:'35'" badging.txt
           grep -q "^native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'" badging.txt
@@ -55,13 +55,13 @@ jobs:
             "$ZA" -c -P 16 -v 4 "$APK" | tail -3
           done
           rm -rf elf && mkdir elf && cd elf && unzip -q ../android/app/build/outputs/apk/release/app-release.apk 'lib/*'
-          for SO in lib/*/libscan3d_jni.so; do
+          for SO in lib/*/libholoscan_core_jni.so; do
             echo "== $SO"; "$READELF" -lW "$SO" | grep LOAD
             [ "$("$READELF" -lW "$SO" | grep LOAD | grep -vc ' 0x4000$')" = 0 ]
           done
       - uses: actions/upload-artifact@v4.6.2
         with:
-          name: scan3d-apks
+          name: holoscan-core-apks
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/release/app-release.apk
@@ -89,7 +89,7 @@ jobs:
       - run: python -m pip install ./python
       - uses: actions/download-artifact@v4.3.0
         with:
-          name: scan3d-apks
+          name: holoscan-core-apks
           path: apks
       - name: Enable KVM
         run: |
@@ -109,6 +109,6 @@ jobs:
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
-          name: scan3d-emulator-${{ matrix.api-level }}
+          name: holoscan-core-emulator-${{ matrix.api-level }}
           path: ci-out
           if-no-files-found: ignore

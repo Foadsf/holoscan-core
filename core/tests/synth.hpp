@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 
 namespace synth {
 
@@ -16,8 +16,8 @@ struct View {
     std::vector<double> R, C;  // per row
     std::vector<uint8_t> img;
     std::vector<float> depth;
-    scan3d::RowPoseView rpv() const {
-        scan3d::RowPoseView v;
+    holoscan_core::RowPoseView rpv() const {
+        holoscan_core::RowPoseView v;
         v.width = w;
         v.height = h;
         v.fx = v.fy = f;

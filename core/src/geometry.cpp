@@ -2,9 +2,9 @@
 #include <algorithm>
 #include <cmath>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
 void backproject_rs(const RowPoseView& v, double u, double row, double depth, double X[3]) {
     const int r = std::min(std::max(static_cast<int>(std::lround(row)), 0), v.height - 1);
@@ -38,4 +38,4 @@ bool project_rs(const RowPoseView& v, const double X[3], double row_guess, doubl
     return true;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

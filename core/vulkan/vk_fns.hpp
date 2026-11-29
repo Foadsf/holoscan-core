@@ -5,7 +5,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
-#define SCAN3D_VK_FNS(X)                                                                            \
+#define HOLOSCAN_CORE_VK_FNS(X)                                                                            \
   X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties)               \
   X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceQueueFamilyProperties)                \
   X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice) X(vkDestroyDevice)                      \
@@ -20,12 +20,12 @@
   X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences)      \
   X(vkQueueSubmit)
 
-namespace scan3d {
+namespace holoscan_core {
 
 struct VkFns {
 #define X(n) PFN_##n n = nullptr;
-  SCAN3D_VK_FNS(X)
+  HOLOSCAN_CORE_VK_FNS(X)
 #undef X
 };
 
-}  // namespace scan3d
+}  // namespace holoscan_core

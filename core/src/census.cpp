@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <cstring>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
 void census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
     std::memset(out, 0, sizeof(uint32_t) * static_cast<size_t>(w) * static_cast<size_t>(h));
@@ -25,4 +25,4 @@ void census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
     }
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

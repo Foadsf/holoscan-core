@@ -8,7 +8,7 @@
 #include "vk_dynlib.hpp"
 #include "vk_fns.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
 struct Buf {
   VkBuffer buf = VK_NULL_HANDLE;
@@ -62,4 +62,4 @@ struct VkCensus::Impl {
   bool run(const uint8_t* img, int w, int h, int stride, uint32_t* out, std::string* err);
 };
 
-}  // namespace scan3d
+}  // namespace holoscan_core

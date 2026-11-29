@@ -1,6 +1,6 @@
-"""ctypes binding of the C++ core (core/include/scan3d/c_api.h).
+"""ctypes binding of the C++ core (core/include/holoscan_core/c_api.h).
 
-The library is looked up in $SCAN3D_LIB, next to this package, then in ../build/core (a source checkout).
+The library is looked up in $HOLOSCAN_CORE_LIB, next to this package, then in ../build/core (a source checkout).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 ABI_VERSION = 1
-_NAMES = {"win32": ["scan3d.dll", "libscan3d.dll"], "darwin": ["libscan3d.dylib"]}.get(sys.platform, ["libscan3d.so"])
+_NAMES = {"win32": ["holoscan_core.dll", "libholoscan_core.dll"], "darwin": ["libholoscan_core.dylib"]}.get(sys.platform, ["libholoscan_core.so"])
 
 
 class NativeUnavailable(RuntimeError):
@@ -33,8 +33,8 @@ class S3dSweepParams(C.Structure):
 
 def _candidates() -> list[Path]:
     out = []
-    if os.environ.get("SCAN3D_LIB"):
-        out.append(Path(os.environ["SCAN3D_LIB"]))
+    if os.environ.get("HOLOSCAN_CORE_LIB"):
+        out.append(Path(os.environ["HOLOSCAN_CORE_LIB"]))
     here = Path(__file__).resolve().parent
     root = here.parent.parent
     for d in (here, root / "build" / "core", root / "build" / "core" / "Release"):
@@ -53,24 +53,24 @@ def lib() -> C.CDLL:
             except OSError as e:
                 errors.append(f"{p}: {e}")
     else:
-        raise NativeUnavailable("scan3d native library not found (build core/ or set SCAN3D_LIB). " + "; ".join(errors))
-    if L.s3d_abi_version() != ABI_VERSION:
-        raise NativeUnavailable(f"ABI mismatch: library {L.s3d_abi_version()}, expected {ABI_VERSION}")
+        raise NativeUnavailable("holoscan_core native library not found (build core/ or set HOLOSCAN_CORE_LIB). " + "; ".join(errors))
+    if L.hsc_abi_version() != ABI_VERSION:
+        raise NativeUnavailable(f"ABI mismatch: library {L.hsc_abi_version()}, expected {ABI_VERSION}")
     vp, i, d, f, u64 = C.c_void_p, C.c_int, C.c_double, C.c_float, C.c_uint64
     sigs = {
-        "s3d_census5x5": (None, [vp, i, i, i, vp]),
-        "s3d_plane_sweep": (i, [C.POINTER(S3dView), C.POINTER(S3dView), i, C.POINTER(S3dSweepParams), vp]),
-        "s3d_filter_consistency": (i, [C.POINTER(S3dView), vp, C.POINTER(S3dView), C.POINTER(vp), i, f, i]),
-        "s3d_tsdf_create": (vp, [d, d]),
-        "s3d_tsdf_destroy": (None, [vp]),
-        "s3d_tsdf_integrate": (None, [vp, C.POINTER(S3dView), vp, i, f]),
-        "s3d_tsdf_extract": (C.c_longlong, [vp, f, C.POINTER(C.c_longlong)]),
-        "s3d_tsdf_copy_mesh": (None, [vp, vp, vp]),
-        "s3d_tsdf_block_count": (C.c_longlong, [vp]),
-        "s3d_capture_open": (vp, [C.c_char_p, C.c_char_p, C.c_char_p, C.c_char_p, u64, C.c_char_p]),
-        "s3d_capture_write_frame": (i, [vp, C.c_char_p, C.c_char_p, C.c_char_p, u64]),
-        "s3d_capture_write_sensor": (i, [vp, C.c_char_p, u64]),
-        "s3d_capture_close": (i, [vp, C.c_char_p, u64]),
+        "hsc_census5x5": (None, [vp, i, i, i, vp]),
+        "hsc_plane_sweep": (i, [C.POINTER(S3dView), C.POINTER(S3dView), i, C.POINTER(S3dSweepParams), vp]),
+        "hsc_filter_consistency": (i, [C.POINTER(S3dView), vp, C.POINTER(S3dView), C.POINTER(vp), i, f, i]),
+        "hsc_tsdf_create": (vp, [d, d]),
+        "hsc_tsdf_destroy": (None, [vp]),
+        "hsc_tsdf_integrate": (None, [vp, C.POINTER(S3dView), vp, i, f]),
+        "hsc_tsdf_extract": (C.c_longlong, [vp, f, C.POINTER(C.c_longlong)]),
+        "hsc_tsdf_copy_mesh": (None, [vp, vp, vp]),
+        "hsc_tsdf_block_count": (C.c_longlong, [vp]),
+        "hsc_capture_open": (vp, [C.c_char_p, C.c_char_p, C.c_char_p, C.c_char_p, u64, C.c_char_p]),
+        "hsc_capture_write_frame": (i, [vp, C.c_char_p, C.c_char_p, C.c_char_p, u64]),
+        "hsc_capture_write_sensor": (i, [vp, C.c_char_p, u64]),
+        "hsc_capture_close": (i, [vp, C.c_char_p, u64]),
     }
     for name, (res, args) in sigs.items():
         fn = getattr(L, name)
@@ -107,7 +107,7 @@ class View:
 def census5x5(img: np.ndarray) -> np.ndarray:
     img = np.ascontiguousarray(img, dtype=np.uint8)
     out = np.zeros(img.shape, np.uint32)
-    lib().s3d_census5x5(img.ctypes.data, img.shape[1], img.shape[0], img.strides[0], out.ctypes.data)
+    lib().hsc_census5x5(img.ctypes.data, img.shape[1], img.shape[0], img.strides[0], out.ctypes.data)
     return out
 
 
@@ -117,7 +117,7 @@ def plane_sweep(ref: View, sources: list[View], num_depths=64, depth_min=0.1, de
     params = S3dSweepParams(num_depths, depth_min, depth_max, p1, p2, uniqueness, min_valid_sources)
     depth = np.zeros((ref.height, ref.width), np.float32)
     r = ref.struct()
-    lib().s3d_plane_sweep(C.byref(r), srcs, len(sources), C.byref(params), depth.ctypes.data)
+    lib().hsc_plane_sweep(C.byref(r), srcs, len(sources), C.byref(params), depth.ctypes.data)
     return depth
 
 
@@ -128,53 +128,53 @@ def filter_consistency(ref: View, ref_depth: np.ndarray, others: list[View], oth
     ov = (S3dView * len(others))(*[o.struct() for o in others])
     r = ref.struct()
     assert ref_depth.dtype == np.float32 and ref_depth.flags.c_contiguous
-    return lib().s3d_filter_consistency(C.byref(r), ref_depth.ctypes.data, ov, ptrs, len(od), rel_tol, min_agree)
+    return lib().hsc_filter_consistency(C.byref(r), ref_depth.ctypes.data, ov, ptrs, len(od), rel_tol, min_agree)
 
 
 class Tsdf:
     def __init__(self, voxel: float, truncation: float):
-        self._h = lib().s3d_tsdf_create(voxel, truncation)
+        self._h = lib().hsc_tsdf_create(voxel, truncation)
 
     def __del__(self):
         h, self._h = getattr(self, "_h", None), None
         if h:
-            lib().s3d_tsdf_destroy(h)
+            lib().hsc_tsdf_destroy(h)
 
     def integrate(self, view: View, depth: np.ndarray, pixel_step=1, max_depth=2.0) -> None:
         d = np.ascontiguousarray(depth, np.float32)
         s = view.struct()
-        lib().s3d_tsdf_integrate(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth)
+        lib().hsc_tsdf_integrate(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth)
 
     def extract(self, min_weight=1.0) -> tuple[np.ndarray, np.ndarray]:
         nv = C.c_longlong(0)
-        nf = lib().s3d_tsdf_extract(self._h, min_weight, C.byref(nv))
+        nf = lib().hsc_tsdf_extract(self._h, min_weight, C.byref(nv))
         v = np.zeros((nv.value, 3), np.float32)
         f = np.zeros((nf, 3), np.int32)
-        lib().s3d_tsdf_copy_mesh(self._h, v.ctypes.data, f.ctypes.data)
+        lib().hsc_tsdf_copy_mesh(self._h, v.ctypes.data, f.ctypes.data)
         return v, f
 
     def block_count(self) -> int:
-        return int(lib().s3d_tsdf_block_count(self._h))
+        return int(lib().hsc_tsdf_block_count(self._h))
 
 
 class NativeCaptureWriter:
     """The phone's C++ CaptureWriter driven from Python (byte-parity tests and desktop tools)."""
 
     def __init__(self, path, library, device_json, session_json, create_time_ns, run_id):
-        self._h = lib().s3d_capture_open(str(path).encode(), library.encode(), device_json.encode(),
+        self._h = lib().hsc_capture_open(str(path).encode(), library.encode(), device_json.encode(),
                                          session_json.encode(), create_time_ns, run_id.encode())
         if not self._h:
-            raise OSError(f"s3d_capture_open failed for {path}")
+            raise OSError(f"hsc_capture_open failed for {path}")
 
     def write_frame(self, camera_id: str, header128: bytes, pixels: bytes, publish_ns: int) -> None:
-        if not lib().s3d_capture_write_frame(self._h, camera_id.encode(), header128, pixels, publish_ns):
-            raise OSError("s3d_capture_write_frame failed")
+        if not lib().hsc_capture_write_frame(self._h, camera_id.encode(), header128, pixels, publish_ns):
+            raise OSError("hsc_capture_write_frame failed")
 
     def write_sensor(self, event40: bytes, publish_ns: int) -> None:
-        if not lib().s3d_capture_write_sensor(self._h, event40, publish_ns):
-            raise OSError("s3d_capture_write_sensor failed")
+        if not lib().hsc_capture_write_sensor(self._h, event40, publish_ns):
+            raise OSError("hsc_capture_write_sensor failed")
 
     def close(self, stats_json: str, time_ns: int) -> None:
         h, self._h = self._h, None
-        if not lib().s3d_capture_close(h, stats_json.encode(), time_ns):
-            raise OSError("s3d_capture_close failed")
+        if not lib().hsc_capture_close(h, stats_json.encode(), time_ns):
+            raise OSError("hsc_capture_close failed")

@@ -6,9 +6,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "scan3d/dense.hpp"
+#include "holoscan_core/dense.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 constexpr int kB = 8;  // block edge in voxels
@@ -200,4 +200,4 @@ Mesh TsdfVolume::extract(float min_weight) const {
     return m;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

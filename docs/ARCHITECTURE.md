@@ -1,6 +1,6 @@
 # Architecture
 
-android-3dscan splits scanning into a thin, portable capture step on the phone and a heavier reconstruction step that runs wherever there is compute (a laptop today; the C++ core is built to move on-device later).
+holoscan-core splits scanning into a thin, portable capture step on the phone and a heavier reconstruction step that runs wherever there is compute (a laptop today; the C++ core is built to move on-device later).
 
 ```
 phone (android/)                          host (python/ + core/)
@@ -24,7 +24,7 @@ phone (android/)                          host (python/ + core/)
 | `android/` | Java + C++ (NDK) | Capture app: Camera2 + IMU into MCAP. minSdk 21, targetSdk 35, ABIs arm64-v8a, armeabi-v7a, x86, x86_64, 16 KB page aligned, no INTERNET permission, no AndroidX or Play Services |
 | `core/` | C++17, C ABI | MCAP capture writer, frame/sensor encoding, Census 5×5, rolling-shutter-aware plane sweep, TSDF (voxel hash) with marching tetrahedra, PLY. Builds on Linux, Windows, macOS and the NDK; no dependencies |
 | `core/vulkan/` | C++ + GLSL | Optional Vulkan 1.1 compute backend (Census 5×5), loaded at runtime (no link-time Vulkan dependency); bit-exact parity test against the CPU on any Vulkan driver, run in CI on Mesa lavapipe |
-| `python/scan3d/` | Python ≥ 3.10 | Capture I/O, pose estimation, scale, dense driver (ctypes to `core/`), evaluation, CLI, and the sim3d twin model of the app |
+| `python/holoscan_core/` | Python ≥ 3.10 | Capture I/O, pose estimation, scale, dense driver (ctypes to `core/`), evaluation, CLI, and the sim3d twin model of the app |
 | `lean/` | Lean 4 | Machine-checked algebra behind the pipeline (projection, rolling shutter, IMU preintegration, TSDF invariants); no Mathlib, axiom-audited in CI |
 | `profiles/` | JSON | Rig profiles for phones that publish no `LENS_INTRINSIC_CALIBRATION` |
 
@@ -32,9 +32,9 @@ phone (android/)                          host (python/ + core/)
 
 - **Vendor agnostic by construction.** The app uses only public SDK/NDK APIs available on every Android phone since 5.0 (Camera2, `ASensorManager`). Optional features (rolling-shutter skew, intrinsics, OIS samples, high-rate sensors) are recorded when the platform exposes them and the pipeline falls back when it does not. No vendor SDK, no root, no privileged path.
 - **One capture contract.** Everything downstream reads the same MCAP file, so a capture from any phone, from the twin or from a future on-device recorder goes through the same reconstruction and the same tests.
-- **Portable core.** The C++ core has a C ABI (`core/include/scan3d/c_api.h`). The phone links it into `libscan3d_jni.so`; the host loads it through ctypes. Vulkan is optional and loaded dynamically, so the same binary runs on phones without a usable Vulkan driver.
+- **Portable core.** The C++ core has a C ABI (`core/include/holoscan_core/c_api.h`). The phone links it into `libholoscan_core_jni.so`; the host loads it through ctypes. Vulkan is optional and loaded dynamically, so the same binary runs on phones without a usable Vulkan driver.
 
-## Pose pipeline (python/scan3d)
+## Pose pipeline (python/holoscan_core)
 
 1. **Intrinsics** from the frame header, else a rig profile, else a spec-sheet estimate ([UNITS.md](UNITS.md)).
 2. **Gyro attitude**: integrate the uncalibrated gyro in the camera frame (`R_dc` from `SENSOR_ORIENTATION` and `LENS_FACING`), with a first-order bias correction so BA can refine `b_g` without re-integrating.
@@ -52,7 +52,7 @@ phone (android/)                          host (python/ + core/)
 | Core unit tests | `core/tests` (ctest, 3 OSes) | encoding, MCAP structure, Census, plane sweep and TSDF on synthetic scenes |
 | Vulkan parity | `vulkan.yml` on lavapipe | GPU and CPU Census agree bit for bit; a broken shader is detected |
 | Python | `python/tests` | capture I/O byte-identical to C++; scale estimator unbiased and calibrated over seeds; BA Jacobians against finite differences; VI-BA recovering scale and `t_d` on a synthetic rolling-shutter capture where the loosely coupled scale is biased (negative control) |
-| Twin end-to-end | `scan3d twin-e2e` against sim3d's SM-N950F twin over real adb | the APK installs, the intent contract works, the capture reconstructs and passes the gates in [UNITS.md](UNITS.md) |
+| Twin end-to-end | `holoscan-core twin-e2e` against sim3d's SM-N950F twin over real adb | the APK installs, the intent contract works, the capture reconstructs and passes the gates in [UNITS.md](UNITS.md) |
 | Emulators | `android.yml` (API 21–35) | the APK installs and runs probe/selftest/scan on each Android version |
 | Lean | `lean.yml` | the algebra is proved, with no `sorry` and no non-standard axioms |
 

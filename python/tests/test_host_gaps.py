@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scan3d.blur import blur_from_header, blur_stats, frame_blur_px
-from scan3d.capture import TS_REALTIME, TS_UNKNOWN, CaptureWriter, FrameHeader, SensorEvent, load_capture
-from scan3d.dense import select_keyframes, write_glb, write_ply
-from scan3d.imu import GyroIntegrator
-from scan3d.pipeline import apply_camera_clock, apply_rolling_shutter_fallback
+from holoscan_core.blur import blur_from_header, blur_stats, frame_blur_px
+from holoscan_core.capture import TS_REALTIME, TS_UNKNOWN, CaptureWriter, FrameHeader, SensorEvent, load_capture
+from holoscan_core.dense import select_keyframes, write_glb, write_ply
+from holoscan_core.imu import GyroIntegrator
+from holoscan_core.pipeline import apply_camera_clock, apply_rolling_shutter_fallback
 
 
 def test_blur_from_gyro_and_header_preference():
@@ -135,7 +135,7 @@ def test_glb_matches_ply(tmp_path):
 
 
 def _twin_inputs(n_frames=8, fps=30):
-    from scan3d import twin_app
+    from holoscan_core import twin_app
     rate = 400.0
     t_imu = np.arange(-0.3, 0.3 + n_frames / fps, 1 / rate)
     imu = {"t_ns": (t_imu * 1e9).astype(np.int64), "gyro": np.tile([0.0, 0.0, 0.2], (len(t_imu), 1)),
@@ -178,7 +178,7 @@ def test_twin_device_json_has_contract_keys():
         root = Path(next(iter(pkg.__path__))) / "twin" / "profiles" / "SM-N950F"
     if not (root / "probe_template.json").is_file():
         pytest.skip("twin profile not found")
-    from scan3d import twin_app
+    from holoscan_core import twin_app
     app = SimpleNamespace(device=SimpleNamespace(profile=SimpleNamespace(root=root)))
     cam = twin_app.device_json(app, {"camera": "0", "imu_rate_hz": 400.0})["cameras"]["0"]
     for k in ("lens_distortion", "focus_distance_calibration", "capabilities", "ois_modes", "ae_lock_available",

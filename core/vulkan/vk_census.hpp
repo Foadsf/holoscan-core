@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Vulkan 1.0 compute implementation of scan3d::census5x5, bit-exact with the CPU oracle.
+// Vulkan 1.0 compute implementation of holoscan_core::census5x5, bit-exact with the CPU oracle.
 // The Vulkan loader is opened at run time (dlopen/LoadLibrary); nothing here links libvulkan, so a
 // missing or broken driver yields nullptr / "available":false instead of a crash. No exceptions
 // cross this API.
@@ -9,7 +9,7 @@
 #include <memory>
 #include <string>
 
-namespace scan3d {
+namespace holoscan_core {
 
 class VkCensus {
  public:
@@ -34,9 +34,9 @@ class VkCensus {
 };
 
 // Runs a deterministic random 64x48 and an odd-size (51x37, stride 59) parity check against
-// scan3d::census5x5 and writes compact JSON:
+// holoscan_core::census5x5 and writes compact JSON:
 // {"available":bool,"device":"...","api_version":"x.y.z","parity":"pass"|"fail"|"skipped",
 //  "mismatches":N,"error":null|"..."}. Returns true iff parity passed. Never throws or crashes.
 bool vk_census_selftest(std::string* json_out);
 
-}  // namespace scan3d
+}  // namespace holoscan_core

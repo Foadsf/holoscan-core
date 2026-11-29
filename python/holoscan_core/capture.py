@@ -1,4 +1,4 @@
-"""The scan3d capture contract (docs/FORMAT.md): frame/sensor message layouts, writer and loader.
+"""The holoscan_core capture contract (docs/FORMAT.md): frame/sensor message layouts, writer and loader.
 
 The writer reproduces core/src/capture.cpp byte for byte (tests/test_parity.py checks this against the
 shared library); the loader turns a capture file into numpy arrays for reconstruction.
@@ -15,11 +15,12 @@ import numpy as np
 
 from .mcapio import McapWriter, read_mcap
 
-PROFILE = "scan3d"
-SCHEMA_ENCODING = "scan3d-c-struct"
-MESSAGE_ENCODING = "scan3d-le"
-FRAME_SCHEMA = "scan3d.FrameV1"
-SENSOR_SCHEMA = "scan3d.SensorEventV1"
+PROFILE = "holoscan_core"
+LEGACY_PROFILE = "scan3d"
+SCHEMA_ENCODING = "holoscan-core-c-struct"
+MESSAGE_ENCODING = "holoscan-core-le"
+FRAME_SCHEMA = "holoscan_core.FrameV1"
+SENSOR_SCHEMA = "holoscan_core.SensorEventV1"
 FRAME_MAGIC = 0x46443353
 FRAME_HEADER_BYTES = 128
 SENSOR_EVENT_BYTES = 40
@@ -31,7 +32,7 @@ TS_UNKNOWN, TS_REALTIME = 0, 1
 TYPE_ACCELEROMETER, TYPE_GYROSCOPE, TYPE_GYROSCOPE_UNCALIBRATED, TYPE_ACCELEROMETER_UNCALIBRATED = 1, 4, 16, 35
 
 FRAME_SCHEMA_TEXT = (
-    "# scan3d.FrameV1: little-endian, 128-byte header then payload_bytes of pixels\n"
+    "# holoscan_core.FrameV1: little-endian, 128-byte header then payload_bytes of pixels\n"
     "u32 magic=0x46443353 @0; u16 version=1 @4; u16 header_size=128 @6\n"
     "i64 t_sensor_ns @8; i64 exposure_ns @16; i64 frame_duration_ns @24; i64 rolling_shutter_skew_ns @32\n"
     "i64 frame_number @40; i32 iso @48; f32 focus_distance_diopters @52; f32 focal_length_mm @56\n"
@@ -40,7 +41,7 @@ FRAME_SCHEMA_TEXT = (
     "u32 payload_bytes @100; f32 gyro_norm_rad_s @104; u32 timestamp_source @108 (0=unknown,1=realtime)\n"
     "i64 t_arrival_ns @112; u8[8] reserved @120\n")
 SENSOR_SCHEMA_TEXT = (
-    "# scan3d.SensorEventV1: little-endian, 40 bytes\n"
+    "# holoscan_core.SensorEventV1: little-endian, 40 bytes\n"
     "i64 t_ns @0; i32 type @8 (android.hardware.Sensor TYPE_*); i32 accuracy @12; f32 values[6] @16\n")
 
 _SENSOR_NAMES = {1: "accelerometer", 2: "magnetic_field", 4: "gyroscope", 6: "pressure", 9: "gravity",
@@ -110,7 +111,7 @@ class SensorEvent:
 
 
 class CaptureWriter:
-    """Python twin of scan3d::CaptureWriter (same record order, same bytes)."""
+    """Python twin of holoscan_core::CaptureWriter (same record order, same bytes)."""
 
     def __init__(self, path: str | Path, library: str, device_json: str, session_json: str,
                  create_time_ns: int, metadata: dict[str, str]):
@@ -121,7 +122,7 @@ class CaptureWriter:
                                  device_json.encode())
         self.mcap.add_attachment("session.json", "application/json", create_time_ns, create_time_ns,
                                  session_json.encode())
-        self.mcap.add_metadata("scan3d", metadata)
+        self.mcap.add_metadata("holoscan_core", metadata)
         self.cam_ch: dict[str, int] = {}
         self.sensor_ch: dict[int, int] = {}
         self.frames = 0
@@ -183,9 +184,10 @@ def _json_attachment(f, name: str) -> dict:
 
 def load_capture(path: str | Path, camera_id: str | None = None, load_images: bool = True) -> Capture:
     f = read_mcap(path)
-    if f.profile != PROFILE:
-        raise ValueError(f"not a scan3d capture (profile {f.profile!r})")
-    schema_kind = {sid: s[0] for sid, s in f.schemas.items()}
+    if f.profile not in (PROFILE, LEGACY_PROFILE):
+        raise ValueError(f"not a holoscan_core capture (profile {f.profile!r})")
+    # android-3dscan captures (profile "scan3d") have the same binary layout under the old names
+    schema_kind = {sid: s[0].replace(LEGACY_PROFILE + ".", PROFILE + ".", 1) for sid, s in f.schemas.items()}
     frames: list[Frame] = []
     events: dict[int, list[tuple]] = {}
     for m in f.messages:

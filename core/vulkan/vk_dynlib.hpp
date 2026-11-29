@@ -14,7 +14,7 @@
 #include <dlfcn.h>
 #endif
 
-namespace scan3d {
+namespace holoscan_core {
 
 class VkDynLib {
  public:
@@ -45,4 +45,4 @@ class VkDynLib {
   void* h_ = nullptr;  // intentionally leaked, see above
 };
 
-}  // namespace scan3d
+}  // namespace holoscan_core

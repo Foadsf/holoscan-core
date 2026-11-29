@@ -2,6 +2,10 @@
 
 ## 0.2.0 (2026-11-29)
 
+First HoloScan Core release, seeded from android-3dscan 0.2.0 with its history. Renamed throughout: app id `io.github.foadsf.holoscan`, Python package `holoscan_core`, command `holoscan-core`, MCAP profile `holoscan_core` (android-3dscan `scan3d` captures still load), C ABI prefix `hsc_`, report schema `holoscan_core.report/1`. Added `docs/TRACEABILITY.md`.
+
+Changes since android-3dscan 0.1.0:
+
 App (versionCode 2):
 
 - Scanner HUD: the UI prototype adapted as a bundled WebView page over the camera preview, with live telemetry (gyro rate, predicted blur, exposure, ISO, frames) and a result card (including thermal state). Native fallback screen when the WebView is missing or older than Chromium 49.

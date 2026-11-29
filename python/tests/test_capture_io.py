@@ -7,10 +7,10 @@ import math
 import numpy as np
 import pytest
 
-from scan3d import native
-from scan3d.capture import (TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED, CaptureWriter, FrameHeader,
+from holoscan_core import native
+from holoscan_core.capture import (TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED, CaptureWriter, FrameHeader,
                             SensorEvent, load_capture)
-from scan3d.mcapio import read_mcap
+from holoscan_core.mcapio import read_mcap
 
 DEVICE = json.dumps({"model": "test", "sdk_int": 21})
 SESSION = json.dumps({"run_id": "r1", "camera_id": "0"})
@@ -37,7 +37,7 @@ def _events():
 
 
 def write_py(path):
-    w = CaptureWriter(path, "scan3d-test", DEVICE, SESSION, 123, {"run_id": "r1"})
+    w = CaptureWriter(path, "holoscan-core-test", DEVICE, SESSION, 123, {"run_id": "r1"})
     for hd, px in _frames():
         w.write_frame("0", hd, px, hd.t_arrival_ns)
     for e in _events():
@@ -46,7 +46,7 @@ def write_py(path):
 
 
 def write_native(path):
-    w = native.NativeCaptureWriter(path, "scan3d-test", DEVICE, SESSION, 123, "r1")
+    w = native.NativeCaptureWriter(path, "holoscan-core-test", DEVICE, SESSION, 123, "r1")
     for hd, px in _frames():
         w.write_frame("0", hd.encode(), px, hd.t_arrival_ns)
     for e in _events():
@@ -84,7 +84,7 @@ def test_official_reader_validates(tmp_path):
     assert topics == ["/camera/0/image", "/sensor/accelerometer", "/sensor/gyroscope_uncalibrated",
                       "/sensor/type_42"]
     assert attachments == ["device.json", "session.json", "stats.json"]
-    assert metadata == {"scan3d": {"run_id": "r1"}}
+    assert metadata == {"holoscan_core": {"run_id": "r1"}}
     stream_reader = pytest.importorskip("mcap.stream_reader")
     with open(p, "rb") as f:  # the stream reader validates the data-section CRC
         records = list(stream_reader.StreamReader(f, validate_crcs=True).records)

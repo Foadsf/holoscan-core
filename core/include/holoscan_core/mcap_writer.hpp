@@ -1,4 +1,4 @@
-// android-3dscan: minimal, standards-compliant MCAP writer (https://mcap.dev/spec).
+// holoscan-core: minimal, standards-compliant MCAP writer (https://mcap.dev/spec).
 //
 // Unchunked data section, then a summary section with Schema, Channel, Statistics, AttachmentIndex and
 // MetadataIndex records, SummaryOffset records, and a Footer with summary CRC. The data-section CRC
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace scan3d {
+namespace holoscan_core {
 
 class McapWriter {
 public:
@@ -89,4 +89,4 @@ private:
     void put(const void* p, size_t n);  // host must be little-endian (static_assert in the .cpp)
 };
 
-}  // namespace scan3d
+}  // namespace holoscan_core

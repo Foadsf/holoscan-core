@@ -1,4 +1,4 @@
-3D Scan records what a phone's cameras and motion sensors actually see, with the timing needed to turn it into a metric 3D model on your computer.
+HoloScan Core records what a phone's cameras and motion sensors actually see, with the timing needed to turn it into a metric 3D model on your computer.
 
 <b>What the app does</b>
 <ul>
@@ -9,7 +9,7 @@
 </ul>
 
 <b>What it does not do</b>
-Reconstruction runs on your computer with the open-source scan3d Python package (pip install from the project repository): pose estimation with visual-inertial bundle adjustment, dense depth and meshing. The phone only records.
+Reconstruction runs on your computer with the open-source holoscan_core Python package (pip install from the project repository): pose estimation with visual-inertial bundle adjustment, dense depth and meshing. The phone only records.
 
 <b>Works on</b>
 Android 5.0 (API 21) and newer, any vendor, arm64, armv7, x86 and x86_64. Without a gyroscope the scan still records; blur gating is then done from images on the host.

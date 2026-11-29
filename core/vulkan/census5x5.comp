@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Census 5x5, bit-exact with scan3d::census5x5 (core/src/census.cpp). Input bytes are packed four
+// Census 5x5, bit-exact with holoscan_core::census5x5 (core/src/census.cpp). Input bytes are packed four
 // per uint (little-endian) in a storage buffer; one invocation per output pixel.
 // Compile: python compile_shaders.py  (glslc --target-env=vulkan1.0 -> census5x5_spv.h)
 #version 450

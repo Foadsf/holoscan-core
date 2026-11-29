@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "scan3d/mcap_writer.hpp"
+#include "holoscan_core/mcap_writer.hpp"
 
 #include <cstring>
 
-#include "scan3d/crc32.hpp"
+#include "holoscan_core/crc32.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 namespace {
 
 constexpr uint8_t kMagic[8] = {0x89, 'M', 'C', 'A', 'P', '0', '\r', '\n'};
@@ -265,4 +265,4 @@ bool McapWriter::close() {
     return ok;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

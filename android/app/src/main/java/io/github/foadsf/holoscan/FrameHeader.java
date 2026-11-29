@@ -1,9 +1,9 @@
-package io.github.foadsf.scan3d;
+package io.github.foadsf.holoscan;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** scan3d.FrameV1 header (128 bytes, little-endian, python/scan3d/capture.py _HDR). */
+/** holoscan_core.FrameV1 header (128 bytes, little-endian, python/holoscan_core/capture.py _HDR). */
 final class FrameHeader {
     static final int BYTES = 128;
     static final int FLAG_AE_LOCKED = 1 << 1;

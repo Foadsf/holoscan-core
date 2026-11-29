@@ -4,7 +4,7 @@
 
 #include "vk_impl.hpp"
 
-namespace scan3d {
+namespace holoscan_core {
 
 bool VkCensus::Impl::make_buf(VkDeviceSize size, Buf* b, std::string* err) {
   VkBufferCreateInfo bi{};
@@ -125,4 +125,4 @@ bool VkCensus::Impl::run(const uint8_t* img, int w, int h, int stride, uint32_t*
   return ok;
 }
 
-}  // namespace scan3d
+}  // namespace holoscan_core

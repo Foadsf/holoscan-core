@@ -33,7 +33,7 @@ The source is recorded in `recon.json`.
 
 ## Acceptance gates (fixed before the first evaluated run)
 
-`scan3d evaluate` exits 0 when every gate passes, 1 when any gate fails and 3 when a metric is missing.
+`holoscan-core evaluate` exits 0 when every gate passes, 1 when any gate fails and 3 when a metric is missing.
 
 | Metric | Gate | Definition |
 |---|---|---|

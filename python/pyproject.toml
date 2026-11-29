@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "android-3dscan"
-version = "0.1.0"
-description = "Host tools for android-3dscan: capture I/O, visual-inertial reconstruction, dense fusion, evaluation and the sim3d twin app"
+name = "holoscan-core"
+version = "0.2.0"
+description = "Host tools for holoscan-core: capture I/O, visual-inertial reconstruction, dense fusion, evaluation and the sim3d twin app"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
@@ -16,13 +16,13 @@ test = ["pytest>=7", "mcap>=1.1"]
 twin = ["sim3d"]
 
 [project.scripts]
-scan3d = "scan3d.cli:main"
+holoscan-core = "holoscan_core.cli:main"
 
 [project.entry-points."sim3d.twin.apps"]
-"io.github.foadsf.scan3d" = "scan3d.twin_app:ScanApp"
+"io.github.foadsf.holoscan" = "holoscan_core.twin_app:ScanApp"
 
 [tool.setuptools]
-packages = ["scan3d"]
+packages = ["holoscan_core"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
