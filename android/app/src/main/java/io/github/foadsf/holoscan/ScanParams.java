@@ -13,9 +13,12 @@ final class ScanParams {
     final int fps;
     final String camera; // null = first back camera
     final String source; // reconstruct: run id of the scan to rebuild (scan_<source>.mcap); null = run id
+    // reconstruct: bundled rig profile to use (profiles/<name>.json, e.g. a capture made on another phone);
+    // null = the profile of this phone's model
+    final String profile;
 
     ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
-               String source) {
+               String source, String profile) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -24,6 +27,7 @@ final class ScanParams {
         this.fps = fps;
         this.camera = camera;
         this.source = source;
+        this.profile = profile;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -36,7 +40,7 @@ final class ScanParams {
         return new ScanParams(action, sanitize(runId), clamp(ex, "duration_ms", 1000, 600000, 6000),
                 clamp(ex, "width", 16, 8192, 1280), clamp(ex, "height", 16, 8192, 720),
                 clamp(ex, "fps", 1, 240, 30), str(ex, "camera", null),
-                sanitizeOrNull(str(ex, "source_run", null)));
+                sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)));
     }
 
     /** Run ids become file names: keep them to a safe alphabet. */

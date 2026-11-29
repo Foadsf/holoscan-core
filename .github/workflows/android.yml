@@ -91,6 +91,13 @@ jobs:
         with:
           name: holoscan-core-apks
           path: apks
+      # Twin capture (release fixtures-v1) that the app reconstructs on the emulator: a solvable scan, unlike the
+      # emulator's own virtual camera, so the full on-device pipeline must produce a mesh.
+      - name: Fetch reconstruction fixture
+        run: |
+          curl -fsSL --retry 3 -o fixture.mcap \
+            https://github.com/Foadsf/holoscan-core/releases/download/fixtures-v1/twin-s7-640x480.mcap
+          echo "1b4d5a7b48e5a7fd688bf01dab74dbfde3b7f5bc51b03e27168b14b65243442e  fixture.mcap" | sha256sum -c -
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -105,7 +112,7 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
-          script: sh android/ci/emulator_test.sh apks/debug/app-debug.apk ci-out
+          script: sh android/ci/emulator_test.sh apks/debug/app-debug.apk ci-out fixture.mcap
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

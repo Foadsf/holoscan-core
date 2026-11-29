@@ -105,7 +105,7 @@ public class ScanActivity extends Activity {
             }
             say("ready: hold the phone still at the start, then move slowly around the object");
         } else if ("reconstruct".equals(p.action)) {
-            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId);
+            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId, p.profile);
         } else {
             execute(p, false);
         }
@@ -145,7 +145,7 @@ public class ScanActivity extends Activity {
                 if (scanned && withPreview && !discardScan) { // UI scans reconstruct on the phone straight away
                     final String run = p.runId;
                     runOnUiThread(new Runnable() {
-                        @Override public void run() { startRecon(run, lastScanCamera, null); }
+                        @Override public void run() { startRecon(run, lastScanCamera, null, null); }
                     });
                 }
                 if (web != null) {
@@ -312,7 +312,7 @@ public class ScanActivity extends Activity {
                 @Override public void run() {
                     if (running != null) { toastJs("finish the scan first"); return; }
                     if (lastScanRun == null) { toastJs("no capture yet: run a scan first"); return; }
-                    startRecon(lastScanRun, lastScanCamera, null);
+                    startRecon(lastScanRun, lastScanCamera, null, null);
                 }
             });
         }
@@ -371,9 +371,10 @@ public class ScanActivity extends Activity {
 
     /**
      * Reconstructs scan_<run>.mcap into recon_<run>/ on the recon thread, streaming progress to the web UI. With a
-     * headlessRunId (adb: --es action reconstruct --es run_id R --es source_run S) it also writes report_R.json.
+     * headlessRunId (adb: --es action reconstruct --es run_id R --es source_run S [--es profile sm-n950f]) it also
+     * writes report_R.json. profile names a bundled rig profile (null = this phone's model).
      */
-    private void startRecon(final String run, final String camera, final String headlessRunId) {
+    private void startRecon(final String run, final String camera, final String headlessRunId, final String profile) {
         final File dir = filesDir();
         if (headlessRunId != null) new File(dir, "report_" + headlessRunId + ".json").delete();
         final File mcap = new File(dir, "scan_" + run + ".mcap");
@@ -391,7 +392,7 @@ public class ScanActivity extends Activity {
         say("reconstructing " + run);
         reconExec.execute(new Runnable() {
             @Override public void run() {
-                JSONObject done = rr.run(mcap, out, camera);
+                JSONObject done = rr.run(mcap, out, camera, profile);
                 recon = null;
                 if ("ok".equals(done.optString("status"))) lastReconDir = out.getName();
                 say("reconstruction " + run + " " + done.optString("status") + " " + done.optString("error"));

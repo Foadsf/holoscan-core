@@ -13,13 +13,13 @@ Core (C++):
 
 App (versionCode 3):
 
-- On-device reconstruction after each UI scan (JNI `reconstruct`/`cancelRecon`), with live stage progress, a thermal pause while the phone is SEVERE or hotter (API 29+) and a depth-sweep memory budget of 40 % of available RAM. Headless: `--es action reconstruct --es run_id R --es source_run S` writes `report_R.json`.
+- On-device reconstruction after each UI scan (JNI `reconstruct`/`cancelRecon`), with live stage progress, a thermal pause while the phone is SEVERE or hotter (API 29+) and a depth-sweep memory budget of 40 % of available RAM. Headless: `--es action reconstruct --es run_id R --es source_run S [--es profile <model>]` writes `report_R.json`; `profile` picks a bundled rig profile for a capture made on another phone (a missing one fails the run instead of falling back to estimated intrinsics).
 - HUD: pause/resume/reset of a recording, torch, reconstruction progress and result, mesh viewer loading the phone's own `mesh.glb` through the bridge (no file or network access for the WebView), rig profile card.
 - Export through the share sheet (glb, ply, STEP points, MCAP, report) via a read-only, non-exported content provider. Still no INTERNET permission and no androidx.
 - Bundled rig profiles (`profiles/<model>.json`); intrinsics from them are flagged as a factory model, not a per-unit calibration.
 - Photometric flash capture is not implemented; the UI is told so.
 
-Twin: the app model gains the `reconstruct` action (runs the same C++ core on the host; it does not execute the APK). CI emulators reconstruct their scan and fail on a crash, a missing report or a JNI link error.
+Twin: the app model gains the `reconstruct` action (runs the same C++ core on the host; it does not execute the APK). CI emulators (API 24–35) reconstruct their own scan (the emulator camera gives too little baseline, so an honest dense error passes; a crash, missing report or JNI link error fails), then reconstruct a twin SM-N950F capture (release `fixtures-v1`, sha256-pinned) on the device and must match the host reconstruction of it (scale within 3 %, bounding box within 10 %, > 200k faces).
 
 ## 0.2.0 (2026-11-29)
 

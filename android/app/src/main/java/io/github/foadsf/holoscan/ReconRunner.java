@@ -56,7 +56,12 @@ final class ReconRunner implements NativeCapture.ReconListener {
 
     /** Bundled rig profile for this phone model (assets/<model>.json from profiles/), or "" if none. */
     static String bundledProfile(Context ctx) {
-        String name = Build.MODEL == null ? "" : Build.MODEL.toLowerCase(Locale.US).replaceAll("[^a-z0-9._-]", "_");
+        return bundledProfile(ctx, Build.MODEL == null ? "" : Build.MODEL);
+    }
+
+    /** Bundled rig profile assets/<name>.json (name lower-cased, unsafe characters replaced), or "" if none. */
+    static String bundledProfile(Context ctx, String model) {
+        String name = model.toLowerCase(Locale.US).replaceAll("[^a-z0-9._-]", "_");
         try (InputStream in = ctx.getAssets().open(name + ".json")) {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -68,26 +73,35 @@ final class ReconRunner implements NativeCapture.ReconListener {
         }
     }
 
-    /** Runs the reconstruction; returns the onReconDone() payload. Blocks the calling thread. */
-    JSONObject run(File capture, File outDir, String camera) {
+    /**
+     * Runs the reconstruction; returns the onReconDone() payload. Blocks the calling thread. profileName selects a
+     * bundled profile (a capture from another phone); null = this phone's model. A named profile that is not
+     * bundled fails the run rather than falling back to estimated intrinsics.
+     */
+    JSONObject run(File capture, File outDir, String camera, String profileName) {
         long t0 = SystemClock.elapsedRealtime();
         JSONObject done = new JSONObject();
-        String profile = bundledProfile(ctx);
-        if (profile.isEmpty()) {
+        String model = profileName != null ? profileName : Build.MODEL;
+        String profile = profileName != null ? bundledProfile(ctx, profileName) : bundledProfile(ctx);
+        if (profile.isEmpty() && profileName == null) {
             warnings.put("no bundled rig profile for " + Build.MODEL + ": intrinsics from the capture metadata or a spec-sheet estimate");
-        } else {
-            warnings.put("intrinsics from the bundled " + Build.MODEL + " profile (factory model, not a per-unit calibration)");
+        } else if (!profile.isEmpty()) {
+            warnings.put("intrinsics from the bundled " + model + " profile (factory model, not a per-unit calibration)");
         }
         JSONObject opt = new JSONObject();
         if (camera != null) Report.put(opt, "camera", camera);
         double availMb = availMemMb();
         if (availMb > 0) Report.put(opt, "mem_budget_mb", MEM_SHARE * availMb);
         String result;
-        try {
-            result = NativeCapture.reconstruct(capture.getAbsolutePath(), outDir.getAbsolutePath(), profile,
-                    opt.toString(), this);
-        } catch (Throwable t) {
-            result = "{\"error\":" + JSONObject.quote(t.toString()) + ",\"cancelled\":false}";
+        if (profile.isEmpty() && profileName != null) {
+            result = "{\"error\":" + JSONObject.quote("no bundled rig profile " + profileName) + ",\"cancelled\":false}";
+        } else {
+            try {
+                result = NativeCapture.reconstruct(capture.getAbsolutePath(), outDir.getAbsolutePath(), profile,
+                        opt.toString(), this);
+            } catch (Throwable t) {
+                result = "{\"error\":" + JSONObject.quote(t.toString()) + ",\"cancelled\":false}";
+            }
         }
         double seconds = (SystemClock.elapsedRealtime() - t0) / 1000.0;
         try {

@@ -1,12 +1,14 @@
 #!/bin/sh
 # Runs on the CI host against a booted emulator/device: install the APK, then selftest, probe and (API >= 24)
-# a short scan and an on-device reconstruction of it, polling report_<run>.json written by the app. Usage: emulator_test.sh <apk> [out-dir]
+# a short scan and an on-device reconstruction of it, polling report_<run>.json written by the app; with a fixture
+# capture, also a reconstruction of that. Usage: emulator_test.sh <apk> [out-dir] [fixture.mcap]
 # Reports live in the app's external files dir (internal files dir when no external storage is mounted); the app
 # also logs "report <path> status=<s>" to logcat (tag HoloScan).
 set -eu
 
 APK=$1
 OUT=${2:-ci-out}
+FIXTURE=${3:-}
 PKG=io.github.foadsf.holoscan
 DIR=/sdcard/Android/data/$PKG/files
 mkdir -p "$OUT"
@@ -104,6 +106,23 @@ if [ "$API" -ge 24 ]; then
   check_ran "$OUT/report_rc$API.json" 'd["action"] == "reconstruct" and d["recon"]["status"] in ("ok", "failed") and len(d["recon"]["stages"]) == 10'
   check_ran "$OUT/report_rc$API.json" '"LinkError" not in json.dumps(d) and "NoSuchMethod" not in json.dumps(d)'
   check_ran "$OUT/report_rc$API.json" 'd["recon"]["status"] != "ok" or (d["recon"]["metrics"]["faces"] > 0 and d["recon"]["mesh_url"].endswith("mesh.glb"))'
+  # A solvable capture (twin SM-N950F scan, release fixtures-v1) reconstructed on the device with the bundled
+  # sm-n950f profile must succeed and agree with the host reconstruction of the same capture (holoscan_recon:
+  # bbox 0.5625 x 0.549 x 0.1785 m, scale 0.3926, 555k faces). Copied in as the app's uid so it can read it.
+  if [ -n "$FIXTURE" ] && [ -s "$FIXTURE" ]; then
+    D=$(dirname "$MCAP")
+    adb push "$FIXTURE" /data/local/tmp/fx.mcap
+    adb shell chmod 644 /data/local/tmp/fx.mcap
+    adb shell run-as "$PKG" cp /data/local/tmp/fx.mcap "$D/scan_fx$API.mcap" \
+      || adb shell cp /data/local/tmp/fx.mcap "$D/scan_fx$API.mcap"
+    POLL_S=1800 run_action reconstruct "fx$API" --es source_run "fx$API" --es profile sm-n950f
+    check "$OUT/report_fx$API.json" 'd["recon"]["status"] == "ok" and d["recon"]["mesh_url"].endswith("mesh.glb")'
+    check "$OUT/report_fx$API.json" 'd["recon"]["metrics"]["faces"] > 200000 and d["recon"]["metrics"]["reproj_rms_px"] < 1.5'
+    check "$OUT/report_fx$API.json" 'abs(d["recon"]["metrics"]["scale"] / 0.3926 - 1) < 0.03'
+    check "$OUT/report_fx$API.json" 'all(abs(a / b - 1) < 0.1 for a, b in zip(d["recon"]["metrics"]["bbox_m"], (0.5625, 0.549, 0.1785)))'
+    echo "fixture metrics:"; python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["recon"]["metrics"]))' "$OUT/report_fx$API.json"
+    adb shell run-as "$PKG" rm -rf "$D/recon_fx$API" "$D/scan_fx$API.mcap" || true
+  fi
 else
   echo "scan skipped on API $API (< 24)"
 fi

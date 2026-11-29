@@ -25,6 +25,7 @@ from __future__ import annotations
 import io
 import json
 import posixpath
+import re
 import time
 from typing import Any
 
@@ -340,12 +341,12 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         elif action == "scan":
             self.scan(run_id, p)
         elif action == "reconstruct":
-            self.reconstruct(run_id, str(ex.get("source_run") or run_id), p)
+            self.reconstruct(run_id, str(ex.get("source_run") or run_id), p, ex.get("profile"))
         else:
             self.report(run_id, {"action": action, "status": "error", "errors": [f"unknown action {action}"]})
         self.log("I", "HoloScan", f"{action} {run_id} done")
 
-    def reconstruct(self, run_id: str, source: str, p: dict[str, Any]) -> None:
+    def reconstruct(self, run_id: str, source: str, p: dict[str, Any], profile: str | None = None) -> None:
         """Models the app's on-device reconstruction (ScanActivity.startRecon -> holoscan_core::run_recon): rebuilds
         scan_<source>.mcap into recon_<source>/ and reports the same 'recon' payload the app sends to its UI. The twin
         runs the same C++ core as a host process (holoscan_recon, $HOLOSCAN_RECON or PATH) or, without it, the
@@ -364,8 +365,17 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         out_dev = posixpath.join(self.files_dir, f"recon_{source}")
         self.device.vfs.mkdir(out_dev, parents=True)
         host_out = Path(self.device.vfs.host(out_dev))
-        prof = os.environ.get("HOLOSCAN_PROFILE") or str(Path(__file__).resolve().parents[2] / "profiles/sm-n950f.json")
-        prof = prof if Path(prof).is_file() else None
+        profiles = Path(__file__).resolve().parents[2] / "profiles"
+        if profile:  # --es profile <name>: a bundled profile by name, as the app's assets; missing = error, no fallback
+            named = profiles / (re.sub(r"[^a-z0-9._-]", "_", str(profile).lower()) + ".json")
+            if not named.is_file():
+                self.report(run_id, {"action": "reconstruct", "status": "error", "source_run": source,
+                                     "errors": [f"no bundled rig profile {profile}"]})
+                return
+            prof: str | None = str(named)
+        else:
+            prof = os.environ.get("HOLOSCAN_PROFILE") or str(profiles / "sm-n950f.json")
+            prof = prof if Path(prof).is_file() else None
         exe = os.environ.get("HOLOSCAN_RECON") or shutil.which("holoscan_recon")
         warnings = ["twin: reconstruction ran on the host (" + ("native C++ core" if exe else "Python reference")
                     + "), not inside the APK"]
@@ -376,7 +386,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         try:
             if exe:
                 cmd = [exe, str(host_src), str(host_out), "--camera", p["camera"]] + (["--profile", prof] if prof else [])
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
                 if r.returncode != 0:
                     err = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
             else:
