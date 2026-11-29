@@ -1,0 +1,6 @@
+- Reconstructs the scan on the phone: poses, metric scale, depth and a mesh, no computer needed
+- Live reconstruction progress; pauses while the phone is very hot; memory-capped depth sweep
+- 3D viewer shows the phone's own mesh
+- Share mesh (GLB, PLY), STEP points, raw capture and report
+- Pause, resume and reset while recording; torch
+- Bundled rig profile for the SM-N950F

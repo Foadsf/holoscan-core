@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.3.0)
+## 0.3.0 (2026-11-29)
 
 The phone now reconstructs on its own: the pose stage, plane sweep, TSDF mesh and exports run in the C++ core, and the app runs them right after a scan.
 
@@ -20,6 +20,8 @@ App (versionCode 3):
 - Photometric flash capture is not implemented; the UI is told so.
 
 Twin: the app model gains the `reconstruct` action (runs the same C++ core on the host; it does not execute the APK). CI emulators (API 24–35) reconstruct their own scan (the emulator camera gives too little baseline, so an honest dense error passes; a crash, missing report or JNI link error fails), then reconstruct a twin SM-N950F capture (release `fixtures-v1`, sha256-pinned) on the device and must match the host reconstruction of it (scale within 3 %, bounding box within 10 %, > 200k faces).
+
+Verification: CI emulators API 24–35 reconstruct the twin fixture on the device with results equal to the host's (555,356 faces, scale 0.392578, 98–166 s per run); full twin e2e of this APK passes all six gates (seed 7: ATE 0.81 mm, scale 0.18 %, rotation 0.90°, t_d 0.017 ms, accuracy 4.5 mm, F@10 0.957; `results-twin/e2e-0.3.0-s7`). Not validated on a physical phone.
 
 ## 0.2.0 (2026-11-29)
 
