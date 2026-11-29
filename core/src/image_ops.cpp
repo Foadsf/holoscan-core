@@ -1,0 +1,135 @@
+// holoscan-core: small image operations of the dense stage (dense.image_noise / texture_mask, geom.undistort_image),
+// with OpenCV-compatible borders so results match the Python reference.
+// SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "holoscan_core/recon.hpp"
+
+namespace holoscan_core {
+
+namespace {
+
+inline int reflect101(int i, int n) {
+    if (n == 1) return 0;
+    while (i < 0 || i >= n) i = i < 0 ? -i : 2 * n - 2 - i;
+    return i;
+}
+
+}  // namespace
+
+void box_blur(const float* in, int w, int h, int k, float* out) {
+    const int r = k / 2;
+    std::vector<double> tmp(static_cast<size_t>(w) * h);
+    const double inv = 1.0 / k;
+    for (int y = 0; y < h; ++y) {
+        const float* row = in + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            double s = 0;
+            for (int d = -r; d <= r; ++d) s += row[reflect101(x + d, w)];
+            tmp[static_cast<size_t>(y) * w + x] = s * inv;
+        }
+    }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            double s = 0;
+            for (int d = -r; d <= r; ++d) s += tmp[static_cast<size_t>(reflect101(y + d, h)) * w + x];
+            out[static_cast<size_t>(y) * w + x] = static_cast<float>(s * inv);
+        }
+}
+
+static std::vector<float> to_float(const uint8_t* img, int w, int h, int stride) {
+    std::vector<float> a(static_cast<size_t>(w) * h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) a[static_cast<size_t>(y) * w + x] = img[static_cast<size_t>(y) * stride + x];
+    return a;
+}
+
+double image_noise(const uint8_t* img, int w, int h, int stride) {
+    const std::vector<float> a = to_float(img, w, h, stride);
+    std::vector<float> m(a.size());
+    box_blur(a.data(), w, h, 3, m.data());
+    std::vector<double> res(a.size());
+    for (size_t i = 0; i < a.size(); ++i) res[i] = static_cast<double>(a[i]) - m[i];
+    const int b = 16, hb = h / b, wb = w / b;
+    if (hb == 0 || wb == 0) {
+        double s = 0, s2 = 0;
+        for (double v : res) s += v;
+        const double mu = s / res.size();
+        for (double v : res) s2 += (v - mu) * (v - mu);
+        return std::sqrt(s2 / res.size()) / std::sqrt(8.0 / 9.0);
+    }
+    std::vector<double> stds;
+    stds.reserve(static_cast<size_t>(hb) * wb);
+    for (int by = 0; by < hb; ++by)
+        for (int bx = 0; bx < wb; ++bx) {
+            double s = 0, s2 = 0;
+            for (int y = by * b; y < (by + 1) * b; ++y)
+                for (int x = bx * b; x < (bx + 1) * b; ++x) s += res[static_cast<size_t>(y) * w + x];
+            const double mu = s / (b * b);
+            for (int y = by * b; y < (by + 1) * b; ++y)
+                for (int x = bx * b; x < (bx + 1) * b; ++x) {
+                    const double d = res[static_cast<size_t>(y) * w + x] - mu;
+                    s2 += d * d;
+                }
+            stds.push_back(std::sqrt(s2 / (b * b)));
+        }
+    return percentile(stds, 10.0) / std::sqrt(8.0 / 9.0) / (1.0 - 1.2816 / std::sqrt(2.0 * b * b));
+}
+
+std::vector<uint8_t> texture_mask(const uint8_t* img, int w, int h, int stride, int k, double n_sigma, int grow) {
+    const std::vector<float> a = to_float(img, w, h, stride);
+    std::vector<float> a2(a.size()), mu(a.size()), mu2(a.size());
+    for (size_t i = 0; i < a.size(); ++i) a2[i] = a[i] * a[i];
+    box_blur(a.data(), w, h, k, mu.data());
+    box_blur(a2.data(), w, h, k, mu2.data());
+    const double thr = n_sigma * std::max(image_noise(img, w, h, stride), 0.5);
+    std::vector<uint8_t> ok(a.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        const double var = std::max(static_cast<double>(mu2[i]) - static_cast<double>(mu[i]) * mu[i], 0.0);
+        ok[i] = std::sqrt(var) >= thr ? 1 : 0;
+    }
+    if (!grow) return ok;
+    std::vector<uint8_t> t(ok.size()), out(ok.size());
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            uint8_t v = 0;
+            for (int d = std::max(0, x - grow); d <= std::min(w - 1, x + grow) && !v; ++d) v = ok[static_cast<size_t>(y) * w + d];
+            t[static_cast<size_t>(y) * w + x] = v;
+        }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            uint8_t v = 0;
+            for (int d = std::max(0, y - grow); d <= std::min(h - 1, y + grow) && !v; ++d) v = t[static_cast<size_t>(d) * w + x];
+            out[static_cast<size_t>(y) * w + x] = v;
+        }
+    return out;
+}
+
+std::vector<uint8_t> undistort_image(const Intrinsics& K, const uint8_t* img, int w, int h, int stride) {
+    std::vector<uint8_t> out(static_cast<size_t>(w) * h, 0);
+    if (!K.has_distortion()) {
+        for (int y = 0; y < h; ++y) std::memcpy(&out[static_cast<size_t>(y) * w], img + static_cast<size_t>(y) * stride, w);
+        return out;
+    }
+    auto px = [&](int x, int y) -> double {
+        return (x < 0 || y < 0 || x >= w || y >= h) ? 0.0 : img[static_cast<size_t>(y) * stride + x];
+    };
+    for (int v = 0; v < h; ++v)
+        for (int u = 0; u < w; ++u) {
+            double xd, yd;
+            K.distort_normalized((u - K.cx) / K.fx, (v - K.cy) / K.fy, &xd, &yd);
+            // OpenCV remap quantises the sub-pixel position to 1/32 px
+            const double mx = std::round((xd * K.fx + K.cx) * 32.0) / 32.0;
+            const double my = std::round((yd * K.fy + K.cy) * 32.0) / 32.0;
+            const int x0 = static_cast<int>(std::floor(mx)), y0 = static_cast<int>(std::floor(my));
+            const double ax = mx - x0, ay = my - y0;
+            const double val = (1 - ay) * ((1 - ax) * px(x0, y0) + ax * px(x0 + 1, y0)) +
+                               ay * ((1 - ax) * px(x0, y0 + 1) + ax * px(x0 + 1, y0 + 1));
+            out[static_cast<size_t>(v) * w + u] = static_cast<uint8_t>(std::min(255.0, std::max(0.0, std::round(val))));
+        }
+    return out;
+}
+
+}  // namespace holoscan_core

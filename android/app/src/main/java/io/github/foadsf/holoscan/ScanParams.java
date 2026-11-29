@@ -12,8 +12,10 @@ final class ScanParams {
     final int height;
     final int fps;
     final String camera; // null = first back camera
+    final String source; // reconstruct: run id of the scan to rebuild (scan_<source>.mcap); null = run id
 
-    ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera) {
+    ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
+               String source) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -21,6 +23,7 @@ final class ScanParams {
         this.height = height;
         this.fps = fps;
         this.camera = camera;
+        this.source = source;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -32,12 +35,17 @@ final class ScanParams {
         }
         return new ScanParams(action, sanitize(runId), clamp(ex, "duration_ms", 1000, 600000, 6000),
                 clamp(ex, "width", 16, 8192, 1280), clamp(ex, "height", 16, 8192, 720),
-                clamp(ex, "fps", 1, 240, 30), str(ex, "camera", null));
+                clamp(ex, "fps", 1, 240, 30), str(ex, "camera", null),
+                sanitizeOrNull(str(ex, "source_run", null)));
     }
 
     /** Run ids become file names: keep them to a safe alphabet. */
     static String sanitize(String s) {
         return s.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    private static String sanitizeOrNull(String s) {
+        return s == null || s.isEmpty() ? null : sanitize(s);
     }
 
     private static String str(Bundle b, String key, String def) {

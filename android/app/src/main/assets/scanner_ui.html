@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>holoscan_core</title>
 <style>
-/* ===== 1. Tokens + themes (dark field / outdoor daylight) ===== */
+/* ===== 1. Tokens + themes (dark-field metrology / outdoor daylight), from the UX prototype ===== */
 :root{
   --bg-void:#0A0E14;--bg-surface:#121822;--bg-elevated:#1A2230;
   --bg-glass:rgba(10,14,20,.76);--bg-glass-strong:rgba(18,24,34,.9);
@@ -15,10 +15,11 @@
   --status-emerald:#10B981;--status-emerald-soft:rgba(16,185,129,.16);
   --status-amber:#F59E0B;--status-amber-soft:rgba(245,158,11,.18);
   --status-coral:#F43F5E;--status-coral-soft:rgba(244,63,94,.20);
+  --canvas-top:#0D131D;--canvas-bottom:#06090E;
   --shadow-elevated:0 12px 32px rgba(0,0,0,.45);
   --radius-sm:10px;--radius-md:14px;--radius-lg:20px;--radius-pill:999px;
   --font-sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --font-mono:ui-monospace,Menlo,Consolas,"Roboto Mono","Courier New",monospace;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Roboto Mono","Liberation Mono","Courier New",monospace;
 }
 html[data-theme="daylight"]{
   --bg-void:#F1F5F9;--bg-surface:#FFFFFF;--bg-elevated:#E2E8F0;
@@ -29,364 +30,494 @@ html[data-theme="daylight"]{
   --status-emerald:#047857;--status-emerald-soft:rgba(5,150,105,.15);
   --status-amber:#B45309;--status-amber-soft:rgba(217,119,6,.16);
   --status-coral:#E11D48;--status-coral-soft:rgba(225,29,72,.16);
+  --canvas-top:#E2E8F0;--canvas-bottom:#CBD5E1;
   --shadow-elevated:0 10px 26px rgba(15,23,42,.14);
 }
 
-/* ===== 2. Reset. Page background stays transparent: the native camera preview is behind the WebView ===== */
-*,*::before,*::after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:transparent;color:var(--text-primary);
-  font-family:var(--font-sans);font-size:14px;line-height:1.4}
+/* ===== 2. Reset. The page itself stays transparent: the native camera preview is behind the WebView ===== */
+*,*:before,*:after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:14px;line-height:1.4}
 .mono{font-family:var(--font-mono)}
 button,input,select{font-family:inherit;color:inherit}
-button{cursor:pointer;border:none;background:none;padding:0;touch-action:manipulation;-webkit-user-select:none;user-select:none;
-  transition:transform 150ms,background-color 150ms,border-color 150ms,color 150ms}
+button{cursor:pointer;border:none;background:none;padding:0;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:transform 150ms,background-color 150ms,border-color 150ms,color 150ms,opacity 150ms}
 button:active{transform:scale(.96)}
 button[disabled]{opacity:.45;cursor:default}
 button:focus,input:focus{outline:2px solid var(--accent-cyan);outline-offset:2px}
 pre{margin:0}
-#demo-backdrop{display:none;position:fixed;top:0;right:0;bottom:0;left:0;z-index:-1;
-  background:linear-gradient(135deg,#1c2733 0%,#3a4a3c 45%,#2b2f3e 100%)}
-#demo-banner{display:none;position:fixed;top:0;left:0;right:0;height:20px;z-index:80;text-align:center;font-size:11px;
-  font-weight:800;letter-spacing:.06em;line-height:20px;background:var(--status-amber);color:#1a1000;pointer-events:none}
+.hide{display:none!important}
+.dim{opacity:.5}
+#demo-backdrop{display:none;position:fixed;top:0;right:0;bottom:0;left:0;z-index:-1;background:linear-gradient(135deg,#1c2733 0%,#3a4a3c 45%,#2b2f3e 100%)}
+#demo-banner{display:none;position:fixed;top:0;left:0;right:0;height:20px;z-index:80;text-align:center;font-size:11px;font-weight:800;letter-spacing:.06em;line-height:20px;background:var(--status-amber);color:#1a1000;pointer-events:none}
 html.demo #demo-backdrop,html.demo #demo-banner{display:block}
 
-/* ===== 3. Shell + nav ===== */
-#app-shell{position:relative;width:100%;height:100%;display:grid;grid-template-columns:1fr;grid-template-rows:1fr auto;
-  grid-template-areas:"main" "nav";overflow:hidden}
-html.demo #app-shell{top:20px;height:calc(100% - 20px)}
-#app-nav{grid-area:nav;background:var(--bg-surface);border-top:1px solid var(--border-hairline);display:flex;align-items:center;
-  justify-content:space-around;padding:6px 8px;z-index:25}
-.nav-btn{flex:1 1 0;min-height:52px;min-width:56px;border-radius:var(--radius-md);display:flex;flex-direction:column;
-  align-items:center;justify-content:center;color:var(--text-muted);font-size:11px;font-weight:600;position:relative;padding:4px 6px;margin:0 2px}
+/* ===== 3. Shell + navigation (flexbox: no grid / container queries, for old WebViews). JS sets .wide / .short ===== */
+#app-shell{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;overflow:hidden}
+html.demo #app-shell{top:20px}
+#app-main{position:relative;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden}
+#app-nav{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:space-around;padding:6px 8px;z-index:25}
+.nav-btn{flex:1 1 0;min-height:52px;min-width:56px;border-radius:var(--radius-md);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--text-muted);font-size:11px;font-weight:600;position:relative;padding:4px 6px;margin:0 2px}
 .nav-btn svg{width:22px;height:22px;stroke-width:1.85;margin-bottom:3px}
 .nav-btn.active{color:var(--accent-cyan);background:var(--accent-cyan-soft)}
-@media (min-width:720px){
-  #app-shell{grid-template-columns:88px 1fr;grid-template-rows:1fr;grid-template-areas:"nav main"}
-  html[data-hand="left"] #app-shell{grid-template-columns:1fr 88px;grid-template-areas:"main nav"}
-  #app-nav{flex-direction:column;justify-content:flex-start;border-top:none;border-right:1px solid var(--border-hairline);padding:10px 8px}
-  html[data-hand="left"] #app-nav{border-right:none;border-left:1px solid var(--border-hairline)}
-  .nav-btn{flex:0 0 auto;width:100%;min-height:54px;margin:0 0 6px 0}
-}
-@media (min-width:720px) and (max-height:460px){
-  .nav-btn{min-height:48px;font-size:10px;margin-bottom:4px}
-  .nav-btn svg{width:19px;height:19px;margin-bottom:2px}
-}
+.nav-btn.active:after{content:"";position:absolute;bottom:2px;left:50%;margin-left:-10px;width:20px;height:3px;border-radius:3px;background:var(--accent-cyan)}
+.nav-brand-rail,.nav-rail-utils{display:none}
+.nav-brand-rail{flex-direction:column;align-items:center;padding-bottom:10px;margin-bottom:6px;border-bottom:1px solid var(--border-hairline);width:100%}
+.nav-brand-rail span{font-size:9px;font-weight:800;letter-spacing:.08em;color:var(--accent-cyan);text-transform:uppercase}
+.brand-dot{width:12px;height:12px;border-radius:50%;background:var(--accent-cyan);box-shadow:0 0 10px var(--accent-cyan);margin-bottom:4px}
+.nav-rail-utils{flex-direction:column;margin-top:auto;width:100%;padding-top:8px;border-top:1px solid var(--border-hairline)}
+.util-icon-btn{min-height:48px;width:100%;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-hairline);color:var(--text-secondary);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;font-weight:700;text-transform:uppercase;margin-top:6px}
+#app-shell.wide{flex-direction:row}
+html[data-hand="left"] #app-shell.wide{flex-direction:row-reverse}
+#app-shell.wide #app-nav{order:-1;flex-direction:column;justify-content:flex-start;width:88px;border-top:none;border-right:1px solid var(--border-hairline);padding:10px 8px}
+html[data-hand="left"] #app-shell.wide #app-nav{order:2;border-right:none;border-left:1px solid var(--border-hairline)}
+#app-shell.wide .nav-brand-rail,#app-shell.wide .nav-rail-utils{display:flex}
+#app-shell.wide .nav-btn{flex:0 0 auto;width:100%;min-height:54px;margin:2px 0}
+#app-shell.wide .nav-btn.active:after{bottom:auto;left:0;top:50%;margin:-11px 0 0;width:3px;height:22px}
+#app-shell.wide.short #app-nav{width:72px;padding:6px}
+#app-shell.wide.short .nav-brand-rail,#app-shell.wide.short .nav-rail-utils{display:none}
+#app-shell.wide.short .nav-btn{min-height:48px;font-size:10px;margin:1px 0}
+#app-shell.wide.short .nav-btn svg{width:19px;height:19px}
 
 /* ===== 4. Views + shared components ===== */
-#app-main{grid-area:main;position:relative;min-width:0;min-height:0;overflow:hidden}
-.view-panel{position:absolute;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.view-panel{position:absolute;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg-void)}
 .view-panel.active{display:flex}
-.view-panel.opaque{background:var(--bg-void)}
 .scroll-view{overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px}
 .scroll-view>*+*{margin-top:14px}
-.view-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
-.view-header h1{margin:0;font-size:18px;font-weight:700}
-.view-header p{margin:2px 0 0;font-size:12px;color:var(--text-secondary)}
-.btn-row{display:flex;flex-wrap:wrap;gap:8px}
+.view-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;flex-shrink:0}
+.view-header>*{margin:3px 0}
+.view-title-group h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.01em}
+.view-title-group p{margin:2px 0 0;font-size:12px;color:var(--text-secondary)}
+.btns{display:flex;flex-wrap:wrap;margin:-4px}
+.btns>*{margin:4px}
 .card{background:var(--bg-surface);border:1px solid var(--border-hairline);border-radius:var(--radius-lg);padding:14px;box-shadow:var(--shadow-elevated)}
-.card-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.card-header>*+*{margin-left:8px}
 .card-title{font-size:13px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--text-secondary);margin:0}
 .badge{display:inline-flex;align-items:center;padding:4px 10px;border-radius:var(--radius-pill);font-size:11px;font-weight:700;border:1px solid transparent;white-space:nowrap}
 .badge-emerald{background:var(--status-emerald-soft);color:var(--status-emerald);border-color:rgba(16,185,129,.35)}
 .badge-cyan{background:var(--accent-cyan-soft);color:var(--accent-cyan);border-color:rgba(34,211,238,.35)}
 .badge-amber{background:var(--status-amber-soft);color:var(--status-amber);border-color:rgba(245,158,11,.38)}
 .badge-coral{background:var(--status-coral-soft);color:var(--status-coral);border-color:rgba(244,63,94,.40)}
-.touch-pill{min-height:44px;padding:0 14px;border-radius:var(--radius-pill);background:var(--bg-glass-strong);border:1px solid var(--border-hairline);
-  color:var(--text-primary);font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
-.touch-pill svg{width:16px;height:16px;flex-shrink:0;margin-right:6px}
+.badge-muted{background:var(--bg-elevated);color:var(--text-muted);border-color:var(--border-hairline)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0;margin-right:6px;display:inline-block}
+.touch-pill{min-height:48px;padding:0 14px;border-radius:var(--radius-pill);background:var(--bg-glass-strong);border:1px solid var(--border-hairline);color:var(--text-primary);font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;flex-shrink:0}
+.touch-pill svg{width:16px;height:16px;flex-shrink:0;margin-right:7px}
 .touch-pill.active{background:var(--accent-cyan-soft);border-color:var(--accent-cyan);color:var(--accent-cyan)}
-.primary-btn,.secondary-btn{min-height:48px;padding:0 18px;border-radius:var(--radius-md);font-weight:800;font-size:13px;
-  display:inline-flex;align-items:center;justify-content:center}
-.primary-btn{background:var(--accent-cyan);color:#041019;box-shadow:0 6px 20px rgba(34,211,238,.25)}
-.secondary-btn{background:var(--bg-elevated);border:1px solid var(--border-strong);color:var(--text-primary);font-weight:700}
-.primary-btn svg,.secondary-btn svg{margin-right:8px;flex-shrink:0}
-.cards{display:grid;grid-template-columns:1fr;grid-gap:14px;gap:14px;align-items:start}
-@media (min-width:720px){.cards.two{grid-template-columns:1fr 1fr}}
-.note{font-size:12px;color:var(--text-secondary)}
-.empty{padding:18px 8px;text-align:center;color:var(--text-secondary);font-size:13px}
-.empty .btn-row{justify-content:center;margin-top:12px}
-.kv{display:grid;grid-template-columns:repeat(2,1fr);grid-gap:8px;gap:8px}
-.cell{background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);padding:8px 10px;min-width:0}
-.cell .l{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:.04em}
-.cell .v{font-size:13px;font-weight:800;margin-top:2px;word-wrap:break-word}
-.chk{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;padding:8px 0;border-top:1px solid var(--border-hairline)}
-.chk:first-child{border-top:none}
-.chk .m{min-width:0}
-.chk .n{font-size:12px;font-weight:700}
-.chk .d{font-size:11px;color:var(--text-secondary);word-wrap:break-word}
-.chips{display:flex;flex-wrap:wrap}
-.chip{margin:0 6px 6px 0;padding:3px 9px;border-radius:var(--radius-pill);background:var(--bg-elevated);border:1px solid var(--border-hairline);font-size:11px}
-.chip.on{border-color:var(--status-emerald);color:var(--status-emerald)}
-.chip.off{border-color:var(--status-amber);color:var(--status-amber)}
-.cmd{display:flex;align-items:stretch;margin-top:8px}
-.cmd pre{flex:1 1 auto;min-width:0;padding:10px 12px;border-radius:var(--radius-md) 0 0 var(--radius-md);background:var(--bg-void);
-  border:1px solid var(--border-hairline);font-size:12px;color:var(--accent-cyan);overflow-x:auto;white-space:pre}
-.cmd button{flex:0 0 auto;min-width:64px;min-height:44px;border-radius:0 var(--radius-md) var(--radius-md) 0;background:var(--bg-elevated);
-  border:1px solid var(--border-strong);border-left:none;font-size:12px;font-weight:700}
-details{margin-top:8px}
-summary{min-height:44px;line-height:44px;font-size:12px;color:var(--text-secondary);cursor:pointer}
-details pre{padding:10px;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);font-size:10px;overflow:auto;max-height:240px}
-.errlist{margin:8px 0 0;padding:10px 12px 10px 28px;border-radius:var(--radius-md);background:var(--status-coral-soft);border:1px solid var(--status-coral);font-size:12px}
-
-/* sliders */
-.slider-wrap{margin-top:8px}
+.touch-pill.amber-active{background:var(--status-amber-soft);border-color:var(--status-amber);color:var(--status-amber)}
+.primary-btn,.secondary-btn{min-height:50px;border-radius:var(--radius-md);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}
+.primary-btn{padding:0 20px;background:var(--accent-cyan);color:#041019;letter-spacing:.02em;box-shadow:0 6px 20px rgba(34,211,238,.25)}
+.secondary-btn{padding:0 16px;background:var(--bg-elevated);border:1px solid var(--border-strong);color:var(--text-primary);font-weight:700}
+.primary-btn svg,.secondary-btn svg{margin-right:8px}
+.slider-wrap+.slider-wrap{margin-top:6px}
 .slider-label-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600}
 input[type="range"].metro-slider{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;cursor:pointer;margin:0}
 input[type="range"].metro-slider::-webkit-slider-runnable-track{height:6px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-hairline)}
-input[type="range"].metro-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:26px;height:26px;border-radius:50%;
-  background:var(--accent-cyan);border:3px solid var(--bg-surface);box-shadow:0 2px 10px rgba(0,0,0,.4);margin-top:-11px}
-input[type="range"].metro-slider::-moz-range-track{height:6px;border-radius:6px;background:var(--bg-elevated)}
-input[type="range"].metro-slider::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface)}
+input[type="range"].metro-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:24px;height:24px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface);box-shadow:0 2px 10px rgba(0,0,0,.4);margin-top:-10px}
+input[type="range"].metro-slider::-moz-range-track{height:6px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-hairline)}
+input[type="range"].metro-slider::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface)}
 .progress-track{height:7px;width:100%;background:var(--bg-elevated);border-radius:999px;overflow:hidden;position:relative}
-.progress-fill{height:100%;width:0%;border-radius:999px;background:var(--status-emerald);transition:width 120ms linear,background-color 150ms}
-.progress-fill.amber{background:var(--status-amber)}
-.progress-fill.coral{background:var(--status-coral)}
-.progress-fill.cyan{background:var(--accent-cyan)}
-.gauge-marker{position:absolute;top:0;bottom:0;width:2px;background:var(--text-primary);opacity:.85;z-index:2}
+.progress-fill{height:100%;width:0;border-radius:999px;background:var(--accent-cyan);transition:width 120ms linear,background-color 180ms}
+.progress-fill.emerald{background:var(--status-emerald)}.progress-fill.amber{background:var(--status-amber)}.progress-fill.coral{background:var(--status-coral)}
+.progress-fill.indet{width:100%;background:repeating-linear-gradient(135deg,var(--accent-cyan) 0,var(--accent-cyan) 8px,var(--accent-cyan-soft) 8px,var(--accent-cyan-soft) 16px);background-size:22px 22px;animation:stripes 700ms linear infinite}
+@keyframes stripes{from{background-position:0 0}to{background-position:22px 0}}
+.gauge-marker{position:absolute;top:0;bottom:0;width:2px;background:var(--status-coral);z-index:2}
+.kv{display:flex;flex-wrap:wrap;margin:-4px}
+.kv .cell{flex:1 1 42%;min-width:120px;margin:4px;background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);padding:8px 10px}
+.cell .l{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:.04em}
+.cell .v{font-size:13px;font-weight:800;margin-top:2px;word-break:break-word}
+.cell .v.na,.na{color:var(--text-muted);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;margin:-3px}
+.chip{margin:3px;padding:3px 9px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;background:var(--bg-elevated);border:1px solid var(--border-hairline);color:var(--text-secondary)}
+.chip.on{color:var(--status-emerald);border-color:rgba(16,185,129,.4)}.chip.off{color:var(--status-amber);border-color:rgba(245,158,11,.4)}
+.chk{display:flex;align-items:center;justify-content:space-between;background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:10px 12px;margin-top:8px}
+.chk .m{min-width:0;margin-right:10px}.chk .n{font-size:12px;font-weight:700}.chk .d{font-size:11px;color:var(--text-secondary);word-break:break-word}
+.note{font-size:12px;color:var(--text-secondary)}
+.empty{text-align:center;color:var(--text-secondary);padding:18px 8px;font-size:13px}
+.empty .btns{justify-content:center;margin-top:10px}
+.errlist{margin:8px 0 0;padding-left:18px;font-size:12px;color:var(--status-coral)}
+details summary{font-size:12px;color:var(--text-secondary);cursor:pointer;margin-top:8px}
+details pre{font-size:11px;overflow-x:auto;max-height:240px;padding:8px;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);margin-top:6px}
+.cmd{display:flex;align-items:center;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);padding:6px 8px;margin-top:4px}
+.cmd pre{flex:1 1 auto;font-size:11px;overflow-x:auto;color:var(--accent-cyan);white-space:pre}
+.cmd button{margin-left:8px;padding:6px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);font-size:11px;font-weight:700;border:1px solid var(--border-hairline)}
+.toml-pre{padding:12px;border-radius:var(--radius-md);background:var(--bg-void);border:1px solid var(--border-hairline);font-size:11px;line-height:1.5;color:var(--accent-cyan);overflow-x:auto;white-space:pre}
+.two-col{display:flex;flex-direction:column}
+.two-col>*+*{margin-top:14px}
+#app-shell.wide .two-col{flex-direction:row;align-items:flex-start}
+#app-shell.wide .two-col>*{flex:1 1 0;min-width:0}
+#app-shell.wide .two-col>*+*{margin-top:0;margin-left:14px}
+.switch-row{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:6px 0}
+.switch-btn{position:relative;width:56px;height:32px;border-radius:999px;background:var(--bg-elevated);border:1px solid var(--border-strong);flex-shrink:0;padding:0}
+.switch-btn:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:var(--text-secondary);transition:transform 150ms,background-color 150ms}
+.switch-btn[aria-checked="true"]{background:var(--status-amber-soft);border-color:var(--status-amber)}
+.switch-btn[aria-checked="true"]:after{transform:translateX(24px);background:var(--status-amber)}
 
 /* ===== 5. Capture (transparent: camera shows through) ===== */
 #view-capture{background:transparent}
-#view-capture.active{display:grid;grid-template-columns:1fr;grid-template-rows:1fr auto;grid-template-areas:"stage" "deck"}
-.capture-stage{grid-area:stage;position:relative;min-width:0;min-height:0;overflow:hidden;background:transparent}
+#view-capture.active{flex-direction:column}
+.capture-stage{flex:1 1 auto;position:relative;min-width:0;min-height:0;overflow:hidden;background:transparent}
+#capture-canvas{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:3}
 #capture-halo{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;border:3px solid transparent;transition:border-color 140ms,box-shadow 140ms;z-index:6}
-#capture-halo.state-nominal{border-color:rgba(16,185,129,.6);box-shadow:inset 0 0 28px rgba(16,185,129,.22)}
-#capture-halo.state-hold{border-color:rgba(245,158,11,.75);box-shadow:inset 0 0 36px rgba(245,158,11,.28)}
+#capture-halo.state-nominal{border-color:rgba(16,185,129,.55);box-shadow:inset 0 0 28px rgba(16,185,129,.22)}
 #capture-halo.state-blur{border-color:rgba(244,63,94,.92);box-shadow:inset 0 0 46px rgba(244,63,94,.42)}
-.telemetry-strip{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:center;overflow-x:auto;z-index:12}
+#capture-halo.state-hold{border-color:rgba(245,158,11,.75);box-shadow:inset 0 0 36px rgba(245,158,11,.28)}
+#capture-halo.state-paused{border-color:rgba(148,163,184,.3)}
+.telemetry-strip{position:absolute;top:10px;left:10px;right:10px;display:flex;flex-wrap:nowrap;align-items:center;overflow-x:auto;z-index:12;padding-bottom:2px}
 .telemetry-strip::-webkit-scrollbar{display:none}
-.tele-pill{min-height:44px;padding:0 12px;margin-right:6px;border-radius:var(--radius-pill);background:var(--bg-glass);border:1px solid var(--border-hairline);
-  font-size:12px;font-weight:700;display:inline-flex;align-items:center;white-space:nowrap;flex-shrink:0;color:var(--text-primary)}
-.tele-pill svg{width:18px;height:18px}
-.tele-pill .dot{width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:7px}
-.tele-pill.cyan{border-color:var(--accent-cyan);color:var(--accent-cyan)}
-.tele-pill.amber{border-color:var(--status-amber);color:var(--status-amber);background:var(--bg-glass-strong)}
-.tele-pill.emerald{border-color:var(--status-emerald);color:var(--status-emerald)}
-.tele-pill.coral{border-color:var(--status-coral);color:var(--status-coral)}
-.tele-pill.muted{color:var(--text-secondary)}
-html.demo .telemetry-strip{top:30px}
-#blur-alert-pill{position:absolute;top:70px;left:50%;-webkit-transform:translateX(-50%) translateY(-8px);transform:translateX(-50%) translateY(-8px);
-  opacity:0;pointer-events:none;padding:9px 18px;border-radius:var(--radius-pill);background:rgba(244,63,94,.94);color:#fff;font-size:13px;
-  font-weight:800;letter-spacing:.04em;box-shadow:0 8px 24px rgba(244,63,94,.45);transition:opacity 150ms,transform 150ms;z-index:15;white-space:nowrap}
-#blur-alert-pill.visible{opacity:1;-webkit-transform:translateX(-50%) translateY(0);transform:translateX(-50%) translateY(0)}
-html.demo #blur-alert-pill{top:90px}
-#hold-overlay{position:absolute;top:50%;left:50%;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);z-index:14;display:none;
-  text-align:center;padding:18px 26px;border-radius:var(--radius-lg);background:var(--bg-glass-strong);border:2px solid var(--status-amber);
-  max-width:calc(100% - 28px);pointer-events:none}
+.telemetry-strip>*{margin-right:6px}
+.tele-pill{min-height:44px;padding:0 11px;border-radius:var(--radius-pill);background:var(--bg-glass);border:1px solid var(--border-hairline);font-size:11px;font-weight:700;display:inline-flex;align-items:center;white-space:nowrap;flex-shrink:0;color:var(--text-primary)}
+.tele-pill svg{width:14px;height:14px;margin-right:6px}
+.tele-pill.interactive{min-height:48px}
+.tele-pill.muted{color:var(--text-secondary)}.tele-pill.cyan{color:var(--accent-cyan);border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
+.tele-pill.amber{color:var(--status-amber);border-color:var(--status-amber);background:var(--status-amber-soft)}
+.tele-pill.emerald{color:var(--status-emerald);border-color:var(--status-emerald);background:var(--status-emerald-soft)}
+.tele-pill.coral{color:var(--status-coral);border-color:var(--status-coral);background:var(--status-coral-soft)}
+#blur-alert-pill{position:absolute;top:66px;left:50%;transform:translateX(-50%) translateY(-8px);opacity:0;pointer-events:none;padding:8px 16px;border-radius:var(--radius-pill);background:rgba(244,63,94,.92);color:#fff;font-size:12px;font-weight:800;letter-spacing:.02em;box-shadow:0 8px 24px rgba(244,63,94,.45);transition:opacity 150ms,transform 150ms;z-index:15;white-space:nowrap}
+#blur-alert-pill.visible{opacity:1;transform:translateX(-50%) translateY(0)}
+#hold-overlay{position:absolute;top:44%;left:50%;transform:translate(-50%,-50%);z-index:14;display:none;text-align:center;padding:14px 26px;border-radius:var(--radius-lg);background:var(--bg-glass);border:1px solid var(--status-amber);pointer-events:none}
 #hold-overlay.visible{display:block}
-#hold-overlay .big{font-size:30px;font-weight:900;letter-spacing:.06em;color:var(--status-amber)}
+#hold-overlay .big{font-size:28px;font-weight:900;letter-spacing:.06em;color:var(--status-amber)}
 #hold-overlay .sub{font-size:12px;color:var(--text-secondary);margin-top:4px}
-.hud{position:absolute;bottom:10px;left:10px;width:calc(100% - 20px);max-width:340px;background:var(--bg-glass);border:1px solid var(--border-hairline);
-  border-radius:var(--radius-md);padding:9px 12px;z-index:10;pointer-events:none}
-.hud-row+.hud-row{margin-top:7px}
-.hud-head{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:3px}
-.hud-head b{font-weight:800}
-#hint{font-size:11px;color:var(--text-secondary);margin-top:8px}
-.capture-deck{grid-area:deck;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:10px 14px;z-index:16}
-.dur-group{display:flex;margin-bottom:10px}
-.dur-btn{flex:1 1 0;min-height:44px;min-width:44px;margin-right:6px;border-radius:var(--radius-md);background:var(--bg-elevated);
-  border:1px solid var(--border-hairline);color:var(--text-secondary);font-size:13px;font-weight:700}
-.dur-btn:last-child{margin-right:0}
-.dur-btn[aria-checked="true"]{background:var(--accent-cyan-soft);border-color:var(--accent-cyan);color:var(--accent-cyan)}
-.deck-row{display:flex;align-items:center;justify-content:space-between}
-html[data-hand="left"] .deck-row{flex-direction:row-reverse}
-.deck-slot{flex:1 1 0;display:flex;align-items:center}
-.deck-slot.r{justify-content:flex-end}
-html[data-hand="left"] .deck-slot.r{justify-content:flex-start}
-html[data-hand="left"] .deck-slot.l{justify-content:flex-end}
-.count-box{min-height:48px;padding:5px 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);
-  display:flex;flex-direction:column;justify-content:center}
-.count-box .c{font-size:12px;font-weight:700;color:var(--text-secondary);white-space:nowrap}
-.count-box .c b{font-size:15px;color:var(--text-primary);margin-right:4px}
-.count-box .c.bad b{color:var(--status-coral)}
-.shutter-wrap{position:relative;width:96px;height:96px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
-.shutter-ring-svg{position:absolute;top:0;left:0;width:96px;height:96px;-webkit-transform:rotate(-90deg);transform:rotate(-90deg);pointer-events:none}
-.shutter-btn{width:84px;height:84px;border-radius:50%;background:var(--bg-elevated);border:2px solid var(--border-strong);display:flex;
-  align-items:center;justify-content:center;position:relative;z-index:2;box-shadow:0 6px 20px rgba(0,0,0,.35)}
-.shutter-core{width:64px;height:64px;border-radius:50%;background:var(--status-emerald);color:#03150e;font-size:13px;font-weight:900;letter-spacing:.04em;
-  display:flex;align-items:center;justify-content:center;transition:border-radius 180ms,background-color 180ms}
-.shutter-btn.rec .shutter-core{background:var(--status-coral);color:#fff;border-radius:18px}
-.shutter-btn.wait .shutter-core{background:var(--bg-surface);color:var(--text-secondary);border:2px dashed var(--border-strong)}
-.share-btn{min-width:56px;min-height:48px;padding:0 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);
-  color:var(--text-secondary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
-.share-btn svg{margin-right:6px}
-@media (min-width:720px){
-  #view-capture.active{grid-template-columns:1fr 168px;grid-template-rows:1fr;grid-template-areas:"stage deck"}
-  html[data-hand="left"] #view-capture.active{grid-template-columns:168px 1fr;grid-template-areas:"deck stage"}
-  .capture-deck{border-top:none;border-left:1px solid var(--border-hairline);padding:10px;overflow-y:auto;display:flex;flex-direction:column;justify-content:space-between}
-  html[data-hand="left"] .capture-deck{border-left:none;border-right:1px solid var(--border-hairline)}
-  .dur-group{flex-wrap:wrap;margin-bottom:8px}
-  .dur-btn{flex:0 0 calc(50% - 3px);margin:0 6px 6px 0}
-  .dur-btn:nth-child(2n){margin-right:0}
-  .deck-row{flex-direction:column;justify-content:flex-start}
-  html[data-hand="left"] .deck-row{flex-direction:column}
-  .deck-slot,.deck-slot.r,html[data-hand="left"] .deck-slot.r,html[data-hand="left"] .deck-slot.l{flex:0 0 auto;width:100%;justify-content:center;margin-bottom:8px}
-  .count-box{width:100%;align-items:center}
-  .share-btn{width:100%}
-  .deck-slot.l{order:2}.shutter-wrap{order:1;margin-bottom:8px}.deck-slot.r{order:3}
-}
-@media (max-height:460px){.hud{padding:6px 10px;max-width:300px}.hud-row+.hud-row{margin-top:4px}#hint{display:none}.telemetry-strip{top:6px}
-  #blur-alert-pill{top:58px}#hold-overlay{padding:10px 20px}#hold-overlay .big{font-size:24px}}
-@media (max-height:460px) and (min-width:720px){html.demo .telemetry-strip{top:26px}}
+.gyro-hud-chip{position:absolute;bottom:66px;left:12px;background:var(--bg-glass);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:8px 11px;min-width:176px;max-width:56%;z-index:10;pointer-events:none}
+.hud-head{display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;color:var(--text-secondary);margin-bottom:3px}
+.hud-head b{margin-left:8px}
+.gyro-hud-chip .progress-track{height:5px}
+.gyro-hud-chip .hud-row+.hud-row{margin-top:6px}
+#hint{font-size:10px;color:var(--text-muted);margin-top:6px}
+#coverage-dome-hud{position:absolute;bottom:66px;right:12px;width:112px;background:var(--bg-glass);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:6px;display:flex;flex-direction:column;align-items:center;z-index:10;transition:opacity 150ms,transform 150ms}
+#coverage-dome-hud.hidden{opacity:0;pointer-events:none;transform:scale(.92)}
+#coverage-dome-hud.na #dome-canvas{opacity:.45}
+#dome-canvas{width:96px;height:76px;display:block}
+.dome-label{font-size:10px;font-weight:700;color:var(--text-secondary);display:flex;justify-content:space-between;width:100%;padding:0 4px}
+.overlay-chips-bar{position:absolute;bottom:10px;left:10px;right:10px;display:flex;align-items:center;overflow-x:auto;z-index:12}
+.overlay-chips-bar::-webkit-scrollbar{display:none}
+.overlay-chips-bar>*{margin-right:6px}
+.touch-pill[disabled] .dot{opacity:.4}
+#result-card{position:absolute;left:12px;right:12px;top:64px;z-index:18;background:var(--bg-glass-strong);border:1px solid var(--border-strong);border-radius:var(--radius-lg);padding:12px;box-shadow:var(--shadow-elevated);max-width:460px}
+#app-shell.wide #result-card{left:auto}
+#result-card .btns{margin-top:8px}
+.capture-deck{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;z-index:16}
+html[data-hand="left"] .capture-deck{flex-direction:row-reverse}
+.deck-side-slot{flex:1 1 0;display:flex;align-items:center}
+.deck-side-slot.right-slot{justify-content:flex-end}
+html[data-hand="left"] .deck-side-slot.right-slot{justify-content:flex-start}
+html[data-hand="left"] .deck-side-slot.left-slot{justify-content:flex-end}
+.deck-side-slot>*+*{margin-left:8px}
+.kf-badge-box{min-height:48px;padding:6px 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);display:flex;flex-direction:column;justify-content:center}
+.kf-num{font-size:15px;font-weight:800;line-height:1.1}
+.kf-lbl{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:.04em}
+.shutter-wrap{position:relative;width:76px;height:76px;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin:0 8px}
+.shutter-ring-svg{position:absolute;top:0;left:0;width:76px;height:76px;transform:rotate(-90deg);pointer-events:none}
+.shutter-btn{width:68px;height:68px;border-radius:50%;background:var(--bg-elevated);border:2px solid var(--border-strong);display:flex;align-items:center;justify-content:center;position:relative;z-index:2;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.shutter-core{width:44px;height:44px;border-radius:50%;background:var(--status-emerald);transition:border-radius 180ms,transform 180ms,background-color 180ms}
+.shutter-btn.recording .shutter-core{width:24px;height:24px;border-radius:6px;background:var(--status-coral)}
+.shutter-btn.paused .shutter-core{background:var(--status-amber)}
+.shutter-btn.wait .shutter-core{background:var(--text-muted)}
+.reset-scan-btn{min-width:52px;min-height:52px;padding:0 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);color:var(--text-secondary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+.reset-scan-btn svg{margin-right:6px}
+#app-shell.wide #view-capture.active{flex-direction:row}
+html[data-hand="left"] #app-shell.wide #view-capture.active{flex-direction:row-reverse}
+#app-shell.wide .capture-deck{flex-direction:column;justify-content:space-between;width:124px;border-top:none;border-left:1px solid var(--border-hairline);padding:14px 10px}
+html[data-hand="left"] #app-shell.wide .capture-deck{flex-direction:column;border-left:none;border-right:1px solid var(--border-hairline)}
+#app-shell.wide .deck-side-slot{flex:0 0 auto;width:100%;justify-content:center!important;flex-direction:column}
+#app-shell.wide .deck-side-slot>*+*{margin-left:0;margin-top:8px}
+#app-shell.wide .kf-badge-box,#app-shell.wide .reset-scan-btn{width:100%;align-items:center;text-align:center}
+#app-shell.wide .shutter-wrap{margin:8px 0}
+#app-shell.short .gyro-hud-chip{bottom:62px;padding:5px 8px;min-width:150px}
+#app-shell.short #hint{display:none}
+#app-shell.short #coverage-dome-hud{bottom:62px;width:94px;padding:4px}
+#app-shell.short #dome-canvas{width:82px;height:62px}
+#app-shell.short #blur-alert-pill{top:58px}
+#app-shell.short #hold-overlay{padding:8px 18px}
+#app-shell.short #hold-overlay .big{font-size:22px}
+#app-shell.short #result-card{top:58px}
 
-/* ===== 6. Calib ===== */
-.switch-row{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:6px 0;border-top:1px solid var(--border-hairline);margin-top:8px}
-.manifest{padding:12px;border-radius:var(--radius-md);background:var(--bg-void);border:1px solid var(--border-hairline);font-size:11px;line-height:1.5;
-  color:var(--accent-cyan);overflow-x:auto;white-space:pre}
+/* ===== 6. Inspect (WebGL viewer + metrology panel + device capabilities) ===== */
+.sub-tabs{flex:0 0 auto;display:flex;align-items:center;padding:6px 10px;background:var(--bg-surface);border-bottom:1px solid var(--border-hairline)}
+.sub-tabs>*{margin-right:6px}
+.sub-tabs .touch-pill{min-height:38px}
+#inspect-model{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+#app-shell.wide #inspect-model{flex-direction:row}
+html[data-hand="left"] #app-shell.wide #inspect-model{flex-direction:row-reverse}
+.inspect-stage{flex:1 1 auto;position:relative;min-width:0;min-height:0;overflow:hidden;background:radial-gradient(circle at 50% 42%,var(--canvas-top),var(--canvas-bottom))}
+#inspect-canvas,#inspect-overlay{position:absolute;top:0;left:0;width:100%;height:100%;display:block;touch-action:none}
+#inspect-canvas{cursor:grab}
+#inspect-overlay{pointer-events:none}
+.inspect-top-bar{position:absolute;top:10px;left:10px;right:10px;display:flex;overflow-x:auto;z-index:10}
+.inspect-top-bar::-webkit-scrollbar{display:none}
+.inspect-top-bar>*{margin-right:6px}
+#viewer-msg{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);text-align:center;color:var(--text-secondary);font-size:13px;padding:0 24px;z-index:9}
+#viewer-msg .btns{justify-content:center;margin-top:10px}
+.inspect-panel{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:12px 14px;overflow-y:auto;max-height:46%}
+.inspect-panel>*+*{margin-top:10px}
+.inspect-controls-row{display:flex;flex-wrap:wrap;align-items:center;margin:-4px}
+.inspect-controls-row>*{margin:4px}
+#app-shell.wide .inspect-panel{width:300px;max-height:none;border-top:none;border-left:1px solid var(--border-hairline);padding:14px}
+html[data-hand="left"] #app-shell.wide .inspect-panel{border-left:none;border-right:1px solid var(--border-hairline)}
+#caliper-readout{font-size:12px;color:var(--text-secondary)}
+#caliper-readout b{color:var(--accent-cyan);font-size:15px}
+#inspect-device{flex:1 1 auto;min-height:0}
 
-/* ===== 7. Toast ===== */
-#toast-container{position:absolute;top:14px;left:50%;-webkit-transform:translateX(-50%);transform:translateX(-50%);z-index:60;pointer-events:none;max-width:calc(100% - 28px)}
+/* ===== 7. Reconstruct ===== */
+.pipeline-list>*+*{margin-top:10px}
+.stage-card{background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:12px;transition:border-color 150ms}
+.stage-card>*+*{margin-top:8px}
+.stage-card.running{border-color:var(--accent-cyan);box-shadow:0 0 0 1px var(--accent-cyan-soft)}
+.stage-card.done{border-color:rgba(16,185,129,.45)}
+.stage-card.failed{border-color:var(--status-coral)}
+.stage-card.skipped{opacity:.52}
+.stage-top{display:flex;align-items:flex-start;justify-content:space-between}
+.stage-title{font-weight:700;font-size:13px;display:flex;align-items:center}
+.stage-num{width:22px;height:22px;border-radius:50%;background:var(--bg-surface);border:1px solid var(--border-strong);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;flex-shrink:0;margin-right:8px}
+.stage-sub{font-size:11px;color:var(--text-secondary);margin-left:30px}
+.stage-card .progress-track{background:var(--bg-surface)}
+.export-grid{display:flex;flex-wrap:wrap;margin:-4px}
+.export-card{flex:1 1 150px;min-height:64px;margin:4px;padding:10px 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);text-align:left;display:flex;flex-direction:column;justify-content:center}
+.export-card:active{border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
+.export-card strong{font-size:12px;display:flex;align-items:center;justify-content:space-between}
+.export-card span.s{font-size:11px;color:var(--text-secondary);margin-top:3px}
+.thermal-banner{display:none;align-items:center;padding:10px 12px;border-radius:var(--radius-md);background:var(--status-amber-soft);border:1px solid var(--status-amber);color:var(--status-amber);font-size:12px;font-weight:700}
+.thermal-banner.visible{display:flex}
+.thermal-banner svg{margin-right:10px;flex-shrink:0}
+.gauge-block+.gauge-block{margin-top:14px}
+.gauge-block .slider-label-row{margin-bottom:6px}
+.gauge-block .progress-track{height:10px}
+.seg{display:flex;height:10px;border-radius:999px;overflow:hidden}
+.seg i{flex:1 1 0;background:var(--bg-elevated);margin-right:2px}
+.seg i.on0{background:var(--status-emerald)}.seg i.on1{background:var(--status-amber)}.seg i.on2{background:var(--status-coral)}
+
+/* ===== 8. Toast ===== */
+#toast-container{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:60;pointer-events:none;max-width:calc(100% - 28px)}
 html.demo #toast-container{top:34px}
-.toast{background:var(--bg-glass-strong);border:1px solid var(--accent-cyan);color:var(--text-primary);padding:10px 16px;border-radius:var(--radius-pill);
-  font-size:12px;font-weight:700;box-shadow:var(--shadow-elevated);margin-bottom:8px;text-align:center}
+.toast{background:var(--bg-glass-strong);border:1px solid var(--accent-cyan);color:var(--text-primary);padding:10px 16px;border-radius:var(--radius-pill);font-size:12px;font-weight:700;box-shadow:var(--shadow-elevated);animation:toastIn 180ms ease forwards;margin-bottom:8px;text-align:center}
+@keyframes toastIn{from{opacity:0;transform:translateY(-10px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media (max-height:460px){.telemetry-strip{top:6px}html.demo .telemetry-strip{top:6px}}
 </style>
 </head>
 <body>
-<div id="demo-backdrop" aria-hidden="true"></div>
-<div id="demo-banner" role="status">DEMO MODE - simulated telemetry, no device attached</div>
+<div id="demo-backdrop"></div>
+<div id="demo-banner">DEMO DATA - synthetic, not from a device</div>
 <div id="app-shell">
-  <div id="toast-container" aria-live="polite"></div>
-  <main id="app-main">
+<div id="toast-container" aria-live="polite"></div>
+<main id="app-main">
 
-    <!-- CAPTURE -->
-    <section id="view-capture" class="view-panel active" aria-label="Capture">
-      <div class="capture-stage">
-        <div id="capture-halo"></div>
-        <div class="telemetry-strip">
-          <div class="tele-pill muted mono" id="pill-phase" role="status" aria-label="Capture phase"><span class="dot"></span><span id="phase-text">idle</span></div>
-          <div class="tele-pill muted mono" id="pill-exp" aria-label="Exposure and ISO"><span id="exp-text">-- ms | ISO --</span></div>
-          <div class="tele-pill amber" id="pill-nopreview" style="display:none" role="status"><span>YUV only, no preview</span></div>
-          <button class="tele-pill" id="btn-theme" aria-label="Toggle dark or outdoor daylight theme">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
-          </button>
-          <button class="tele-pill" id="btn-hand" aria-label="Flip left or right handed layout">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 16l-4-4 4-4M17 8l4 4-4 4M3 12h18"/></svg>
-            <span id="hand-text" style="margin-left:6px">R</span>
-          </button>
-        </div>
+<!-- ================= VIEW 1: CAPTURE ================= -->
+<section id="view-capture" class="view-panel active" aria-label="Live capture">
+  <div class="capture-stage" id="capture-stage">
+    <canvas id="capture-canvas"></canvas>
+    <div id="capture-halo"></div>
+    <div class="telemetry-strip">
+      <div class="tele-pill muted mono" id="pill-state" role="status" aria-label="Capture state"><span class="dot"></span><span id="state-text">no data</span></div>
+      <button class="tele-pill interactive muted" id="btn-flash" aria-label="Cycle flash mode: off, torch, photometric">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="flash-label">Flash: --</span>
+      </button>
+      <button class="tele-pill interactive" id="btn-dur" aria-label="Scan duration"><span id="dur-label">10 s</span></button>
+      <div class="tele-pill muted mono" id="pill-exp" aria-label="Exposure and ISO"><span id="exp-text">-- ms | ISO --</span></div>
+      <div class="tele-pill muted mono" id="pill-lock" title="AE/AF/AWB lock state from the last scan report"><span id="lock-text">AE/AF/AWB n/a</span></div>
+      <div class="tele-pill muted mono" id="pill-thermal"><span id="thermal-text">thermal n/a</span></div>
+      <div class="tele-pill muted mono" id="pill-tracks"><span id="tracks-text">tracks n/a</span></div>
+      <div class="tele-pill amber" id="pill-nopreview" style="display:none" role="status"><span>YUV only, no preview</span></div>
+    </div>
 
-        <div id="blur-alert-pill" role="alert">SLOW DOWN</div>
-        <div id="hold-overlay" role="status">
-          <div class="big">HOLD STILL</div>
-          <div class="sub mono" id="hold-sub">waiting for gyro</div>
-        </div>
+    <div id="blur-alert-pill" role="alert"><span id="blur-alert-text">Slow down - blur gated</span></div>
+    <div id="hold-overlay" role="status"><div class="big">HOLD STILL</div><div class="sub mono" id="hold-sub">waiting for gyro</div></div>
 
-        <div class="hud">
-          <div class="hud-row">
-            <div class="hud-head"><span>GYRO |&omega;| vs STEADY</span><b class="mono" id="gyro-val">-- rad/s</b></div>
-            <div class="progress-track" role="progressbar" aria-label="Gyro magnitude against steady threshold" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="gyro-track">
-              <div class="progress-fill" id="gyro-fill"></div><div class="gauge-marker" id="gyro-marker" style="left:12.5%"></div>
-            </div>
-          </div>
-          <div class="hud-row">
-            <div class="hud-head"><span>PREDICTED BLUR vs LIMIT</span><b class="mono" id="blur-val">-- px</b></div>
-            <div class="progress-track" role="progressbar" aria-label="Predicted blur against limit" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="blur-track">
-              <div class="progress-fill" id="blur-fill"></div><div class="gauge-marker" style="left:50%"></div>
-            </div>
-          </div>
-          <div class="hud-row">
-            <div class="hud-head"><span>RECORDING</span><b class="mono" id="rec-val">-- / -- s</b></div>
-            <div class="progress-track" role="progressbar" aria-label="Recording progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="rec-track">
-              <div class="progress-fill cyan" id="rec-fill"></div>
-            </div>
-          </div>
-          <div id="hint">Pick a duration and press Scan.</div>
-        </div>
+    <div class="gyro-hud-chip">
+      <div class="hud-row">
+        <div class="hud-head"><span>|&omega;| GYRO vs STEADY</span><b class="mono" id="gyro-val">-- rad/s</b></div>
+        <div class="progress-track" id="gyro-track"><div class="progress-fill" id="gyro-fill"></div><div class="gauge-marker" id="gyro-marker" style="left:12.5%"></div></div>
       </div>
+      <div class="hud-row">
+        <div class="hud-head"><span>PREDICTED BLUR vs LIMIT</span><b class="mono" id="blur-val">-- px</b></div>
+        <div class="progress-track" id="blur-track"><div class="progress-fill" id="blur-fill"></div><div class="gauge-marker" style="left:50%"></div></div>
+      </div>
+      <div id="hint">Waiting for telemetry.</div>
+    </div>
 
-      <div class="capture-deck">
-        <div class="dur-group" role="radiogroup" aria-label="Scan duration">
-          <button class="dur-btn" role="radio" aria-checked="false" data-dur="5" aria-label="5 seconds">5 s</button>
-          <button class="dur-btn" role="radio" aria-checked="true" data-dur="10" aria-label="10 seconds">10 s</button>
-          <button class="dur-btn" role="radio" aria-checked="false" data-dur="20" aria-label="20 seconds">20 s</button>
-          <button class="dur-btn" role="radio" aria-checked="false" data-dur="30" aria-label="30 seconds">30 s</button>
-        </div>
-        <div class="deck-row">
-          <div class="deck-slot l">
-            <div class="count-box" role="status" aria-label="Blurry and dropped frame counts">
-              <span class="c" id="cnt-blurry"><b class="mono">--</b>blurry</span>
-              <span class="c" id="cnt-dropped"><b class="mono">--</b>dropped</span>
-            </div>
-          </div>
-          <div class="shutter-wrap">
-            <svg class="shutter-ring-svg" viewBox="0 0 96 96" aria-hidden="true">
-              <circle cx="48" cy="48" r="44" fill="none" stroke="rgba(148,163,184,.25)" stroke-width="4"/>
-              <circle id="ring" cx="48" cy="48" r="44" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-dasharray="276.46" stroke-dashoffset="276.46"/>
-            </svg>
-            <button id="btn-scan" class="shutter-btn" aria-label="Start scan"><span class="shutter-core" id="scan-core">SCAN</span></button>
-          </div>
-          <div class="deck-slot r">
-            <button class="share-btn" id="btn-share-cap" aria-label="Share report">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
-              <span>Share</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
+    <div id="coverage-dome-hud" class="na">
+      <canvas id="dome-canvas" width="192" height="152"></canvas>
+      <div class="dome-label mono"><span>DOME</span><span id="coverage-pct-text" class="na">n/a</span></div>
+    </div>
 
-    <!-- INSPECT -->
-    <section id="view-inspect" class="view-panel opaque scroll-view" aria-label="Device and camera capabilities">
-      <div class="view-header">
-        <div><h1>Device &amp; camera capabilities</h1><p id="insp-sub">From the last probe report. Nothing is simulated.</p></div>
-        <div class="btn-row">
-          <button class="primary-btn" id="btn-devreport" aria-label="Device report">Device report</button>
-        </div>
-      </div>
-      <div id="inspect-body"></div>
-    </section>
+    <div class="overlay-chips-bar" role="group" aria-label="Capture overlays">
+      <button class="touch-pill active" data-overlay="vio"><span class="dot"></span><span>VIO Tracks</span></button>
+      <button class="touch-pill" data-overlay="disparity" disabled title="Not reported by the app yet"><span class="dot"></span><span>Stereo Disparity (n/a)</span></button>
+      <button class="touch-pill" data-overlay="tsdf" disabled title="Not reported by the app yet"><span class="dot"></span><span>Coarse TSDF (n/a)</span></button>
+      <button class="touch-pill active" data-overlay="dome"><span class="dot"></span><span>Coverage Dome</span></button>
+    </div>
 
-    <!-- RECONSTRUCT -->
-    <section id="view-reconstruct" class="view-panel opaque scroll-view" aria-label="Last scan quality and host reconstruction">
-      <div class="view-header">
-        <div><h1>Last scan &amp; reconstruction</h1><p>Reconstruction runs on the host in Python, not on this phone.</p></div>
-        <div class="btn-row"><button class="primary-btn" id="btn-share-rec" aria-label="Share report">Share report</button></div>
-      </div>
-      <div id="recon-body"></div>
-    </section>
+    <div id="result-card" class="hide" role="status"></div>
+  </div>
 
-    <!-- RIG & CALIB -->
-    <section id="view-calib" class="view-panel opaque scroll-view" aria-label="Rig parameters and device profile preview">
-      <div class="view-header">
-        <div><h1>Rig &amp; Calib</h1><p>Parameters feed the checks and the profile preview below.</p></div>
-        <div class="btn-row">
-          <button class="secondary-btn" id="btn-load-probe" aria-label="Load focal length and exposure from last report">Load from last report</button>
-          <button class="secondary-btn" id="btn-copy-json" aria-label="Copy profile JSON">Copy JSON</button>
-        </div>
+  <div class="capture-deck">
+    <div class="deck-side-slot left-slot">
+      <div class="kf-badge-box"><span class="kf-num mono" id="kf-count-text">--</span><span class="kf-lbl" id="kf-dropped-text">frames</span></div>
+      <button id="btn-pause" class="reset-scan-btn" aria-label="Pause or resume the scan" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" id="pause-icon"><path d="M8 5v14M16 5v14"/></svg><span id="pause-label">Pause</span>
+      </button>
+    </div>
+    <div class="shutter-wrap">
+      <svg class="shutter-ring-svg" viewBox="0 0 76 76" aria-hidden="true">
+        <circle cx="38" cy="38" r="34" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="4"/>
+        <circle id="ring" cx="38" cy="38" r="34" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-dasharray="213.63" stroke-dashoffset="213.63"/>
+      </svg>
+      <button id="btn-scan" class="shutter-btn" aria-label="Start scan"><span class="shutter-core"></span></button>
+    </div>
+    <div class="deck-side-slot right-slot">
+      <button id="btn-reset-scan" class="reset-scan-btn" aria-label="Reset scan">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>Reset</span>
+      </button>
+    </div>
+  </div>
+</section>
+
+<!-- ================= VIEW 2: INSPECT ================= -->
+<section id="view-inspect" class="view-panel" aria-label="3D inspection">
+  <div class="sub-tabs">
+    <button class="touch-pill active" data-itab="model">3D Model</button>
+    <button class="touch-pill" data-itab="device">Device</button>
+  </div>
+  <div id="inspect-model">
+    <div class="inspect-stage" id="inspect-stage">
+      <canvas id="inspect-canvas"></canvas>
+      <canvas id="inspect-overlay"></canvas>
+      <div id="viewer-msg"></div>
+      <div class="inspect-top-bar" role="radiogroup" aria-label="Render modes">
+        <button class="touch-pill active" data-rmode="shaded">Shaded</button>
+        <button class="touch-pill" data-rmode="normals">Normals</button>
+        <button class="touch-pill hide" data-rmode="conf" id="rm-conf">Confidence</button>
+        <button class="touch-pill" data-rmode="wire">Wireframe</button>
+        <button class="touch-pill" data-rmode="points">Point Cloud</button>
       </div>
-      <div class="cards two">
-        <div class="card">
-          <div class="card-header"><h2 class="card-title">Editable parameters</h2><span class="badge badge-cyan mono">LIVE</span></div>
-          <div id="sliders"></div>
-          <div class="switch-row">
-            <div><div style="font-weight:700;font-size:12px">Display</div><div class="note">Theme and thumb layout (also on the Capture strip)</div></div>
-            <div class="btn-row" style="flex-wrap:nowrap">
-              <button class="secondary-btn" id="btn-theme2" aria-label="Toggle theme" style="min-height:44px;padding:0 12px">Theme</button>
-              <button class="secondary-btn" id="btn-hand2" aria-label="Flip handedness" style="min-height:44px;padding:0 12px">Hand</button>
-            </div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-header"><h2 class="card-title">Invariants (computed)</h2><span class="badge badge-cyan mono" id="inv-badge">--</span></div>
-          <div id="invariants"></div>
-        </div>
+    </div>
+    <aside class="inspect-panel">
+      <div class="inspect-controls-row">
+        <button class="touch-pill active" id="btn-caliper-toggle" style="flex:1 1 auto">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M6 8v8M18 8v8M10 10v4M14 10v4"/></svg><span>Metric Calipers</span>
+        </button>
+        <button class="touch-pill" id="btn-caliper-clear" aria-label="Clear calipers"><span>Clear</span></button>
+        <button class="touch-pill" id="btn-inspect-reset" aria-label="Fit camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></svg><span>Fit</span></button>
       </div>
+      <div id="caliper-readout">Calipers on: tap two surface points to measure.</div>
+      <div class="slider-wrap">
+        <div class="slider-label-row"><span>Z Cross-Section</span><span class="mono" id="slice-val-label" style="color:var(--accent-cyan)">Full</span></div>
+        <input id="slider-slice" class="metro-slider" type="range" min="0" max="1000" step="1" value="1000" aria-label="Z cross-section height" />
+      </div>
+      <div class="slider-wrap">
+        <div class="slider-label-row"><span>Optical Zoom</span><span class="mono" id="zoom-val-label">1.00x</span></div>
+        <input id="slider-zoom" class="metro-slider" type="range" min="0.4" max="4" step="0.05" value="1" aria-label="Zoom level" />
+      </div>
+      <div class="kv">
+        <div class="cell"><div class="l">Bounding Box</div><div class="v mono na" id="m-bbox">n/a</div></div>
+        <div class="cell"><div class="l">Surface Area</div><div class="v mono na" id="m-area">n/a</div></div>
+        <div class="cell"><div class="l">Vertices / Faces</div><div class="v mono na" id="m-count">n/a</div></div>
+        <div class="cell"><div class="l">Mean Confidence</div><div class="v mono na" id="m-conf">n/a</div></div>
+      </div>
+    </aside>
+  </div>
+  <div id="inspect-device" class="scroll-view hide">
+    <div class="view-header"><div class="view-title-group"><h1>Device capabilities</h1><p id="insp-sub">From the last probe report.</p></div>
+      <button class="secondary-btn" id="btn-devreport">Device report</button></div>
+    <div id="device-body"></div>
+  </div>
+</section>
+
+<!-- ================= VIEW 3: RECONSTRUCT ================= -->
+<section id="view-reconstruct" class="view-panel scroll-view" aria-label="On-device reconstruction">
+  <div class="view-header">
+    <div class="view-title-group"><h1>On-device reconstruction</h1><p class="mono" id="bundle-meta">No capture in this session yet.</p></div>
+    <div class="btns">
+      <button class="primary-btn" id="btn-recon-run"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span id="recon-run-label">Reconstruct</span></button>
+      <button class="secondary-btn hide" id="btn-recon-cancel">Cancel</button>
+      <button class="secondary-btn" id="btn-recon-clear">Clear</button>
+    </div>
+  </div>
+  <div id="thermal-banner" class="thermal-banner" role="status">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg><span id="thermal-banner-text"></span>
+  </div>
+  <div class="two-col">
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">Pipeline (MCAP to mesh)</h2><span class="badge badge-muted mono" id="recon-overall">IDLE</span></div>
+      <div class="progress-track" style="height:9px;margin-bottom:12px"><div class="progress-fill" id="recon-overall-fill"></div></div>
+      <div class="note mono" id="recon-message" style="margin-bottom:10px"></div>
+      <div class="pipeline-list" id="pipeline-stages"></div>
+    </div>
+    <div>
       <div class="card">
-        <div class="card-header"><h2 class="card-title">Device profile JSON</h2><span class="badge badge-amber">preview: profiles are applied on the host</span></div>
-        <pre class="manifest mono" id="manifest" aria-label="Device profile JSON preview"></pre>
+        <div class="card-header"><h2 class="card-title">SoC thermal &amp; memory</h2><span class="badge badge-muted mono" id="soc-badge">N/A</span></div>
+        <div class="gauge-block">
+          <div class="slider-label-row"><span>Thermal status</span><span class="mono" id="recon-thermal-val">n/a</span></div>
+          <div class="seg" id="thermal-seg"><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="gauge-block">
+          <div class="slider-label-row"><span>Working set RAM</span><span class="mono" id="recon-ram-val">n/a</span></div>
+          <div class="progress-track"><div class="progress-fill" id="recon-ram-bar"></div></div>
+        </div>
+        <div class="switch-row hide" id="demo-spike-row" style="border-top:1px solid var(--border-hairline);margin-top:10px">
+          <div><div style="font-weight:700;font-size:12px">Simulate thermal spike (DEMO)</div><div class="note">Only exists in demo mode</div></div>
+          <button class="switch-btn" id="sw-thermal-spike" role="switch" aria-checked="false" aria-label="Simulate thermal spike"></button>
+        </div>
       </div>
-    </section>
-  </main>
+      <div class="card" style="margin-top:14px" id="metrics-card">
+        <div class="card-header"><h2 class="card-title">Reconstruction metrics</h2><span class="badge badge-muted mono" id="metrics-badge">NONE</span></div>
+        <div id="metrics-body" class="empty">Run a reconstruction to see metrics.</div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="card-header"><h2 class="card-title">Export sheet</h2><span class="badge badge-cyan mono">FLOSS / Open</span></div>
+        <div class="export-grid">
+          <button class="export-card" data-export="glb"><strong><span>glTF 2.0 mesh</span><span class="mono" style="color:var(--accent-cyan)">.glb</span></strong><span class="s">Metric mesh, colours, confidence</span></button>
+          <button class="export-card" data-export="ply"><strong><span>PLY</span><span class="mono" style="color:var(--accent-cyan)">.ply</span></strong><span class="s">Metric XYZ + normals</span></button>
+          <button class="export-card" data-export="points_step"><strong><span>STEP points</span><span class="mono" style="color:var(--accent-cyan)">.step</span></strong><span class="s">Point cloud for CAD reverse engineering</span></button>
+          <button class="export-card" data-export="mcap"><strong><span>Raw MCAP</span><span class="mono" style="color:var(--accent-cyan)">.mcap</span></strong><span class="s">Frames + IMU sensor bundle</span></button>
+          <button class="export-card" data-export="report"><strong><span>Report</span><span class="mono" style="color:var(--accent-cyan)">.json</span></strong><span class="s">holoscan_core.report/1</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="recon-last"></div>
+</section>
 
-  <nav id="app-nav" aria-label="Primary views">
-    <button class="nav-btn active" data-view="capture" aria-label="Capture" aria-current="page">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/></svg><span>Capture</span></button>
-    <button class="nav-btn" data-view="inspect" aria-label="Inspect">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>Inspect</span></button>
-    <button class="nav-btn" data-view="reconstruct" aria-label="Reconstruct">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span>Reconstruct</span></button>
-    <button class="nav-btn" data-view="calib" aria-label="Rig and calibration">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>Rig &amp; Calib</span></button>
-  </nav>
+<!-- ================= VIEW 4: RIG & CALIB ================= -->
+<section id="view-calib" class="view-panel scroll-view" aria-label="Rig and calibration">
+  <div class="view-header">
+    <div class="view-title-group"><h1>Rig profile &amp; checks</h1><p id="rig-source">Source: none yet.</p></div>
+    <div class="btns">
+      <button class="secondary-btn" id="btn-reload-rig">Reload</button>
+      <button class="secondary-btn" id="btn-copy-json">Copy JSON</button>
+      <button class="secondary-btn" id="btn-theme" aria-label="Toggle dark or outdoor daylight theme">Theme</button>
+      <button class="secondary-btn" id="btn-hand" aria-label="Flip left or right handed layout">Hand: <span id="hand-text" style="margin-left:4px">R</span></button>
+    </div>
+  </div>
+  <div id="rig-cams"></div>
+  <div class="two-col">
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">What-if parameters</h2><span class="badge badge-cyan mono">NOT SENT TO DEVICE</span></div>
+      <div id="sliders"></div>
+      <button class="secondary-btn" id="btn-load-probe" style="margin-top:6px">Load f and exposure from reports</button>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">Computed checks</h2><span class="badge badge-emerald mono" id="inv-badge">-</span></div>
+      <div id="invariants"></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-header"><h2 class="card-title">Manifest</h2><span class="badge badge-cyan mono" id="manifest-badge">PREVIEW</span></div>
+    <pre class="toml-pre mono" id="manifest"></pre>
+  </div>
+  <div class="note" id="app-version-line"></div>
+</section>
+</main>
+
+<nav id="app-nav" aria-label="Primary views">
+  <div class="nav-brand-rail"><span class="brand-dot"></span><span>HOLOSCAN</span></div>
+  <button class="nav-btn active" data-view="capture" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/></svg><span>Capture</span></button>
+  <button class="nav-btn" data-view="inspect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>Inspect</span></button>
+  <button class="nav-btn" data-view="reconstruct"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span>Reconstruct</span></button>
+  <button class="nav-btn" data-view="calib"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>Rig &amp; Calib</span></button>
+  <div class="nav-rail-utils">
+    <button class="util-icon-btn" id="btn-hand2" title="Flip left/right handed"><span id="rail-hand-lbl">R-Hand</span></button>
+    <button class="util-icon-btn" id="btn-theme2" title="Toggle daylight / dark"><span>Theme</span></button>
+  </div>
+</nav>
 </div>
 
 <script>
@@ -398,18 +529,19 @@ html.demo #toast-container{top:34px}
 (function () {
   "use strict";
 
-  /* ---------- helpers (old-WebView-safe: arrays only, no optional chaining) ---------- */
+  /* =====================================================================
+     0. helpers (ES5, old-WebView-safe: no optional chaining, no arrow functions, no NodeList.forEach)
+     ===================================================================== */
   function $(id) { return document.getElementById(id); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
   function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
+    return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; });
   }
   function setText(el, t) { if (el && el.textContent !== t) { el.textContent = t; } }
   function num(v) { return (typeof v === "number" && isFinite(v)) ? v : null; }
-  function fmt(v, d, unit) { var n = num(v); return n === null ? "--" : n.toFixed(d) + (unit || ""); }
+  function fmt(v, d, unit) { var n = num(v); return n === null ? "n/a" : n.toFixed(d) + (unit || ""); }
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+  function def(v) { return v !== undefined && v !== null; }
   function present(v) {
     if (v === null || v === undefined || v === false || v === "") { return false; }
     if (Array.isArray(v)) { return v.length > 0; }
@@ -424,7 +556,7 @@ html.demo #toast-container{top:34px}
     return null;
   }
   function badge(kind, text) {
-    var cls = { ok: "emerald", warn: "amber", bad: "coral", info: "cyan" }[kind] || "cyan";
+    var cls = { ok: "emerald", warn: "amber", bad: "coral", info: "cyan", muted: "muted" }[kind] || "cyan";
     return '<span class="badge badge-' + cls + '">' + esc(text) + "</span>";
   }
   function toast(msg) {
@@ -449,47 +581,84 @@ html.demo #toast-container{top:34px}
     } catch (e2) { toast("Copy not available"); }
   }
   function basename(p) { var s = String(p || ""); return s.split("/").pop().split("\\").pop(); }
+  function parseJSON(o) {
+    if (typeof o === "string") { try { return JSON.parse(o); } catch (e) { return null; } }
+    return (o && typeof o === "object") ? o : null;
+  }
+  function pick(objs, names) {
+    var i, j, o;
+    for (i = 0; i < objs.length; i++) {
+      o = objs[i]; if (!o || typeof o !== "object") { continue; }
+      for (j = 0; j < names.length; j++) { if (def(o[names[j]])) { return o[names[j]]; } }
+    }
+    return undefined;
+  }
+  function fmtMs(ms) { var n = num(ms); if (n === null) { return ""; } return n >= 1000 ? (n / 1000).toFixed(1) + " s" : Math.round(n) + " ms"; }
+  function fmtLen(m) { var n = num(m); if (n === null) { return "n/a"; } var mm = n * 1000; return Math.abs(mm) >= 1000 ? n.toFixed(3) + " m" : mm.toFixed(1) + " mm"; }
 
-  /* ---------- bridge: real Android, or clearly labelled DEMO ---------- */
+  /* =====================================================================
+     1. bridge: real Android, or clearly labelled DEMO. Every call is also logged in window.__bridgeLog.
+     ===================================================================== */
+  var urlDemo = /[?&]demo=1(&|$)/.test(window.location.search || "");
   var hasAndroid = (typeof window.Android !== "undefined" && window.Android !== null);
-  var demo = !hasAndroid;
+  var demo = urlDemo || !hasAndroid;
   if (demo) { document.documentElement.className += " demo"; }
+  window.__bridgeLog = [];
 
+  function bcall(name, a1) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    window.__bridgeLog.push({ name: name, args: args, demo: demo });
+    if (window.__bridgeLog.length > 300) { window.__bridgeLog.shift(); }
+    if (demo) { return demoCall(name, args); }
+    try {
+      var fn = window.Android[name];
+      if (fn === undefined) { toast(name + " is not supported by this build"); return undefined; }
+      return fn.apply(window.Android, args);
+    } catch (e) { toast(name + " failed"); return undefined; }
+  }
   var bridge = {
-    startScan: function (ms) { if (demo) { demoStart(ms); return; } try { window.Android.startScan(ms | 0); } catch (e) { toast("startScan failed"); } },
-    deviceReport: function () { if (demo) { demoDeviceReport(); return; } try { window.Android.deviceReport(); } catch (e) { toast("deviceReport failed"); } },
-    share: function () { if (demo) { toast("DEMO: nothing to share"); return; } try { window.Android.share(); } catch (e) { toast("share failed"); } },
-    lastReport: function () { if (demo) { return ""; } try { return String(window.Android.lastReport() || ""); } catch (e) { return ""; } },
-    appVersion: function () { if (demo) { return "demo"; } try { return String(window.Android.appVersion() || ""); } catch (e) { return ""; } }
+    startScan: function (ms) { bcall("startScan", ms | 0); },
+    pauseScan: function () { bcall("pauseScan"); },
+    resumeScan: function () { bcall("resumeScan"); },
+    resetScan: function () { bcall("resetScan"); },
+    setFlash: function (m) { bcall("setFlash", m); },
+    deviceReport: function () { bcall("deviceReport"); },
+    share: function () { bcall("share"); },
+    reconstruct: function () { bcall("reconstruct"); },
+    cancelRecon: function () { bcall("cancelRecon"); },
+    exportFile: function (k) { bcall("exportFile", k); },
+    lastReport: function () { var r = bcall("lastReport"); return r ? String(r) : ""; },
+    rigProfile: function () { var r = bcall("rigProfile"); return r ? String(r) : ""; },
+    appVersion: function () { var r = bcall("appVersion"); return r ? String(r) : ""; }
   };
 
-  /* ---------- state ---------- */
+  /* =====================================================================
+     2. state, layout classes, theme / hand, navigation
+     ===================================================================== */
   var S = {
-    view: "capture", durS: 10, phase: null, lockUntil: 0, lastTele: 0, tele: null,
-    scan: null, device: null, last: null, dropped: null,
-    rig: { fpx: 1000, expMs: 8, fps: 30, blurLimit: 1.5, steady: 0.05, omega: 0.1 }
+    view: "capture", durS: 10, lockUntil: 0, lastTele: 0, tele: null, state: null,
+    scan: null, device: null, last: null, dropped: null, frames: null,
+    flashLocal: null, overlays: { vio: true, dome: true },
+    rig: { fpx: 1000, expMs: 8, fps: 30, blurLimit: 1.5, steady: 0.05, omega: 0.1 },
+    rigProfile: null, rigRaw: ""
   };
 
-  /* ---------- theme / hand ---------- */
-  function applyTheme(t) {
-    document.documentElement.setAttribute("data-theme", t); store("theme", t);
+  function layout() {
+    var sh = $("app-shell"), w = sh.clientWidth, h = sh.clientHeight;
+    var cls = (w >= 720 ? "wide" : "") + (h <= 460 ? " short" : "");
+    if (sh.className !== cls) { sh.className = cls; }
+    resizeAll();
   }
-  function toggleTheme() {
-    var t = document.documentElement.getAttribute("data-theme") === "dark" ? "daylight" : "dark";
-    applyTheme(t); toast(t === "daylight" ? "Outdoor daylight theme" : "Dark theme");
-  }
-  function applyHand(h) {
-    document.documentElement.setAttribute("data-hand", h); store("hand", h);
-    setText($("hand-text"), h === "left" ? "L" : "R");
-  }
-  function toggleHand() {
-    var h = document.documentElement.getAttribute("data-hand") === "right" ? "left" : "right";
-    applyHand(h); toast(h === "left" ? "Left-handed layout" : "Right-handed layout");
-  }
+  window.addEventListener("resize", layout);
+  window.addEventListener("orientationchange", function () { setTimeout(layout, 150); });
+
+  function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); store("theme", t); drawDome(); drawTracks(); V.dirty = true; renderViewer(); }
+  function toggleTheme() { var t = document.documentElement.getAttribute("data-theme") === "dark" ? "daylight" : "dark"; applyTheme(t); toast(t === "daylight" ? "Outdoor daylight theme" : "Dark theme"); }
+  function applyHand(h) { document.documentElement.setAttribute("data-hand", h); store("hand", h); setText($("hand-text"), h === "left" ? "L" : "R"); setText($("rail-hand-lbl"), h === "left" ? "L-Hand" : "R-Hand"); layout(); }
+  function toggleHand() { var h = document.documentElement.getAttribute("data-hand") === "right" ? "left" : "right"; applyHand(h); toast(h === "left" ? "Left-handed layout" : "Right-handed layout"); }
   $("btn-theme").onclick = toggleTheme; $("btn-theme2").onclick = toggleTheme;
   $("btn-hand").onclick = toggleHand; $("btn-hand2").onclick = toggleHand;
 
-  /* ---------- navigation ---------- */
   function switchView(v) {
     S.view = v;
     $$(".view-panel").forEach(function (p) { p.classList.toggle("active", p.id === "view-" + v); });
@@ -498,150 +667,268 @@ html.demo #toast-container{top:34px}
       b.classList.toggle("active", on);
       if (on) { b.setAttribute("aria-current", "page"); } else { b.removeAttribute("aria-current"); }
     });
+    resizeAll();
   }
   $$(".nav-btn").forEach(function (b) { b.onclick = function () { switchView(b.getAttribute("data-view")); }; });
 
-  /* ---------- capture: duration + scan ---------- */
-  function setDuration(s) {
-    S.durS = s; store("dur", s);
-    $$(".dur-btn").forEach(function (b) { b.setAttribute("aria-checked", String(Number(b.getAttribute("data-dur")) === s)); });
-    renderScanButton();
-  }
-  $$(".dur-btn").forEach(function (b) { b.onclick = function () { setDuration(Number(b.getAttribute("data-dur"))); }; });
-
-  function isBusy() { return (S.phase && S.phase !== "idle") || Date.now() < S.lockUntil; }
-  $("btn-scan").onclick = function () {
-    if (isBusy()) { return; }
-    S.lockUntil = Date.now() + 2500;
-    bridge.startScan(S.durS * 1000);
-    renderScanButton();
-  };
-  $("btn-devreport").onclick = function () { toast("Probing device..."); bridge.deviceReport(); };
-  $("btn-share-cap").onclick = function () { bridge.share(); };
-  $("btn-share-rec").onclick = function () { bridge.share(); };
-
+  /* =====================================================================
+     3. CAPTURE: telemetry, KLT track overlay, coverage dome, gates, controls
+     ===================================================================== */
+  var FLASH_MODES = ["off", "torch", "photometric"];
+  var FLASH_LABEL = { off: "Off", torch: "Torch", photometric: "Photometric" };
+  var DURS = [5, 10, 20, 30];
   var PHASE_HINT = {
-    "idle": "Pick a duration and press Scan.",
+    "idle": "Pick a duration and press the shutter.",
     "opening camera": "Opening camera...",
     "converging AE/AF/AWB": "Letting exposure, focus and white balance settle. Keep the target in view.",
     "hold still": "Hold still until gyro is below the steady threshold.",
     "recording": "Recording. Move slowly and smoothly; slow down if blur turns red.",
     "finishing": "Finishing and writing the MCAP file..."
   };
-  var PHASE_KIND = { "idle": "muted", "opening camera": "cyan", "converging AE/AF/AWB": "cyan", "hold still": "amber", "recording": "emerald", "finishing": "cyan" };
+  var STATE_HINT = { idle: "Pick a duration and press the shutter.", steady_wait: "Hold still until gyro is below the steady threshold.", recording: "Recording. Move slowly and smoothly; slow down if blur turns red.", paused: "Paused. Press resume to continue.", done: "Scan finished. Review the result or reconstruct." };
+  var STATE_KIND = { idle: "muted", busy: "cyan", steady_wait: "amber", recording: "emerald", paused: "amber", done: "cyan" };
+  var THERMAL_KIND = { none: "emerald", light: "emerald", moderate: "amber", severe: "coral", critical: "coral" };
 
-  function renderScanButton() {
-    var btn = $("btn-scan"), core = $("scan-core"), rec = (S.phase === "recording"), busy = isBusy();
-    btn.className = "shutter-btn" + (rec ? " rec" : (busy ? " wait" : ""));
-    btn.disabled = busy;
-    btn.setAttribute("aria-label", busy ? "Scan in progress" : "Start " + S.durS + " second scan");
-    var t = S.tele, txt = busy ? "..." : "SCAN";
-    if (rec && t && num(t.recording_ms) !== null) { txt = (t.recording_ms / 1000).toFixed(1) + "s"; }
-    else if (rec) { txt = "REC"; }
-    setText(core, txt);
+  function effState(t) {
+    if (typeof t.state === "string") { return t.state; }
+    var p = t.phase;
+    if (p === "idle") { return "idle"; }
+    if (p === "recording") { return "recording"; }
+    if (p === "hold still") { return "steady_wait"; }
+    if (typeof p === "string") { return "busy"; }
+    return null;
   }
+  function isBusy() { var s = S.state; return (s && s !== "idle" && s !== "done") || Date.now() < S.lockUntil; }
 
-  /* ---------- capture: telemetry ---------- */
+  function renderShutter() {
+    var btn = $("btn-scan"), s = S.state, busy = isBusy();
+    var rec = (s === "recording"), pau = (s === "paused");
+    btn.className = "shutter-btn" + (rec ? " recording" : (pau ? " paused" : (busy ? " wait" : "")));
+    btn.disabled = !(rec || pau || !busy);
+    btn.setAttribute("aria-label", rec ? "Pause scan" : (pau ? "Resume scan" : (busy ? "Scan in progress" : "Start " + S.durS + " second scan")));
+    var pb = $("btn-pause"); pb.disabled = !(rec || pau);
+    setText($("pause-label"), pau ? "Resume" : "Pause");
+    $("pause-icon").innerHTML = pau ? '<polygon points="7,4 20,12 7,20" fill="currentColor"/>' : '<path d="M8 5v14M16 5v14"/>';
+  }
+  $("btn-scan").onclick = function () {
+    var s = S.state;
+    if (s === "recording") { bridge.pauseScan(); return; }
+    if (s === "paused") { bridge.resumeScan(); return; }
+    if (isBusy()) { return; }
+    S.lockUntil = Date.now() + 2500; hideResult();
+    bridge.startScan(S.durS * 1000); renderShutter();
+  };
+  $("btn-pause").onclick = function () { if (S.state === "paused") { bridge.resumeScan(); } else if (S.state === "recording") { bridge.pauseScan(); } };
+  $("btn-reset-scan").onclick = function () { S.lockUntil = 0; hideResult(); bridge.resetScan(); toast("Scan reset"); };
+  $("btn-devreport").onclick = function () { toast("Probing device..."); bridge.deviceReport(); };
+  function setDuration(s) { S.durS = s; store("dur", s); setText($("dur-label"), s + " s"); renderShutter(); }
+  $("btn-dur").onclick = function () { var i = DURS.indexOf(S.durS); setDuration(DURS[(i + 1) % DURS.length]); };
+
+  function setFlashLabel(mode) {
+    var known = FLASH_LABEL[mode];
+    setText($("flash-label"), "Flash: " + (known || "--"));
+    $("btn-flash").className = "tele-pill interactive " + (mode === "off" ? "muted" : (known ? "amber" : "muted"));
+  }
+  $("btn-flash").onclick = function () {
+    var cur = (S.tele && typeof S.tele.flash === "string") ? S.tele.flash : S.flashLocal;
+    var i = FLASH_MODES.indexOf(cur), nxt = FLASH_MODES[(i + 1) % FLASH_MODES.length];
+    S.flashLocal = nxt; setFlashLabel(nxt); bridge.setFlash(nxt);
+  };
+  $$("[data-overlay]").forEach(function (b) {
+    b.onclick = function () {
+      var k = b.getAttribute("data-overlay"); if (b.disabled) { return; }
+      S.overlays[k] = !S.overlays[k]; b.classList.toggle("active", S.overlays[k]);
+      if (k === "dome") { $("coverage-dome-hud").classList.toggle("hidden", !S.overlays.dome); }
+      drawTracks();
+    };
+  });
+
   function renderTelemetry(t) {
-    var phase = (typeof t.phase === "string") ? t.phase : null;
-    S.phase = phase; S.tele = t; S.lastTele = Date.now();
-    if (phase !== "idle") { S.lockUntil = 0; }
-    var pill = $("pill-phase");
-    pill.className = "tele-pill mono " + (PHASE_KIND[phase] || "muted");
-    setText($("phase-text"), phase || "no data");
+    var st = effState(t), phase = (typeof t.phase === "string") ? t.phase : null;
+    S.state = st; S.tele = t; S.lastTele = Date.now();
+    if (st !== "idle" && st !== null) { S.lockUntil = 0; }
+    var pill = $("pill-state");
+    pill.className = "tele-pill mono " + (STATE_KIND[st] || "muted");
+    setText($("state-text"), st === "steady_wait" ? "steady wait" : (st === "busy" && phase ? phase : (st || "no data")));
 
     var e = num(t.exposure_ms), iso = num(t.iso);
     setText($("exp-text"), (e === null ? "--" : e.toFixed(1)) + " ms | ISO " + (iso === null ? "--" : Math.round(iso)));
     $("pill-nopreview").style.display = (t.preview === false) ? "inline-flex" : "none";
+    if (typeof t.flash === "string") { setFlashLabel(t.flash); S.flashLocal = t.flash; } else { setFlashLabel(S.flashLocal); }
 
-    /* gyro gauge against the steady threshold */
+    var th = (typeof t.thermal === "string") ? t.thermal.toLowerCase() : null;
+    $("pill-thermal").className = "tele-pill mono " + (THERMAL_KIND[th] || "muted");
+    setText($("thermal-text"), th && th !== "unknown" ? "thermal " + th : "thermal n/a");
+
     var thr = num(t.steady_threshold_rad_s); if (thr === null || thr <= 0) { thr = 0.05; }
-    var w = num(t.w_rad_s), gmax = thr * 8;
+    var w = num(t.w_rad_s), gmax = thr * 8, over;
     var gf = $("gyro-fill");
     gf.style.width = (w === null ? 0 : clamp(w / gmax, 0, 1) * 100) + "%";
     gf.className = "progress-fill" + ((w !== null && w > thr) ? " amber" : "");
     $("gyro-marker").style.left = (thr / gmax * 100) + "%";
-    $("gyro-track").setAttribute("aria-valuenow", String(Math.round(w === null ? 0 : clamp(w / gmax, 0, 1) * 100)));
     var gv = $("gyro-val");
     setText(gv, fmt(w, 3, " rad/s") + " (<" + thr.toFixed(2) + ")");
-    gv.style.color = (w !== null && w > thr) ? "var(--status-amber)" : "var(--status-emerald)";
+    gv.style.color = w === null ? "var(--text-muted)" : ((w > thr) ? "var(--status-amber)" : "var(--status-emerald)");
 
-    /* blur gauge against the limit */
     var lim = num(t.blur_limit_px); if (lim === null || lim <= 0) { lim = 1.5; }
-    var b = num(t.blur_px), over = (b !== null && b > lim);
+    var b = num(t.blur_px); over = (b !== null && b > lim);
     var bf = $("blur-fill");
     bf.style.width = (b === null ? 0 : clamp(b / (lim * 2), 0, 1) * 100) + "%";
     bf.className = "progress-fill" + (over ? " coral" : "");
-    $("blur-track").setAttribute("aria-valuenow", String(Math.round(b === null ? 0 : clamp(b / (lim * 2), 0, 1) * 100)));
     var bv = $("blur-val");
-    setText(bv, fmt(b, 2, " px") + " (limit " + lim.toFixed(1) + ")" + (over ? " SLOW DOWN" : ""));
+    setText(bv, fmt(b, 2, " px") + " (limit " + lim.toFixed(1) + ")" + (over ? " SLOW" : ""));
     bv.style.color = over ? "var(--status-coral)" : "var(--text-primary)";
-    var recording = (phase === "recording");
-    $("blur-alert-pill").className = (over && recording) ? "visible" : "";
 
-    /* hold still */
-    var hold = (phase === "hold still");
+    var recording = (st === "recording"), hold = (st === "steady_wait");
+    var alertOn = over && recording;
+    $("blur-alert-pill").className = alertOn ? "visible" : "";
+    if (alertOn) { setText($("blur-alert-text"), "Slow down - blur gated (" + b.toFixed(2) + " > " + lim.toFixed(1) + " px)"); }
     $("hold-overlay").className = hold ? "visible" : "";
     if (hold) { setText($("hold-sub"), "|w| " + fmt(w, 3) + " rad/s, need under " + thr.toFixed(2)); }
-
-    /* halo */
     var halo = "";
-    if (recording) { halo = over ? "state-blur" : "state-nominal"; } else if (hold) { halo = "state-hold"; }
+    if (recording) { halo = over ? "state-blur" : "state-nominal"; } else if (hold) { halo = "state-hold"; } else if (st === "paused") { halo = "state-paused"; }
     $("capture-halo").className = halo;
 
-    /* recording progress */
     var rm = num(t.recording_ms), dm = num(t.duration_ms), frac = (rm !== null && dm !== null && dm > 0) ? clamp(rm / dm, 0, 1) : 0;
-    $("rec-fill").style.width = (frac * 100) + "%";
-    $("rec-track").setAttribute("aria-valuenow", String(Math.round(frac * 100)));
-    setText($("rec-val"), (rm === null || dm === null) ? "-- / -- s" : (rm / 1000).toFixed(1) + " / " + (dm / 1000).toFixed(1) + " s");
-    $("ring").setAttribute("stroke-dashoffset", String(276.46 * (1 - frac)));
+    $("ring").setAttribute("stroke-dashoffset", String(213.63 * (1 - frac)));
 
-    /* counters */
     var bl = num(t.blurry_frames);
-    $("cnt-blurry").className = "c" + ((bl !== null && bl > 0) ? " bad" : "");
-    $("cnt-blurry").innerHTML = "<b class=\"mono\">" + (bl === null ? "--" : bl) + "</b>blurry";
-    $("cnt-dropped").innerHTML = "<b class=\"mono\">" + (S.dropped === null ? "--" : S.dropped) + "</b>dropped (last scan)";
+    setText($("kf-count-text"), S.frames === null ? "--" : String(S.frames));
+    setText($("kf-dropped-text"), "frames " + (S.dropped === null ? "-- drop" : S.dropped + " drop") + (bl !== null ? " " + bl + " blur" : ""));
 
-    setText($("hint"), PHASE_HINT[phase] || "Waiting for telemetry.");
-    renderScanButton();
+    setText($("hint"), STATE_HINT[st] && st !== "busy" && !PHASE_HINT[phase] ? STATE_HINT[st] : (PHASE_HINT[phase] || STATE_HINT[st] || "Waiting for telemetry."));
+
+    /* tracks + coverage */
+    var tr = t.tracks;
+    S.tracks = Array.isArray(tr) ? tr : null;
+    var cv = t.coverage;
+    S.coverage = (Array.isArray(cv) && cv.length >= 48) ? cv : null;
+    if (S.tracks) { setText($("tracks-text"), S.tracks.length + " tracks"); $("pill-tracks").className = "tele-pill mono " + (S.tracks.length ? "emerald" : "amber"); }
+    else { setText($("tracks-text"), "tracks n/a"); $("pill-tracks").className = "tele-pill mono muted"; }
+    drawTracks(); drawDome();
+    renderShutter();
+  }
+
+  /* KLT track overlay: u,v normalised 0..1 over the preview area, assumed to fill the capture stage. */
+  var capCanvas = $("capture-canvas"), capCtx = capCanvas.getContext("2d");
+  function sizeCanvas(c, ctx) {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2), w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: h };
+  }
+  function ageColor(age) {
+    var a = clamp((num(age) === null ? 0 : age) / 40, 0, 1);
+    return "hsl(" + Math.round(45 + a * 115) + ",85%,55%)";
+  }
+  function drawTracks() {
+    if (S.view !== "capture") { return; }
+    var sz = sizeCanvas(capCanvas, capCtx), w = sz.w, h = sz.h;
+    capCtx.clearRect(0, 0, w, h);
+    if (!S.overlays.vio) { return; }
+    if (!S.tracks) {
+      capCtx.fillStyle = "rgba(148,163,184,.6)"; capCtx.font = "600 11px " + "sans-serif"; capCtx.textAlign = "center";
+      capCtx.fillText("KLT tracks: not reported", w / 2, h * 0.5);
+      return;
+    }
+    var i, tk, x, y;
+    for (i = 0; i < S.tracks.length; i++) {
+      tk = S.tracks[i]; if (!tk || num(tk[0]) === null || num(tk[1]) === null) { continue; }
+      x = tk[0] * w; y = tk[1] * h;
+      capCtx.fillStyle = ageColor(tk[2]);
+      capCtx.beginPath(); capCtx.arc(x, y, 2.6, 0, Math.PI * 2); capCtx.fill();
+      capCtx.strokeStyle = "rgba(0,0,0,.45)"; capCtx.lineWidth = 0.8; capCtx.stroke();
+    }
+  }
+
+  /* 12 azimuth x 4 elevation coverage dome. index = el*12+az, el 0 = lowest. */
+  var domeCanvas = $("dome-canvas"), domeCtx = domeCanvas.getContext("2d");
+  function drawDome() {
+    var w = domeCanvas.width, h = domeCanvas.height, cov = S.coverage, light = document.documentElement.getAttribute("data-theme") === "daylight";
+    domeCtx.clearRect(0, 0, w, h);
+    var cx = w / 2, cy = h * 0.72, R = Math.min(w, h) * 0.44, az = 12, el = 4, e, a, k, v, sum = 0, n = 0, pts, a0, a1, e0, e1, yaw = 0.3;
+    for (e = 0; e < el; e++) {
+      e0 = (e / el) * (Math.PI * 0.48); e1 = ((e + 1) / el) * (Math.PI * 0.48);
+      for (a = 0; a < az; a++) {
+        a0 = (a / az) * Math.PI * 2 + yaw; a1 = ((a + 1) / az) * Math.PI * 2 + yaw;
+        pts = [[a0, e0], [a1, e0], [a1, e1], [a0, e1]].map(function (p) {
+          return [cx + R * Math.cos(p[1]) * Math.cos(p[0]), cy - R * Math.sin(p[1]) * 0.92 + R * Math.cos(p[1]) * Math.sin(p[0]) * 0.34];
+        });
+        domeCtx.beginPath(); domeCtx.moveTo(pts[0][0], pts[0][1]);
+        for (k = 1; k < 4; k++) { domeCtx.lineTo(pts[k][0], pts[k][1]); }
+        domeCtx.closePath();
+        v = cov ? num(cov[e * az + a]) : null;
+        if (v !== null) { v = clamp(v, 0, 1); sum += v; n++; }
+        if (v !== null && v > 0.01) {
+          domeCtx.fillStyle = v >= 0.5 ? "rgba(16,185,129," + (0.45 + 0.4 * v) + ")" : "rgba(34,211,238," + (0.2 + 0.7 * v) + ")";
+        } else { domeCtx.fillStyle = light ? "rgba(15,23,42,.08)" : "rgba(148,163,184,.08)"; }
+        domeCtx.fill();
+        domeCtx.strokeStyle = light ? "rgba(15,23,42,.22)" : "rgba(148,163,184,.24)"; domeCtx.lineWidth = 1; domeCtx.stroke();
+      }
+    }
+    var pt = $("coverage-pct-text"), hud = $("coverage-dome-hud");
+    if (cov && n) {
+      var pct = Math.round(sum / n * 100); setText(pt, pct + "%"); pt.className = ""; pt.style.color = pct >= 60 ? "var(--status-emerald)" : "var(--accent-cyan)";
+      hud.classList.remove("na");
+    } else { setText(pt, "n/a"); pt.className = "na"; pt.style.color = ""; hud.classList.add("na"); }
   }
 
   /* staleness: native side stopped sending */
   setInterval(function () {
-    if (S.lastTele && Date.now() - S.lastTele > 2000 && S.phase !== null) {
-      S.phase = null; S.tele = null;
-      var p = $("pill-phase"); p.className = "tele-pill mono muted"; setText($("phase-text"), "no telemetry");
+    if (S.lastTele && Date.now() - S.lastTele > 2500 && S.state !== null) {
+      S.state = null; S.tele = null; S.tracks = null; S.coverage = null;
+      $("pill-state").className = "tele-pill mono muted"; setText($("state-text"), "no telemetry");
       $("capture-halo").className = ""; $("hold-overlay").className = ""; $("blur-alert-pill").className = "";
-      setText($("hint"), "No telemetry from the app.");
-      renderScanButton();
+      setText($("hint"), "No telemetry from the app."); setText($("tracks-text"), "tracks n/a");
+      drawTracks(); drawDome(); renderShutter();
     }
   }, 1000);
 
-  /* ---------- reports ---------- */
-  function parseReport(o) {
-    if (typeof o === "string") { try { return JSON.parse(o); } catch (e) { return null; } }
-    return (o && typeof o === "object") ? o : null;
+  /* ----- result card (after a scan report) ----- */
+  function hideResult() { $("result-card").className = "hide"; }
+  function showResult(r) {
+    var ok = String(r.status || "").toLowerCase() === "ok", st = r.steady || {};
+    var h = '<div class="card-header" style="margin-bottom:6px"><h2 class="card-title">Scan result</h2>' + badge(ok ? "ok" : "bad", String(r.status || "unknown").toUpperCase()) + "</div>" +
+      '<div class="chips"><span class="chip">frames ' + (num(r.frames) === null ? "n/a" : r.frames) + '</span><span class="chip ' + (r.dropped_frames ? "off" : "on") + '">dropped ' + (num(r.dropped_frames) === null ? "n/a" : r.dropped_frames) + '</span>' +
+      '<span class="chip ' + (r.blurry_frames ? "off" : "on") + '">blurry ' + (num(r.blurry_frames) === null ? "n/a" : r.blurry_frames) + '</span>' +
+      '<span class="chip ' + (st.passed === true ? "on" : (st.passed === false ? "off" : "")) + '">steady ' + (st.passed === true ? "passed" : (st.passed === false ? "not passed" : "n/a")) + "</span></div>" +
+      '<div class="btns"><button class="secondary-btn" id="rc-share">Share report</button><button class="primary-btn" id="rc-recon">Reconstruct</button><button class="secondary-btn" id="rc-close" aria-label="Dismiss">Close</button></div>';
+    var el = $("result-card"); el.innerHTML = h; el.className = "";
+    $("rc-share").onclick = function () { bridge.share(); };
+    $("rc-recon").onclick = function () { hideResult(); switchView("reconstruct"); startRecon(); };
+    $("rc-close").onclick = hideResult;
   }
+
+  /* =====================================================================
+     4. reports (scan / probe) and the Inspect device panel
+     ===================================================================== */
   function ingestReport(r) {
     if (!r) { return; }
     S.last = r;
     if (r.device) { S.device = r.device; }
     if (r.session || num(r.frames) !== null || r.mcap) {
-      S.scan = r;
-      S.dropped = num(r.dropped_frames);
+      S.scan = r; S.dropped = num(r.dropped_frames); S.frames = num(r.frames);
+      var ctl = r.session && r.session.controls;
+      if (ctl) {
+        var all = (ctl.ae_lock === true && ctl.af_lock === true && ctl.awb_lock === true);
+        setText($("lock-text"), "AE/AF/AWB " + (all ? "locked" : "auto"));
+        $("pill-lock").className = "tele-pill mono " + (all ? "emerald" : "amber");
+      }
     }
-    renderInspect(); renderRecon(); renderCalib();
+    renderDevice(); renderRecon(); renderCalib(); renderRig();
   }
   function onReport(o) {
-    var r = parseReport(o);
+    var r = parseJSON(o);
     if (!r) { toast("Report could not be parsed"); return; }
     ingestReport(r);
-    var bad = (r.status && String(r.status).toLowerCase() !== "ok" && String(r.status).toLowerCase() !== "success");
-    toast((r.action || "report") + ": " + (r.status || "received") + (bad ? " (see Reconstruct)" : ""));
-    if (S.tele) { renderTelemetry(S.tele); }
+    var ok = (String(r.status || "").toLowerCase() === "ok" || String(r.status || "").toLowerCase() === "success");
+    toast((r.action || "report") + ": " + (r.status || "received"));
+    if (r.action === "scan" || (r.action !== "device_report" && num(r.frames) !== null)) { showResult(r); }
+    if (r.recon && typeof r.recon === "object") { onReconDone(r.recon); }
+    if (S.tele) { renderTelemetry(S.tele); } else { setText($("kf-count-text"), S.frames === null ? "--" : String(S.frames)); }
+    return ok;
   }
 
-  /* ---------- inspect ---------- */
   var HW_NAMES = { 0: "LIMITED", 1: "FULL", 2: "LEGACY", 3: "LEVEL_3", 4: "EXTERNAL" };
   var TS_NAMES = { 0: "UNKNOWN", 1: "REALTIME" };
   function norm(v, map) {
@@ -663,23 +950,21 @@ html.demo #toast-container{top:34px}
     }
     return String(s);
   }
-  function renderInspect() {
-    var el = $("inspect-body"), d = S.device;
-    var ver = bridge.appVersion();
+  function renderDevice() {
+    var el = $("device-body"), d = S.device, ver = bridge.appVersion();
+    setText($("app-version-line"), ver ? "App version " + ver + (demo ? " (demo)" : "") : "");
     if (!d) {
-      el.innerHTML = '<div class="card"><div class="empty">No probe report yet.<br>Run a device report to read camera and IMU capabilities from this phone.' +
-        '<div class="btn-row"><button class="primary-btn" id="btn-devreport2">Device report</button></div></div></div>';
+      el.innerHTML = '<div class="card"><div class="empty">No probe report yet.<br>Run a device report to read camera and IMU capabilities from this phone.<div class="btns"><button class="primary-btn" id="btn-devreport2">Device report</button></div></div></div>';
       var b = $("btn-devreport2"); if (b) { b.onclick = $("btn-devreport").onclick; }
       return;
     }
     var h = '<div class="card"><div class="card-header"><h2 class="card-title">Device</h2>' + (ver ? badge("info", "app " + ver) : "") + "</div>" +
-      '<div class="kv"><div class="cell"><div class="l">Manufacturer</div><div class="v">' + esc(d.manufacturer || "--") + '</div></div>' +
-      '<div class="cell"><div class="l">Model</div><div class="v">' + esc(d.model || "--") + '</div></div>' +
-      '<div class="cell"><div class="l">Android SDK</div><div class="v mono">' + esc(d.sdk_int === undefined || d.sdk_int === null ? "--" : d.sdk_int) + "</div></div>" +
+      '<div class="kv"><div class="cell"><div class="l">Manufacturer</div><div class="v">' + esc(d.manufacturer || "n/a") + '</div></div>' +
+      '<div class="cell"><div class="l">Model</div><div class="v">' + esc(d.model || "n/a") + '</div></div>' +
+      '<div class="cell"><div class="l">Android SDK</div><div class="v mono">' + esc(def(d.sdk_int) ? d.sdk_int : "n/a") + "</div></div>" +
       '<div class="cell"><div class="l">Cameras</div><div class="v mono">' + (d.cameras ? Object.keys(d.cameras).length : 0) + "</div></div></div></div>";
-
     var cams = d.cameras || {}, ids = Object.keys(cams);
-    h += '<div class="cards two" style="margin-top:14px">';
+    h += '<div class="two-col" style="margin-top:14px">';
     ids.forEach(function (id) {
       var c = cams[id] || {}, hw = norm(c.hardware_level, HW_NAMES), ts = norm(c.timestamp_source, TS_NAMES);
       var hwk = (hw === "FULL" || hw === "LEVEL_3") ? "ok" : (hw === "LEGACY" ? "bad" : "warn");
@@ -688,7 +973,7 @@ html.demo #toast-container{top:34px}
       var caps = Array.isArray(c.capabilities) ? c.capabilities : [];
       var capsU = caps.map(function (x) { return String(x).toUpperCase(); });
       var manual = capsU.indexOf("MANUAL_SENSOR") >= 0;
-      h += '<div class="card"><div class="card-header"><h2 class="card-title">Camera ' + esc(id) + "</h2>" + badge("info", c.facing === undefined || c.facing === null ? "facing ?" : String(c.facing)) + "</div>";
+      h += '<div class="card"><div class="card-header"><h2 class="card-title">Camera ' + esc(id) + "</h2>" + badge("info", def(c.facing) ? String(c.facing) : "facing ?") + "</div>";
       h += chk("Hardware level", hwk, (hwk === "ok" ? "PASS " : (hwk === "bad" ? "FAIL " : "WARN ")) + hw, hw === "LEGACY" ? "LEGACY gives no manual sensor control guarantees" : "");
       h += chk("Timestamp source", tsk, (tsk === "ok" ? "PASS " : "WARN ") + ts, ts === "REALTIME" ? "Frame times share the sensor-event clock" : "Camera and IMU clock alignment is not guaranteed; estimate the offset");
       h += chk("Intrinsics", hasK ? "ok" : "warn", hasK ? "PASS present" : "WARN missing", hasK ? "Factory intrinsic_calibration reported" : "No factory intrinsics: run holoscan-core calibrate");
@@ -697,17 +982,13 @@ html.demo #toast-container{top:34px}
       h += '<div style="margin-top:8px" class="chips">';
       caps.forEach(function (x) { h += '<span class="chip">' + esc(x) + "</span>"; });
       if (!caps.length) { h += '<span class="note">No capabilities listed</span>'; }
-      h += "</div><details><summary>Raw camera JSON</summary><pre class=\"mono\">" + esc(JSON.stringify(c, null, 1)) + "</pre></details></div>";
+      h += '</div><details><summary>Raw camera JSON</summary><pre class="mono">' + esc(JSON.stringify(c, null, 1)) + "</pre></details></div>";
     });
     if (!ids.length) { h += '<div class="card"><div class="empty">Report lists no cameras.</div></div>'; }
     h += "</div>";
-
     var sens = Array.isArray(d.sensors) ? d.sensors : [];
-    var blob = JSON.stringify(sens).toLowerCase();
-    var gy = blob.indexOf("gyro") >= 0, ac = blob.indexOf("accel") >= 0;
-    h += '<div class="card" style="margin-top:14px"><div class="card-header"><h2 class="card-title">IMU sensors</h2>' +
-      badge((gy && ac) ? "ok" : "warn", (gy && ac) ? "PASS gyro + accel" : "WARN " + (!gy ? "no gyro" : "no accel")) + "</div>";
-    h += '<div class="chips">';
+    var blob = JSON.stringify(sens).toLowerCase(), gy = blob.indexOf("gyro") >= 0, ac = blob.indexOf("accel") >= 0;
+    h += '<div class="card" style="margin-top:14px"><div class="card-header"><h2 class="card-title">IMU sensors</h2>' + badge((gy && ac) ? "ok" : "warn", (gy && ac) ? "PASS gyro + accel" : "WARN " + (!gy ? "no gyro" : "no accel")) + "</div><div class=\"chips\">";
     sens.forEach(function (s) {
       var t = JSON.stringify(s).toLowerCase(), imu = (t.indexOf("gyro") >= 0 || t.indexOf("accel") >= 0);
       h += '<span class="chip ' + (imu ? "on" : "") + '">' + esc(sensorLabel(s)) + "</span>";
@@ -717,65 +998,257 @@ html.demo #toast-container{top:34px}
     el.innerHTML = h;
     setText($("insp-sub"), "From the last probe report" + (S.last && S.last.run_id ? " (" + S.last.run_id + ")" : "") + ".");
   }
+  $$("[data-itab]").forEach(function (b) {
+    b.onclick = function () {
+      var tab = b.getAttribute("data-itab");
+      $$("[data-itab]").forEach(function (x) { x.classList.toggle("active", x === b); });
+      $("inspect-model").className = tab === "model" ? "" : "hide";
+      $("inspect-device").className = tab === "device" ? "scroll-view" : "scroll-view hide";
+      if (tab === "model") { resizeAll(); }
+    };
+  });
 
-  /* ---------- reconstruct ---------- */
-  var THERMAL = ["NONE", "LIGHT", "MODERATE", "SEVERE", "CRITICAL", "EMERGENCY", "SHUTDOWN"];
-  function cmdBlock(txt) {
-    return '<div class="cmd"><pre class="mono">' + esc(txt) + '</pre><button data-copy="' + esc(txt) + '" aria-label="Copy command">Copy</button></div>';
+  /* =====================================================================
+     5. RECONSTRUCT: pipeline progress, guardrails, metrics, export
+     ===================================================================== */
+  var STAGES = [
+    { id: "load", t: "Load capture", s: "MCAP frames + IMU into memory" },
+    { id: "gyro", t: "Gyro bias / rolling-shutter prep", s: "IMU preparation before tracking" },
+    { id: "tracks", t: "KLT feature tracks", s: "Track features across frames" },
+    { id: "init", t: "Visual-inertial initialisation", s: "Initial poses and scale" },
+    { id: "ba", t: "Bundle adjustment", s: "Refine poses and landmarks" },
+    { id: "viba", t: "Visual-inertial BA", s: "Pose stage with IMU, t_d refinement" },
+    { id: "depth", t: "Multi-view depth", s: "Per-frame depth maps" },
+    { id: "fusion", t: "Depth fusion", s: "Fuse depth into a volume" },
+    { id: "mesh", t: "Meshing", s: "Extract and clean the mesh" },
+    { id: "export", t: "Export", s: "Write glb / ply" }
+  ];
+  var R = { running: false, p: null, done: null, doneRecon: false };
+  var STATUS_KIND = { pending: "muted", running: "info", done: "ok", failed: "bad", skipped: "muted" };
+
+  function buildPipeline() {
+    var h = "";
+    STAGES.forEach(function (s, i) {
+      h += '<div class="stage-card" id="st-' + s.id + '"><div class="stage-top"><div class="stage-title"><span class="stage-num mono">' + (i + 1) + "</span>" + esc(s.t) + '</div><span class="badge badge-muted mono" id="stb-' + s.id + '">PENDING</span></div>' +
+        '<div class="stage-sub">' + esc(s.s) + '</div><div class="progress-track"><div class="progress-fill" id="stf-' + s.id + '"></div></div></div>';
+    });
+    $("pipeline-stages").innerHTML = h;
   }
-  function lock(name, v) { return '<span class="chip ' + (v === true ? "on" : (v === false ? "off" : "")) + '">' + esc(name) + " " + (v === true ? "locked" : (v === false ? "auto" : "?")) + "</span>"; }
-  function renderRecon() {
-    var el = $("recon-body"), r = S.scan;
-    if (!r) {
-      el.innerHTML = '<div class="card"><div class="empty">No scan report yet.<br>Run a scan on the Capture tab; the quality summary appears here when it finishes.</div></div>';
-      return;
+  function stageStatuses(p) {
+    var map = {}, i, k;
+    if (p && Array.isArray(p.stages)) {
+      for (i = 0; i < p.stages.length; i++) { var s = p.stages[i]; if (s && s.name) { map[s.name] = s; } }
+    } else if (p && typeof p.stage === "string") {
+      var cur = -1; for (i = 0; i < STAGES.length; i++) { if (STAGES[i].id === p.stage) { cur = i; } }
+      for (i = 0; i < STAGES.length; i++) { map[STAGES[i].id] = { name: STAGES[i].id, status: i < cur ? "done" : (i === cur ? "running" : "pending") }; }
     }
+    return map;
+  }
+  function renderRecon() {
+    var p = R.p, map = stageStatuses(p), d = R.done, running = R.running;
+    STAGES.forEach(function (s) {
+      var st = map[s.id], status = st && st.status ? String(st.status) : "pending";
+      var card = $("st-" + s.id), b = $("stb-" + s.id), f = $("stf-" + s.id);
+      card.className = "stage-card " + (status === "pending" ? "" : status);
+      var ms = st && num(st.ms) !== null && (status === "done" || status === "failed") ? " " + fmtMs(st.ms) : "";
+      b.className = "badge badge-" + ({ info: "cyan", ok: "emerald", bad: "coral", muted: "muted" }[STATUS_KIND[status] || "muted"]) + " mono";
+      setText(b, status.toUpperCase() + ms);
+      f.className = "progress-fill" + (status === "done" ? " emerald" : (status === "failed" ? " coral" : (status === "running" ? " indet" : "")));
+      f.style.width = (status === "done" || status === "failed") ? "100%" : (status === "running" ? "100%" : "0%");
+    });
+    var frac = p && num(p.fraction) !== null ? clamp(p.fraction, 0, 1) : 0, ob = $("recon-overall"), of = $("recon-overall-fill");
+    var status = d ? d.status : null;
+    if (d && status === "ok") { frac = 1; }
+    of.style.width = (frac * 100) + "%";
+    of.className = "progress-fill" + (status === "ok" ? " emerald" : ((status === "failed") ? " coral" : (status === "cancelled" ? " amber" : "")));
+    if (running) { ob.className = "badge badge-cyan mono"; setText(ob, "RUNNING " + Math.round(frac * 100) + "%"); }
+    else if (status === "ok") { ob.className = "badge badge-emerald mono"; setText(ob, "COMPLETE 100%"); }
+    else if (status === "failed") { ob.className = "badge badge-coral mono"; setText(ob, "FAILED"); }
+    else if (status === "cancelled") { ob.className = "badge badge-amber mono"; setText(ob, "CANCELLED"); }
+    else { ob.className = "badge badge-muted mono"; setText(ob, "IDLE"); }
+    setText($("recon-message"), (p && p.message) ? String(p.message) : (d && d.error ? String(d.error) : ""));
+    setText($("recon-run-label"), running ? "Running..." : (d ? "Reconstruct again" : "Reconstruct"));
+    $("btn-recon-run").disabled = running;
+    $("btn-recon-cancel").className = "secondary-btn" + (running ? "" : " hide");
+
+    /* guardrails */
+    var th = p && typeof p.thermal === "string" ? p.thermal.toLowerCase() : null;
+    var lvl = { none: 0, light: 1, moderate: 2, severe: 3, critical: 4 }[th];
+    var segs = $$("#thermal-seg i"), sb = $("soc-badge");
+    segs.forEach(function (x, i) { x.className = (lvl !== undefined && i < lvl + (lvl === 0 ? 0 : 0) + (lvl > 0 ? 0 : 0) && lvl > 0 && i < lvl) ? "on" + (lvl >= 3 ? 2 : (lvl === 2 ? 1 : 0)) : ""; });
+    if (lvl === 0) { segs[0].className = "on0"; }
+    setText($("recon-thermal-val"), th && th !== "unknown" ? th.toUpperCase() : "n/a");
+    var banner = $("thermal-banner");
+    if (lvl >= 3) { banner.className = "thermal-banner visible"; setText($("thermal-banner-text"), "Thermal status " + th.toUpperCase() + " - the phone may throttle or the run may be slowed down. Let it cool if progress stalls."); sb.className = "badge badge-coral mono"; setText(sb, "HOT"); }
+    else if (lvl === 2) { banner.className = "thermal-banner"; sb.className = "badge badge-amber mono"; setText(sb, "WARM"); }
+    else if (lvl !== undefined) { banner.className = "thermal-banner"; sb.className = "badge badge-emerald mono"; setText(sb, running ? "ACTIVE" : "NOMINAL"); }
+    else { banner.className = "thermal-banner"; sb.className = "badge badge-muted mono"; setText(sb, "N/A"); }
+    var mu = p ? num(p.mem_used_mb) : null, ma = p ? num(p.mem_avail_mb) : null, rb = $("recon-ram-bar");
+    if (mu !== null) {
+      var tot = ma !== null ? mu + ma : null;
+      setText($("recon-ram-val"), Math.round(mu) + " MB used" + (ma !== null ? " / " + Math.round(ma) + " MB free" : ""));
+      rb.style.width = tot ? clamp(mu / tot, 0, 1) * 100 + "%" : "0%";
+      rb.className = "progress-fill" + (tot && mu / tot > 0.85 ? " coral" : (tot && mu / tot > 0.65 ? " amber" : ""));
+    } else { setText($("recon-ram-val"), "n/a"); rb.style.width = "0%"; }
+
+    /* metrics */
+    var mb = $("metrics-body"), mg = $("metrics-badge");
+    if (!d) { mb.className = "empty"; mb.innerHTML = "Run a reconstruction to see metrics."; mg.className = "badge badge-muted mono"; setText(mg, "NONE"); }
+    else {
+      var m = d.metrics || {}, h = "", ok = d.status === "ok";
+      mg.className = "badge badge-" + (ok ? "emerald" : (status === "cancelled" ? "amber" : "coral")) + " mono"; setText(mg, String(d.status || "?").toUpperCase());
+      function cell(l, v, unit, dd) { var n = num(v); return '<div class="cell"><div class="l">' + esc(l) + '</div><div class="v mono' + (n === null ? " na" : "") + '">' + (n === null ? "n/a" : (dd === 0 ? Math.round(n).toLocaleString() : n.toFixed(dd) + (unit || ""))) + "</div></div>"; }
+      var sc = num(m.scale) !== null ? m.scale.toFixed(4) + (num(m.scale_sigma) !== null ? " +/- " + m.scale_sigma.toFixed(4) : "") : "n/a";
+      h += '<div class="kv">' + cell("Frames", m.frames, "", 0) + cell("Tracks", m.n_tracks, "", 0) + cell("Reproj RMS", m.reproj_rms_px, " px", 3) + cell("Inlier ratio", m.inlier_ratio, "", 3) +
+        '<div class="cell"><div class="l">Scale</div><div class="v mono' + (sc === "n/a" ? " na" : "") + '">' + sc + "</div></div>" + cell("t_d", m.t_d_ms, " ms", 2) + cell("Path length", m.path_length_m, " m", 3) +
+        cell("Vertices", m.vertices, "", 0) + cell("Faces", m.faces, "", 0) +
+        '<div class="cell"><div class="l">Bounding box</div><div class="v mono' + (Array.isArray(m.bbox_m) ? "" : " na") + '">' + (Array.isArray(m.bbox_m) ? m.bbox_m.map(function (x) { return (x * 1000).toFixed(1); }).join(" x ") + " mm" : "n/a") + "</div></div>" + cell("Run time", m.seconds, " s", 1) + "</div>";
+      if (d.error) { h += '<ul class="errlist"><li>' + esc(d.error) + "</li></ul>"; }
+      if (Array.isArray(d.warnings) && d.warnings.length) { h += '<ul class="errlist" style="color:var(--status-amber)">' + d.warnings.map(function (w) { return "<li>" + esc(typeof w === "string" ? w : JSON.stringify(w)) + "</li>"; }).join("") + "</ul>"; }
+      mb.className = ""; mb.innerHTML = h;
+    }
+    renderLast();
+  }
+  function renderLast() {
+    var r = S.scan, el = $("recon-last");
+    if (!r) { setText($("bundle-meta"), "No capture in this session yet."); el.innerHTML = ""; return; }
+    var m = r.mcap ? basename(r.mcap) : "";
+    setText($("bundle-meta"), (m || "capture") + (num(r.frames) !== null ? " | " + r.frames + " frames" : "") + (r.run_id ? " | " + r.run_id : ""));
     var ses = r.session || {}, ctl = ses.controls || {}, st = r.steady || {};
     var frames = num(r.frames), dr = num(r.dropped_frames), bl = num(r.blurry_frames);
     var okStatus = (String(r.status || "").toLowerCase() === "ok" || String(r.status || "").toLowerCase() === "success");
-    var th = ses.thermal_status, thName = (typeof th === "number") ? (THERMAL[th] || String(th)) : (th ? String(th).toUpperCase() : "UNKNOWN");
+    var th = ses.thermal_status, thName = (typeof th === "number") ? (["NONE", "LIGHT", "MODERATE", "SEVERE", "CRITICAL", "EMERGENCY", "SHUTDOWN"][th] || String(th)) : (th ? String(th).toUpperCase() : "UNKNOWN");
     var thKind = (thName === "NONE" || thName === "LIGHT") ? "ok" : ((thName === "UNKNOWN" || thName === "MODERATE") ? "warn" : "bad");
     var allLocks = (ctl.ae_lock === true && ctl.af_lock === true && ctl.awb_lock === true);
     var pct = (frames && bl !== null) ? Math.round(bl / frames * 100) : null;
-    var h = '<div class="card"><div class="card-header"><h2 class="card-title">Quality summary</h2>' +
-      badge(okStatus ? "ok" : "bad", String(r.status || "unknown").toUpperCase()) + "</div>";
-    h += '<div class="kv"><div class="cell"><div class="l">Frames</div><div class="v mono">' + (frames === null ? "--" : frames) + "</div></div>" +
-      '<div class="cell"><div class="l">Resolution</div><div class="v mono">' + (num(ses.width) && num(ses.height) ? ses.width + "x" + ses.height : "--") + "</div></div>" +
-      '<div class="cell"><div class="l">Run</div><div class="v mono">' + esc(r.run_id || "--") + "</div></div>" +
+    var h = '<div class="card"><div class="card-header"><h2 class="card-title">Last capture quality</h2>' + badge(okStatus ? "ok" : "bad", String(r.status || "unknown").toUpperCase()) + "</div>";
+    h += '<div class="kv"><div class="cell"><div class="l">Frames</div><div class="v mono">' + (frames === null ? "n/a" : frames) + "</div></div>" +
+      '<div class="cell"><div class="l">Resolution</div><div class="v mono">' + (num(ses.width) && num(ses.height) ? ses.width + "x" + ses.height : "n/a") + "</div></div>" +
+      '<div class="cell"><div class="l">Run</div><div class="v mono">' + esc(r.run_id || "n/a") + "</div></div>" +
       '<div class="cell"><div class="l">Clock offset</div><div class="v mono">' + (num(ses.camera_clock_offset_ns) !== null ? (ses.camera_clock_offset_ns / 1e6).toFixed(3) + " ms" : "n/a") + "</div></div></div>";
     h += '<div style="margin-top:8px">' +
       chk("Dropped frames", dr === 0 ? "ok" : (dr === null ? "info" : "warn"), dr === null ? "?" : (dr === 0 ? "PASS 0" : "WARN " + dr), "") +
       chk("Blurry frames", bl === 0 ? "ok" : (bl === null ? "info" : "warn"), bl === null ? "?" : (bl === 0 ? "PASS 0" : "WARN " + bl), pct === null ? "" : pct + "% of frames exceeded the blur limit") +
       chk("Steady gate", st.passed === true ? "ok" : (st.passed === false ? "warn" : "info"), st.passed === true ? "PASS" : (st.passed === false ? "WARN not steady" : "?"),
-        "waited " + (num(st.waited_ms) !== null ? st.waited_ms + " ms" : "--") + ", gyro " + (num(st.gyro) !== null ? st.gyro.toFixed(3) + " rad/s" : (st.gyro ? JSON.stringify(st.gyro) : "--"))) +
+        "waited " + (num(st.waited_ms) !== null ? st.waited_ms + " ms" : "n/a") + ", gyro " + (num(st.norm_rad_s) !== null ? st.norm_rad_s.toFixed(3) + " rad/s" : (num(st.gyro) !== null ? st.gyro.toFixed(3) + " rad/s" : "n/a"))) +
       chk("AE/AF/AWB locks", allLocks ? "ok" : "warn", allLocks ? "PASS all locked" : "WARN not all locked", "") +
       chk("Thermal", thKind, (thKind === "ok" ? "PASS " : (thKind === "warn" ? "WARN " : "FAIL ")) + thName, "Android thermal status at scan end") + "</div>";
-    h += '<div class="chips" style="margin-top:8px">' + lock("AE", ctl.ae_lock) + lock("AF", ctl.af_lock) + lock("AWB", ctl.awb_lock) +
-      '<span class="chip">OIS ' + esc(ctl.ois === undefined || ctl.ois === null ? "?" : ctl.ois) + "</span>" +
-      '<span class="chip">NR ' + esc(ctl.noise_reduction === undefined || ctl.noise_reduction === null ? "?" : ctl.noise_reduction) + "</span>" +
-      '<span class="chip">edge ' + esc(ctl.edge === undefined || ctl.edge === null ? "?" : ctl.edge) + "</span>" +
-      '<span class="chip">exp ' + (num(ctl.exposure_ns) !== null ? (ctl.exposure_ns / 1e6).toFixed(2) + " ms" : "?") + "</span>" +
-      '<span class="chip">ISO ' + (num(ctl.iso) !== null ? ctl.iso : "?") + "</span></div>";
-    if (Array.isArray(r.errors) && r.errors.length) {
-      h += '<ul class="errlist">' + r.errors.map(function (e) { return "<li>" + esc(typeof e === "string" ? e : JSON.stringify(e)) + "</li>"; }).join("") + "</ul>";
-    }
-    h += "</div>";
-
-    var m = r.mcap ? String(r.mcap) : "", f = basename(m);
-    h += '<div class="card" style="margin-top:14px"><div class="card-header"><h2 class="card-title">Reconstruct on the host</h2>' + badge("info", "Python / desktop") + "</div>";
-    if (m) {
-      h += '<div class="note">1. Pull the MCAP from the phone</div>' + cmdBlock('adb pull "' + m + '" .') +
-        '<div class="note" style="margin-top:10px">2. Run reconstruction</div>' + cmdBlock("holoscan-core reconstruct " + f + " --out out/");
-    } else {
-      h += '<div class="note">The report has no MCAP path, so there is nothing to pull.</div>';
-    }
-    h += '<div class="note" style="margin-top:10px">Lens distortion missing on Inspect? Calibrate first:</div>' + cmdBlock("holoscan-core calibrate");
-    h += "</div>";
+    if (Array.isArray(r.errors) && r.errors.length) { h += '<ul class="errlist">' + r.errors.map(function (e) { return "<li>" + esc(typeof e === "string" ? e : JSON.stringify(e)) + "</li>"; }).join("") + "</ul>"; }
+    h += '<details><summary>Reconstruct on the host instead</summary>';
+    if (r.mcap) { h += '<div class="note" style="margin-top:6px">Pull the MCAP, then run reconstruction</div><div class="cmd"><pre class="mono">' + esc('adb pull "' + r.mcap + '" .') + '</pre><button data-copy="' + esc('adb pull "' + r.mcap + '" .') + '">Copy</button></div>' +
+      '<div class="cmd"><pre class="mono">' + esc("holoscan-core reconstruct " + m + " --out out/") + '</pre><button data-copy="' + esc("holoscan-core reconstruct " + m + " --out out/") + '">Copy</button></div>'; }
+    else { h += '<div class="note" style="margin-top:6px">The report has no MCAP path.</div>'; }
+    h += "</details></div>";
     el.innerHTML = h;
     $$("[data-copy]", el).forEach(function (b) { b.onclick = function () { copyText(b.getAttribute("data-copy")); }; });
   }
+  function startRecon() {
+    if (R.running) { return; }
+    R.running = true; R.done = null; R.p = { stage: "load", fraction: 0, stages: [], message: "Starting..." };
+    renderRecon(); bridge.reconstruct();
+  }
+  $("btn-recon-run").onclick = startRecon;
+  $("btn-recon-cancel").onclick = function () { bridge.cancelRecon(); toast("Cancel requested"); };
+  $("btn-recon-clear").onclick = function () { if (R.running) { toast("Cancel the run first"); return; } R.p = null; R.done = null; renderRecon(); };
+  $$(".export-card").forEach(function (c) {
+    c.onclick = function () {
+      var k = c.getAttribute("data-export");
+      if ((k === "glb" || k === "ply" || k === "points_step") && !(R.done && R.done.status === "ok")) { toast("Reconstruct first: no mesh to export"); return; }
+      if ((k === "mcap" || k === "report") && !S.scan && !demo) { toast("Run a capture first"); return; }
+      bridge.exportFile(k); toast("Export requested: " + k);
+    };
+  });
+  $("sw-thermal-spike").onclick = function () { var on = $("sw-thermal-spike").getAttribute("aria-checked") !== "true"; $("sw-thermal-spike").setAttribute("aria-checked", String(on)); demoSim.spike = on; };
 
-  /* ---------- calib: sliders, invariants, manifest ---------- */
+  function onReconProgress(p) {
+    p = parseJSON(p); if (!p) { return; }
+    R.running = true; R.p = p; renderRecon();
+  }
+  function onReconDone(d) {
+    d = parseJSON(d); if (!d) { return; }
+    R.running = false; R.done = d;
+    if (R.p && d.status === "ok") { R.p.fraction = 1; }
+    renderRecon();
+    if (d.status === "ok") { toast("Reconstruction complete"); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
+    else { toast("Reconstruction " + (d.status || "ended")); }
+  }
+
+  /* =====================================================================
+     6. RIG & CALIB: profile from rigProfile(), else from the last report's cameras
+     ===================================================================== */
+  function camFromProfile(id, c, top) {
+    var K = pick([c], ["K", "camera_matrix"]), intr = pick([c], ["intrinsics"]);
+    var o = { id: id, src: "rigProfile" };
+    var fx = pick([c, intr], ["fx"]), fy = pick([c, intr], ["fy"]), cx = pick([c, intr], ["cx"]), cy = pick([c, intr], ["cy"]);
+    if (fx === undefined && Array.isArray(intr) && intr.length >= 4) { fx = intr[0]; fy = intr[1]; cx = intr[2]; cy = intr[3]; }
+    if (fx === undefined && Array.isArray(K)) {
+      var f = Array.isArray(K[0]) ? [K[0][0], K[1][1], K[0][2], K[1][2]] : [K[0], K[4], K[2], K[5]];
+      fx = f[0]; fy = f[1]; cx = f[2]; cy = f[3];
+    }
+    o.fx = fx; o.fy = fy; o.cx = cx; o.cy = cy;
+    o.w = pick([c], ["width"]); o.h = pick([c], ["height"]);
+    o.dist = pick([c], ["dist", "distortion", "dist_coeffs", "distortion_coeffs"]); o.distOrder = pick([c, top], ["dist_order", "distortion_order"]);
+    var rs = pick([c, top], ["rolling_shutter_ms", "readout_ms"]); if (rs === undefined) { var rss = pick([c, top], ["rolling_shutter_s", "readout_s"]); if (num(rss) !== null) { rs = rss * 1000; } }
+    o.rs = rs;
+    o.Rdc = pick([c, top], ["R_dc", "R_cam_imu", "R_ci"]);
+    var td = pick([c, top, top && top.imu], ["t_d_ms", "td_ms"]); if (td === undefined) { var tds = pick([c, top, top && top.imu], ["t_d_s", "td_s", "t_d"]); if (num(tds) !== null) { td = Math.abs(tds) < 1 ? tds * 1000 : tds; } }
+    o.td = td;
+    o.gyro = pick([c, top, top && top.imu, top && top.gyro], ["gyro_noise", "gyro_noise_density", "gyro_noise_rad_s", "noise_density", "gyro_noise_sigma"]);
+    return o;
+  }
+  function camFromReport(id, c) {
+    var K = Array.isArray(c.intrinsic_calibration) ? c.intrinsic_calibration : null, o = { id: id, src: "report" };
+    if (K && K.length >= 4) { o.fx = K[0]; o.fy = K[1]; o.cx = K[2]; o.cy = K[3]; }
+    o.dist = Array.isArray(c.lens_distortion) ? c.lens_distortion : undefined; o.distOrder = "as reported by Android (LENS_DISTORTION)";
+    o.facing = c.facing; o.ts = norm(c.timestamp_source, TS_NAMES); o.hw = norm(c.hardware_level, HW_NAMES);
+    return o;
+  }
+  function loadRig() {
+    var raw = bridge.rigProfile(); S.rigRaw = raw || ""; S.rigProfile = raw ? parseJSON(raw) : null;
+    renderRig(); renderCalib();
+  }
+  function rigCams() {
+    var p = S.rigProfile, out = [], src = "none";
+    if (p && typeof p === "object") {
+      var cs = p.cameras; if (!cs && (def(p.fx) || def(p.intrinsics) || def(p.K))) { cs = { "0": p }; }
+      if (Array.isArray(cs)) { cs.forEach(function (c, i) { out.push(camFromProfile(def(c.id) ? c.id : String(i), c, p)); }); }
+      else if (cs && typeof cs === "object") { Object.keys(cs).forEach(function (id) { out.push(camFromProfile(id, cs[id] || {}, p)); }); }
+      if (out.length) { return { cams: out, src: "rigProfile" }; }
+    }
+    var d = S.device;
+    if (d && d.cameras) { Object.keys(d.cameras).forEach(function (id) { out.push(camFromReport(id, d.cameras[id] || {})); }); if (out.length) { return { cams: out, src: "report" }; } }
+    return { cams: [], src: src };
+  }
+  function row(l, v, mono) { var na = (v === undefined || v === null || v === "" || v === "n/a"); return '<div class="cell"><div class="l">' + esc(l) + '</div><div class="v' + (mono === false ? "" : " mono") + (na ? " na" : "") + '">' + (na ? "n/a" : v) + "</div></div>"; }
+  function n2(v, d, u) { var n = num(v); return n === null ? undefined : n.toFixed(d) + (u || ""); }
+  function renderRig() {
+    var rc = rigCams(), el = $("rig-cams"), h = "", srcTxt;
+    if (rc.src === "rigProfile") { srcTxt = "Source: Android.rigProfile() (native rig profile)" + (S.rigProfile && S.rigProfile.name ? ": " + S.rigProfile.name : ""); }
+    else if (rc.src === "report") { srcTxt = "Source: lastReport().device.cameras (Android factory data; no rigProfile() available)"; }
+    else { srcTxt = "Source: none yet. rigProfile() returned nothing and no device report exists."; }
+    setText($("rig-source"), srcTxt);
+    if (!rc.cams.length) {
+      el.innerHTML = '<div class="card"><div class="empty">No rig profile and no device report.<br>Run a device report to read the camera data from this phone.<div class="btns"><button class="primary-btn" id="btn-devreport3">Device report</button></div></div></div>';
+      $("btn-devreport3").onclick = $("btn-devreport").onclick; return;
+    }
+    rc.cams.forEach(function (c) {
+      var Rh = "n/a";
+      if (Array.isArray(c.Rdc)) {
+        var m = Array.isArray(c.Rdc[0]) ? c.Rdc : [c.Rdc.slice(0, 3), c.Rdc.slice(3, 6), c.Rdc.slice(6, 9)];
+        Rh = '<span style="white-space:pre">' + m.map(function (r) { return r.map(function (x) { return num(x) === null ? "  n/a " : (x >= 0 ? " " : "") + x.toFixed(4); }).join("  "); }).join("\n") + "</span>";
+      }
+      var dist = Array.isArray(c.dist) ? c.dist.map(function (x) { return num(x) === null ? "?" : x.toFixed(5); }).join(", ") : undefined;
+      var gy = num(c.gyro) !== null ? c.gyro.toExponential(2) + " rad/s/rtHz" : (c.gyro !== undefined ? esc(JSON.stringify(c.gyro)) : undefined);
+      h += '<div class="card" style="margin-bottom:14px"><div class="card-header"><h2 class="card-title">Camera ' + esc(c.id) + "</h2>" + badge(c.src === "rigProfile" ? "info" : "warn", c.src === "rigProfile" ? "rigProfile()" : "report: factory data") + "</div>" +
+        '<div class="kv">' + row("fx", n2(c.fx, 2, " px")) + row("fy", n2(c.fy, 2, " px")) + row("cx", n2(c.cx, 2, " px")) + row("cy", n2(c.cy, 2, " px")) +
+        row("Image size", num(c.w) !== null && num(c.h) !== null ? c.w + " x " + c.h : undefined) +
+        row("Rolling shutter", n2(c.rs, 2, " ms")) + row("t_d (cam-IMU offset)", n2(c.td, 3, " ms")) + row("Gyro noise", gy) + "</div>" +
+        '<div class="kv" style="margin-top:8px">' + row("Distortion" + (c.distOrder ? " (" + c.distOrder + ")" : ""), dist) + row("R_dc (camera from IMU)", Array.isArray(c.Rdc) ? Rh : undefined) +
+        (c.src === "report" ? row("Timestamp source", c.ts) + row("Hardware level", c.hw) + row("Facing", def(c.facing) ? String(c.facing) : undefined) : "") + "</div></div>";
+    });
+    h += '<details><summary>Raw ' + (rc.src === "rigProfile" ? "rigProfile() JSON" : "camera JSON") + '</summary><pre class="mono">' + esc(rc.src === "rigProfile" ? JSON.stringify(S.rigProfile, null, 1) : JSON.stringify(S.device && S.device.cameras, null, 1)) + "</pre></details>";
+    el.innerHTML = h;
+  }
   var SL = [
     { k: "fpx", name: "Focal length f (px)", min: 300, max: 3500, step: 10, d: 0, u: " px" },
     { k: "expMs", name: "Exposure time", min: 0.5, max: 40, step: 0.5, d: 1, u: " ms" },
@@ -792,139 +1265,693 @@ html.demo #toast-container{top:34px}
     });
     $("sliders").innerHTML = h;
     SL.forEach(function (s) {
-      var inp = $("s-" + s.k);
-      var fn = function () { S.rig[s.k] = parseFloat(inp.value); store("rig." + s.k, S.rig[s.k]); renderCalib(); };
+      var inp = $("s-" + s.k), fn = function () { S.rig[s.k] = parseFloat(inp.value); store("rig." + s.k, S.rig[s.k]); renderCalib(); };
       inp.oninput = fn; inp.onchange = fn;
     });
   }
-  function profile() {
-    var R = S.rig, tS = R.expMs / 1000, d = S.device, c = null, id = null;
-    if (d && d.cameras) { var ks = Object.keys(d.cameras); if (ks.length) { id = ks[0]; c = d.cameras[id]; } }
-    var ses = S.scan && S.scan.session ? S.scan.session : {};
-    // Same shape as profiles/*.json that `holoscan-core reconstruct --profile` reads; capture settings are not part of it.
-    var w = num(ses.width), hgt = num(ses.height), model = d && d.model ? String(d.model) : "phone";
-    var cams = {};
-    cams[id || "0"] = {
-      width: w, height: hgt, fx: R.fpx, fy: R.fpx,
-      cx: w ? (w - 1) / 2 : null, cy: hgt ? (hgt - 1) / 2 : null,
-      convention: "OpenCV (pixel centres at integer coordinates)"
-    };
-    return {
-      name: model.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-      description: "Preview from the app (principal point assumed at the image centre). Profiles are applied on the host; replace with `holoscan-core calibrate` output for metric work.",
-      source: "holoscan_core app Rig & Calib sliders" + (c && c.timestamp_source ? "; camera timestamp source " + norm(c.timestamp_source, TS_NAMES) : ""),
-      cameras: cams
-    };
+  function previewProfile() {
+    var Rg = S.rig, d = S.device, id = null;
+    if (d && d.cameras) { var ks = Object.keys(d.cameras); if (ks.length) { id = ks[0]; } }
+    var ses = S.scan && S.scan.session ? S.scan.session : {}, w = num(ses.width), hh = num(ses.height), model = d && d.model ? String(d.model) : "phone", cams = {};
+    cams[id || "0"] = { width: w, height: hh, fx: Rg.fpx, fy: Rg.fpx, cx: w ? (w - 1) / 2 : null, cy: hh ? (hh - 1) / 2 : null, convention: "OpenCV (pixel centres at integer coordinates)" };
+    return { name: model.toLowerCase().replace(/[^a-z0-9]+/g, "-"), description: "Preview from the app what-if sliders (principal point assumed at the image centre). Replace with `holoscan-core calibrate` output for metric work.", source: "holoscan_core app Rig & Calib sliders", cameras: cams };
   }
   function renderCalib() {
-    var R = S.rig, tS = R.expMs / 1000;
+    var Rg = S.rig, tS = Rg.expMs / 1000;
     SL.forEach(function (s) {
-      setText($("v-" + s.k), R[s.k].toFixed(s.d) + s.u);
-      var inp = $("s-" + s.k); if (inp && document.activeElement !== inp) { inp.value = R[s.k]; }
+      setText($("v-" + s.k), Rg[s.k].toFixed(s.d) + s.u);
+      var inp = $("s-" + s.k); if (inp && document.activeElement !== inp) { inp.value = Rg[s.k]; }
     });
-    var blur = R.omega * R.fpx * tS, wmax = R.blurLimit / (R.fpx * tS), steadyBlur = R.steady * R.fpx * tS, period = 1000 / R.fps;
+    var blur = Rg.omega * Rg.fpx * tS, wmax = Rg.blurLimit / (Rg.fpx * tS), steadyBlur = Rg.steady * Rg.fpx * tS, period = 1000 / Rg.fps;
     var inv = [
-      { n: "Blur bound |w| * f * t <= limit", d: blur.toFixed(2) + " px vs " + R.blurLimit.toFixed(1) + " px (max |w| " + wmax.toFixed(3) + " rad/s)", ok: blur <= R.blurLimit },
-      { n: "Steady gate implies blur bound", d: "steady |w| " + R.steady.toFixed(2) + " gives " + steadyBlur.toFixed(2) + " px vs " + R.blurLimit.toFixed(1) + " px", ok: steadyBlur <= R.blurLimit },
-      { n: "Exposure fits frame period", d: R.expMs.toFixed(1) + " ms vs " + period.toFixed(1) + " ms at " + R.fps + " fps", ok: R.expMs <= period }
+      { n: "Blur bound |w| * f * t <= limit", d: blur.toFixed(2) + " px vs " + Rg.blurLimit.toFixed(1) + " px (max |w| " + wmax.toFixed(3) + " rad/s)", ok: blur <= Rg.blurLimit },
+      { n: "Steady gate implies blur bound", d: "steady |w| " + Rg.steady.toFixed(2) + " gives " + steadyBlur.toFixed(2) + " px vs " + Rg.blurLimit.toFixed(1) + " px", ok: steadyBlur <= Rg.blurLimit },
+      { n: "Exposure fits frame period", d: Rg.expMs.toFixed(1) + " ms vs " + period.toFixed(1) + " ms at " + Rg.fps + " fps", ok: Rg.expMs <= period }
     ];
     var pass = 0, h = "";
     inv.forEach(function (i) { if (i.ok) { pass++; } h += chk(i.n, i.ok ? "ok" : "bad", i.ok ? "HOLDS" : "VIOLATED", i.d); });
     $("invariants").innerHTML = h;
     var ib = $("inv-badge"); ib.className = "badge mono " + (pass === inv.length ? "badge-emerald" : "badge-coral"); setText(ib, pass + "/" + inv.length + " HOLD");
-    setText($("manifest"), JSON.stringify(profile(), null, 2));
+    var native = !!S.rigProfile;
+    setText($("manifest"), JSON.stringify(native ? S.rigProfile : previewProfile(), null, 2));
+    setText($("manifest-badge"), native ? "rigProfile()" : "PREVIEW (sliders)");
   }
-  $("btn-copy-json").onclick = function () { copyText(JSON.stringify(profile(), null, 2)); };
+  $("btn-reload-rig").onclick = function () { loadRig(); toast(S.rigProfile ? "rigProfile() loaded" : "rigProfile() returned nothing"); };
+  $("btn-copy-json").onclick = function () { copyText($("manifest").textContent); };
   $("btn-load-probe").onclick = function () {
-    var d = S.device, got = [];
-    if (d && d.cameras) {
-      var ks = Object.keys(d.cameras), K = ks.length ? d.cameras[ks[0]].intrinsic_calibration : null;
-      if (Array.isArray(K) && num(K[0]) !== null && K[0] > 0) { S.rig.fpx = clamp(Math.round(K[0]), 300, 3500); got.push("f"); }
-    }
+    var got = [], rc = rigCams();
+    if (rc.cams.length && num(rc.cams[0].fx) !== null && rc.cams[0].fx > 0) { S.rig.fpx = clamp(Math.round(rc.cams[0].fx), 300, 3500); got.push("f"); }
     var ctl = S.scan && S.scan.session && S.scan.session.controls;
     if (ctl && num(ctl.exposure_ns) !== null && ctl.exposure_ns > 0) { S.rig.expMs = clamp(Math.round(ctl.exposure_ns / 5e5) / 2, 0.5, 40); got.push("exposure"); }
     renderCalib();
-    toast(got.length ? "Loaded " + got.join(" + ") + " from last report" : "Nothing usable in the last report");
+    toast(got.length ? "Loaded " + got.join(" + ") : "Nothing usable in the reports");
   };
 
-  /* ---------- DEMO simulation (only when window.Android is absent) ---------- */
-  var demoSim = { phase: "idle", t0: 0, dur: 0, blurry: 0, timer: null, ph: 0 };
-  function demoTick() {
-    var now = Date.now(), el = now - demoSim.t0, p = demoSim.phase, w = 0.02 + Math.random() * 0.01, blur = 0.2, rec = null, dm = null;
-    demoSim.ph += 0.2;
-    if (p === "opening camera" && el > 700) { p = demoSim.phase = "converging AE/AF/AWB"; demoSim.t0 = now; }
-    else if (p === "converging AE/AF/AWB") { w = 0.12 - Math.min(0.1, el / 9000); if (el > 1000) { p = demoSim.phase = "hold still"; demoSim.t0 = now; } }
-    else if (p === "hold still") { w = Math.max(0.03, 0.14 - el / 8000 * 0.14 / 1.0 * 4); if (el > 1500) { p = demoSim.phase = "recording"; demoSim.t0 = now; } }
-    else if (p === "recording") {
-      rec = Math.min(el, demoSim.dur); dm = demoSim.dur;
-      w = 0.25 + 0.2 * Math.sin(demoSim.ph) + Math.random() * 0.05;
-      blur = 0.6 + 1.4 * Math.max(0, Math.sin(demoSim.ph * 0.7)) + Math.random() * 0.2;
-      if (blur > 1.5) { demoSim.blurry += 1; }
-      if (el >= demoSim.dur) { p = demoSim.phase = "finishing"; demoSim.t0 = now; }
-    } else if (p === "finishing" && el > 600) {
-      p = demoSim.phase = "idle";
-      var fr = Math.round(demoSim.dur / 1000 * 30);
-      window.holoscan_core.onReport(demoReport("scan", fr));
+  /* =====================================================================
+     7. INSPECT: minimal GLB parser + WebGL 1 viewer
+     ===================================================================== */
+  function readAcc(g, bin, ai, asInt) {
+    var a = g.accessors[ai], bv = g.bufferViews[a.bufferView];
+    var nc = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type], ct = a.componentType;
+    var size = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }[ct];
+    if (!nc || !size) { throw new Error("unsupported accessor " + a.type + "/" + ct); }
+    var base = bin.off + (bv.byteOffset || 0) + (a.byteOffset || 0), stride = bv.byteStride || (size * nc), n = a.count;
+    var dv = new DataView(bin.buf), i, c, o, v, out;
+    if (asInt) {
+      out = new Uint32Array(n * nc);
+      for (i = 0; i < n; i++) { for (c = 0; c < nc; c++) { o = base + i * stride + c * size; out[i * nc + c] = size === 4 ? dv.getUint32(o, true) : (size === 2 ? dv.getUint16(o, true) : dv.getUint8(o)); } }
+      return out;
     }
-    if (p === "recording" || p === "finishing") { dm = demoSim.dur; if (rec === null) { rec = demoSim.dur; } }
-    window.holoscan_core.onTelemetry({
-      phase: p, gyro_hz: 200, w_rad_s: w, exposure_ms: 8.3, iso: 400, blur_px: (p === "recording" ? blur : 0.2),
-      blur_limit_px: 1.5, blurry_frames: demoSim.blurry, preview: true, recording_ms: rec, duration_ms: dm, steady_threshold_rad_s: 0.05
+    if (ct === 5126 && stride === size * nc && base % 4 === 0) { return new Float32Array(bin.buf.slice(base, base + n * nc * 4)); }
+    out = new Float32Array(n * nc);
+    for (i = 0; i < n; i++) {
+      for (c = 0; c < nc; c++) {
+        o = base + i * stride + c * size;
+        if (ct === 5126) { v = dv.getFloat32(o, true); }
+        else if (ct === 5121) { v = dv.getUint8(o); if (a.normalized) { v /= 255; } }
+        else if (ct === 5123) { v = dv.getUint16(o, true); if (a.normalized) { v /= 65535; } }
+        else if (ct === 5120) { v = dv.getInt8(o); if (a.normalized) { v = Math.max(v / 127, -1); } }
+        else { v = dv.getInt16(o, true); if (a.normalized) { v = Math.max(v / 32767, -1); } }
+        out[i * nc + c] = v;
+      }
+    }
+    return out;
+  }
+  function parseGLB(buf) {
+    var dv = new DataView(buf);
+    if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67) { throw new Error("not a GLB file"); }
+    var ver = dv.getUint32(4, true); if (ver !== 2) { throw new Error("glTF version " + ver + " unsupported"); }
+    var len = Math.min(dv.getUint32(8, true), buf.byteLength), off = 12, json = null, bin = null, cl, ct;
+    while (off + 8 <= len) {
+      cl = dv.getUint32(off, true); ct = dv.getUint32(off + 4, true);
+      if (ct === 0x4E4F534A) {
+        var u8 = new Uint8Array(buf, off + 8, cl), s = "", i;
+        for (i = 0; i < u8.length; i += 8192) { s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 8192, u8.length))); }
+        try { s = decodeURIComponent(escape(s)); } catch (e) { /* ascii */ }
+        json = JSON.parse(s);
+      } else if (ct === 0x004E4942 && !bin) { bin = { buf: buf, off: off + 8 }; }
+      off += 8 + cl;
+    }
+    if (!json || !bin) { throw new Error("GLB has no JSON or BIN chunk"); }
+    if (!json.meshes || !json.meshes.length || !json.meshes[0].primitives || !json.meshes[0].primitives.length) { throw new Error("GLB has no mesh"); }
+    var prim = json.meshes[0].primitives[0], at = prim.attributes || {};
+    if (def(prim.mode) && prim.mode !== 4) { throw new Error("only triangle meshes are supported"); }
+    if (at.POSITION === undefined) { throw new Error("mesh has no POSITION"); }
+    var pos = readAcc(json, bin, at.POSITION), n = pos.length / 3, m = { pos: pos, n: n, nor: null, col: null, conf: null, idx: null };
+    if (at.NORMAL !== undefined) { m.nor = readAcc(json, bin, at.NORMAL); }
+    if (at.COLOR_0 !== undefined) {
+      var ca = json.accessors[at.COLOR_0], cn = ca.type === "VEC4" ? 4 : 3, cr = readAcc(json, bin, at.COLOR_0), c8 = new Uint8Array(n * 4), j, k;
+      for (j = 0; j < n; j++) { for (k = 0; k < 3; k++) { c8[j * 4 + k] = Math.round(clamp(cr[j * cn + k], 0, 1) * 255); } c8[j * 4 + 3] = cn === 4 ? Math.round(clamp(cr[j * cn + 3], 0, 1) * 255) : 255; }
+      m.col = c8;
+    }
+    if (at._CONFIDENCE !== undefined) { m.conf = readAcc(json, bin, at._CONFIDENCE); }
+    if (prim.indices !== undefined) { m.idx = readAcc(json, bin, prim.indices, true); }
+    else { m.idx = new Uint32Array(n); for (var q = 0; q < n; q++) { m.idx[q] = q; } }
+    m.nt = Math.floor(m.idx.length / 3);
+    if (!m.nor) { m.nor = computeNormals(m.pos, m.idx); }
+    return m;
+  }
+  function computeNormals(pos, idx) {
+    var n = pos.length / 3, nor = new Float32Array(pos.length), t, a, b, c, ux, uy, uz, vx, vy, vz, nx, ny, nz, i, l;
+    for (t = 0; t + 2 < idx.length; t += 3) {
+      a = idx[t] * 3; b = idx[t + 1] * 3; c = idx[t + 2] * 3;
+      ux = pos[b] - pos[a]; uy = pos[b + 1] - pos[a + 1]; uz = pos[b + 2] - pos[a + 2];
+      vx = pos[c] - pos[a]; vy = pos[c + 1] - pos[a + 1]; vz = pos[c + 2] - pos[a + 2];
+      nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+      nor[a] += nx; nor[a + 1] += ny; nor[a + 2] += nz; nor[b] += nx; nor[b + 1] += ny; nor[b + 2] += nz; nor[c] += nx; nor[c + 1] += ny; nor[c + 2] += nz;
+    }
+    for (i = 0; i < n; i++) { l = Math.sqrt(nor[i * 3] * nor[i * 3] + nor[i * 3 + 1] * nor[i * 3 + 1] + nor[i * 3 + 2] * nor[i * 3 + 2]) || 1; nor[i * 3] /= l; nor[i * 3 + 1] /= l; nor[i * 3 + 2] /= l; }
+    return nor;
+  }
+  /* bridge:<path> = a file in the app's files dir, read through Android.fileSize/readFileChunk (base64) because the
+     WebView has no file or network access. Chunked and asynchronous so a 10+ MB mesh does not freeze the page. */
+  function fetchBridge(path, cb) {
+    var A = window.Android;
+    if (!A || !A.fileSize || !A.readFileChunk) { cb(new Error("bridge file access unavailable")); return; }
+    var size = Number(A.fileSize(path));
+    if (!(size > 0)) { cb(new Error("no such output: " + path)); return; }
+    var out = new Uint8Array(size), off = 0, CH = 1 << 20;
+    function step() {
+      try {
+        var b64 = A.readFileChunk(path, off, Math.min(CH, size - off));
+        if (!b64) { cb(new Error("read failed at " + off)); return; }
+        var s = atob(b64), n = s.length;
+        for (var i = 0; i < n; i++) { out[off + i] = s.charCodeAt(i); }
+        off += n;
+        if (n === 0) { cb(new Error("short read at " + off)); return; }
+        if (off >= size) { cb(null, out.buffer); } else { setTimeout(step, 0); }
+      } catch (e) { cb(e); }
+    }
+    step();
+  }
+  function fetchBuf(url, cb) {
+    if (String(url).indexOf("bridge:") === 0) { fetchBridge(String(url).slice(7), cb); return; }
+    function viaXhr() {
+      try {
+        var x = new XMLHttpRequest(); x.open("GET", url, true); x.responseType = "arraybuffer";
+        x.onload = function () { if ((x.status === 200 || x.status === 0) && x.response) { cb(null, x.response); } else { cb(new Error("HTTP " + x.status)); } };
+        x.onerror = function () { cb(new Error("network error")); };
+        x.send();
+      } catch (e) { cb(e); }
+    }
+    if (window.fetch) {
+      fetch(url).then(function (r) { if (!r.ok && r.status !== 0) { throw new Error("HTTP " + r.status); } return r.arrayBuffer(); }).then(function (b) { cb(null, b); }, function () { viaXhr(); });
+    } else { viaXhr(); }
+  }
+
+  /* ----- tiny matrix / vector kit (column-major Float32Array(16)) ----- */
+  function m4persp(f, a, n, fa) { var t = 1 / Math.tan(f / 2), o = new Float32Array(16); o[0] = t / a; o[5] = t; o[10] = (fa + n) / (n - fa); o[11] = -1; o[14] = 2 * fa * n / (n - fa); return o; }
+  function m4look(e, c, u) {
+    var zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2], l = Math.sqrt(zx * zx + zy * zy + zz * zz) || 1; zx /= l; zy /= l; zz /= l;
+    var xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx; l = Math.sqrt(xx * xx + xy * xy + xz * xz) || 1; xx /= l; xy /= l; xz /= l;
+    var yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx, o = new Float32Array(16);
+    o[0] = xx; o[1] = yx; o[2] = zx; o[4] = xy; o[5] = yy; o[6] = zy; o[8] = xz; o[9] = yz; o[10] = zz;
+    o[12] = -(xx * e[0] + xy * e[1] + xz * e[2]); o[13] = -(yx * e[0] + yy * e[1] + yz * e[2]); o[14] = -(zx * e[0] + zy * e[1] + zz * e[2]); o[15] = 1;
+    o.right = [xx, xy, xz]; o.up = [yx, yy, yz]; o.back = [zx, zy, zz];
+    return o;
+  }
+  function m4mul(a, b) { var o = new Float32Array(16), i, j, k, s; for (i = 0; i < 4; i++) { for (j = 0; j < 4; j++) { s = 0; for (k = 0; k < 4; k++) { s += a[i + k * 4] * b[k + j * 4]; } o[i + j * 4] = s; } } return o; }
+
+  var VS = "attribute vec3 aPos;attribute vec3 aNor;attribute vec4 aCol;attribute float aConf;uniform mat4 uMVP;uniform float uPt;varying vec3 vPos;varying vec3 vNor;varying vec4 vCol;varying float vConf;" +
+    "void main(){vPos=aPos;vNor=aNor;vCol=aCol;vConf=aConf;gl_Position=uMVP*vec4(aPos,1.0);gl_PointSize=uPt;}";
+  var FS = "precision mediump float;uniform float uMode;uniform float uClipOn;uniform float uClipZ;uniform vec3 uEye;uniform vec4 uFlat;uniform float uHasCol;uniform float uDim;uniform vec3 uCapCol;" +
+    "varying vec3 vPos;varying vec3 vNor;varying vec4 vCol;varying float vConf;" +
+    "vec3 heat(float c){vec3 lo=vec3(.96,.25,.37);vec3 mid=vec3(.96,.62,.04);vec3 hi=vec3(.06,.73,.51);return c<.5?mix(lo,mid,c*2.):mix(mid,hi,(c-.5)*2.);}" +
+    "void main(){" +
+    "if(uClipOn>.5&&vPos.z>uClipZ)discard;" +
+    "if(uMode>4.5){gl_FragColor=uFlat;return;}" +
+    "if(uMode>2.5&&uMode<3.5){gl_FragColor=uFlat;return;}" +
+    "vec3 n=normalize(vNor);bool back=!gl_FrontFacing;" +
+    "if(uMode>3.5&&uMode<4.5){vec2 d=gl_PointCoord-.5;if(dot(d,d)>.25)discard;vec3 b=uHasCol>.5?vCol.rgb:vec3(.55,.8,.9);gl_FragColor=vec4(b*(.55+.45*(.5+.5*n.z)),1.);return;}" +
+    "if(back){if(uClipOn>.5){gl_FragColor=vec4(uCapCol,1.);return;}n=-n;}" +
+    "vec3 L=normalize(uEye-vPos);float diff=max(dot(n,L),0.);float hemi=.5+.5*n.z;float lit=(.22+.58*diff+.2*hemi)*uDim;" +
+    "vec3 base=uHasCol>.5?vCol.rgb:vec3(.62,.72,.8);" +
+    "if(uMode<.5){gl_FragColor=vec4(base*lit,1.);}" +
+    "else if(uMode<1.5){gl_FragColor=vec4((n*.5+.5)*(.75+.25*diff)*uDim,1.);}" +
+    "else{gl_FragColor=vec4(heat(clamp(vConf,0.,1.))*(.55+.45*diff)*uDim,1.);}" +
+    "}";
+
+  var V = {
+    canvas: $("inspect-canvas"), ov: $("inspect-overlay"), ovc: null, gl: null, prog: null, L: {}, ext32: null,
+    mesh: null, G: null, mode: "shaded", yaw: 0.8, pitch: 0.5, dist: 1, fit: 1, target: [0, 0, 0], radius: 1,
+    clipOn: false, clipZ: 0, zmin: 0, zmax: 1, caliper: true, pts: [], dirty: true, raf: 0, w: 0, h: 0, mvp: null, cam: null, fov: 0.8, bbox: null, wireOk: false
+  };
+  V.ovc = V.ov.getContext("2d");
+
+  function initGL() {
+    if (V.gl || V.glFail) { return !!V.gl; }
+    var gl = null;
+    try { gl = V.canvas.getContext("webgl", { antialias: true }) || V.canvas.getContext("experimental-webgl", { antialias: true }); } catch (e) { gl = null; }
+    if (!gl) { V.glFail = true; return false; }
+    function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { throw new Error(gl.getShaderInfoLog(s)); } return s; }
+    try {
+      var p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
+      gl.bindAttribLocation(p, 0, "aPos"); gl.bindAttribLocation(p, 1, "aNor"); gl.bindAttribLocation(p, 2, "aCol"); gl.bindAttribLocation(p, 3, "aConf");
+      gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { throw new Error(gl.getProgramInfoLog(p)); }
+      V.prog = p; gl.useProgram(p);
+      ["uMVP", "uPt", "uMode", "uClipOn", "uClipZ", "uEye", "uFlat", "uHasCol", "uDim", "uCapCol"].forEach(function (n) { V.L[n] = gl.getUniformLocation(p, n); });
+    } catch (e2) { V.glFail = true; V.glErr = String(e2.message || e2); return false; }
+    V.ext32 = gl.getExtension("OES_element_index_uint");
+    gl.enable(gl.DEPTH_TEST); V.gl = gl;
+    return true;
+  }
+  function vmsg(html) { var el = $("viewer-msg"); el.innerHTML = html || ""; el.style.display = html ? "block" : "none"; }
+  function bufOf(gl, target, data) { var b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; }
+  function freeMesh() {
+    var gl = V.gl, G = V.G; if (!gl || !G) { V.G = null; return; }
+    ["pos", "nor", "col", "conf", "tri", "line"].forEach(function (k) { if (G[k]) { gl.deleteBuffer(G[k]); } });
+    if (G.triE) { ["pos", "nor", "col", "conf"].forEach(function (k) { if (G.triE[k]) { gl.deleteBuffer(G.triE[k]); } }); }
+    if (G.lineE) { ["pos", "nor", "col", "conf"].forEach(function (k) { if (G.lineE[k]) { gl.deleteBuffer(G.lineE[k]); } }); }
+    V.G = null;
+  }
+  function expandSet(m, list) {
+    var gl = V.gl, k = list.length, pos = new Float32Array(k * 3), nor = new Float32Array(k * 3), col = m.col ? new Uint8Array(k * 4) : null, conf = m.conf ? new Float32Array(k) : null, i, s;
+    for (i = 0; i < k; i++) {
+      s = list[i]; pos[i * 3] = m.pos[s * 3]; pos[i * 3 + 1] = m.pos[s * 3 + 1]; pos[i * 3 + 2] = m.pos[s * 3 + 2];
+      nor[i * 3] = m.nor[s * 3]; nor[i * 3 + 1] = m.nor[s * 3 + 1]; nor[i * 3 + 2] = m.nor[s * 3 + 2];
+      if (col) { col[i * 4] = m.col[s * 4]; col[i * 4 + 1] = m.col[s * 4 + 1]; col[i * 4 + 2] = m.col[s * 4 + 2]; col[i * 4 + 3] = m.col[s * 4 + 3]; }
+      if (conf) { conf[i] = m.conf[s]; }
+    }
+    return { pos: bufOf(gl, gl.ARRAY_BUFFER, pos), nor: bufOf(gl, gl.ARRAY_BUFFER, nor), col: col ? bufOf(gl, gl.ARRAY_BUFFER, col) : null, conf: conf ? bufOf(gl, gl.ARRAY_BUFFER, conf) : null, count: k };
+  }
+  function edgeList(idx) {
+    var seen = {}, out = [], t, a, b, c, e, i, key, n = idx.length, pairs;
+    for (t = 0; t + 2 < n; t += 3) {
+      a = idx[t]; b = idx[t + 1]; c = idx[t + 2]; pairs = [a, b, b, c, c, a];
+      for (e = 0; e < 6; e += 2) { i = pairs[e]; var j = pairs[e + 1]; key = i < j ? i * 4194304 + j : j * 4194304 + i; if (!seen[key]) { seen[key] = 1; out.push(i, j); } }
+    }
+    return out;
+  }
+  function uploadMesh(m) {
+    var gl = V.gl; freeMesh();
+    var G = { n: m.n, nIdx: m.idx.length, hasCol: !!m.col, hasConf: !!m.conf, indexed: false };
+    G.pos = bufOf(gl, gl.ARRAY_BUFFER, m.pos); G.nor = bufOf(gl, gl.ARRAY_BUFFER, m.nor);
+    G.col = m.col ? bufOf(gl, gl.ARRAY_BUFFER, m.col) : null; G.conf = m.conf ? bufOf(gl, gl.ARRAY_BUFFER, m.conf) : null;
+    if (V.ext32 || m.n <= 65535) {
+      G.indexed = true; G.u32 = m.n > 65535;
+      G.tri = bufOf(gl, gl.ELEMENT_ARRAY_BUFFER, G.u32 ? m.idx : new Uint16Array(m.idx));
+    } else { G.triE = expandSet(m, m.idx); }
+    G.src = m; G.lineBuilt = false;
+    V.G = G;
+  }
+  function ensureLines() {
+    var G = V.G; if (!G || G.lineBuilt) { return; }
+    var gl = V.gl, e = edgeList(G.src.idx);
+    G.lineCount = e.length;
+    if (G.indexed) { G.line = bufOf(gl, gl.ELEMENT_ARRAY_BUFFER, G.u32 ? new Uint32Array(e) : new Uint16Array(e)); }
+    else { G.lineE = expandSet(G.src, e); }
+    G.lineBuilt = true;
+  }
+  function bindAttrs(s, G) {
+    var gl = V.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, s.pos); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, s.nor); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    if (s.col) { gl.bindBuffer(gl.ARRAY_BUFFER, s.col); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 0, 0); }
+    else { gl.disableVertexAttribArray(2); gl.vertexAttrib4f(2, 1, 1, 1, 1); }
+    if (s.conf) { gl.bindBuffer(gl.ARRAY_BUFFER, s.conf); gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0); }
+    else { gl.disableVertexAttribArray(3); gl.vertexAttrib1f(3, 1); }
+  }
+  function drawGeom(kind) {
+    var gl = V.gl, G = V.G;
+    if (kind === "points") { bindAttrs(G); gl.drawArrays(gl.POINTS, 0, G.n); return; }
+    if (kind === "tri") {
+      if (G.indexed) { bindAttrs(G); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.tri); gl.drawElements(gl.TRIANGLES, G.nIdx, G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0); }
+      else { bindAttrs(G.triE); gl.drawArrays(gl.TRIANGLES, 0, G.triE.count); }
+    } else {
+      ensureLines();
+      if (G.indexed) { bindAttrs(G); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.line); gl.drawElements(gl.LINES, G.lineCount, G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0); }
+      else { bindAttrs(G.lineE); gl.drawArrays(gl.LINES, 0, G.lineE.count); }
+    }
+  }
+
+  function resizeViewer() {
+    var st = $("inspect-stage"), w = st.clientWidth, h = st.clientHeight; if (!w || !h) { return false; }
+    var dpr = Math.min(window.devicePixelRatio || 1, 2), pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (V.canvas.width !== pw || V.canvas.height !== ph) { V.canvas.width = pw; V.canvas.height = ph; V.ov.width = pw; V.ov.height = ph; V.dirty = true; }
+    V.w = w; V.h = h; V.dpr = dpr; return true;
+  }
+  function invalidate() { V.dirty = true; if (!V.raf) { V.raf = requestAnimationFrame(function () { V.raf = 0; renderViewer(); }); } }
+
+  function setCamera() {
+    var cp = Math.cos(V.pitch), eye = [V.target[0] + V.dist * cp * Math.cos(V.yaw), V.target[1] + V.dist * cp * Math.sin(V.yaw), V.target[2] + V.dist * Math.sin(V.pitch)];
+    var view = m4look(eye, V.target, [0, 0, 1]), proj = m4persp(V.fov, V.w / V.h, Math.max(V.radius * 0.02, V.dist * 0.01), V.dist + V.radius * 4);
+    V.cam = { eye: eye, view: view }; V.mvp = m4mul(proj, view);
+  }
+  function renderViewer() {
+    if (S.view !== "inspect" || !V.dirty) { return; }
+    if (!resizeViewer()) { return; }
+    V.dirty = false;
+    var gl = V.gl, light = document.documentElement.getAttribute("data-theme") === "daylight";
+    if (!gl) { drawOverlay(); return; }
+    gl.viewport(0, 0, V.canvas.width, V.canvas.height);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!V.G) { drawOverlay(); return; }
+    setCamera();
+    var L = V.L, mode = V.mode;
+    gl.useProgram(V.prog);
+    gl.uniformMatrix4fv(L.uMVP, false, V.mvp); gl.uniform3f(L.uEye, V.cam.eye[0], V.cam.eye[1], V.cam.eye[2]);
+    gl.uniform1f(L.uClipOn, V.clipOn ? 1 : 0); gl.uniform1f(L.uClipZ, V.clipZ); gl.uniform1f(L.uHasCol, V.G.hasCol ? 1 : 0);
+    gl.uniform3f(L.uCapCol, 0.96, 0.62, 0.04); gl.uniform1f(L.uPt, Math.max(2, 2.5 * V.dpr)); gl.uniform1f(L.uDim, 1);
+    gl.disable(gl.BLEND); gl.depthMask(true);
+    if (mode === "points") { gl.uniform1f(L.uMode, 4); drawGeom("points"); }
+    else if (mode === "wire") {
+      gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
+      gl.uniform1f(L.uMode, 0); gl.uniform1f(L.uDim, light ? 0.78 : 0.4); drawGeom("tri");
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.uniform1f(L.uMode, 3); gl.uniform4f(L.uFlat, light ? 0.0 : 0.13, light ? 0.45 : 0.83, light ? 0.65 : 0.93, 1); drawGeom("line");
+    } else { gl.uniform1f(L.uMode, mode === "normals" ? 1 : (mode === "conf" ? 2 : 0)); drawGeom("tri"); }
+    if (V.clipOn) { drawPlane(); }
+    drawOverlay();
+  }
+  function drawPlane() {
+    var gl = V.gl, b = V.bbox, mx = (b.max[0] - b.min[0]) * 0.15, my = (b.max[1] - b.min[1]) * 0.15, z = V.clipZ;
+    var q = new Float32Array([b.min[0] - mx, b.min[1] - my, z, b.max[0] + mx, b.min[1] - my, z, b.min[0] - mx, b.max[1] + my, z, b.max[0] + mx, b.max[1] + my, z]);
+    if (!V.planeBuf) { V.planeBuf = gl.createBuffer(); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, V.planeBuf); gl.bufferData(gl.ARRAY_BUFFER, q, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(1); gl.vertexAttrib3f(1, 0, 0, 1); gl.disableVertexAttribArray(2); gl.vertexAttrib4f(2, 1, 1, 1, 1); gl.disableVertexAttribArray(3); gl.vertexAttrib1f(3, 1);
+    gl.uniform1f(V.L.uClipOn, 0); gl.uniform1f(V.L.uMode, 5); gl.uniform4f(V.L.uFlat, 0.13, 0.83, 0.93, 0.22);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+  function project(p) {
+    var m = V.mvp, x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+    if (w <= 1e-6) { return null; }
+    return { x: (x / w * 0.5 + 0.5) * V.w, y: (1 - (y / w * 0.5 + 0.5)) * V.h };
+  }
+  function drawOverlay() {
+    var c = V.ovc, w = V.w, h = V.h; c.setTransform(V.dpr, 0, 0, V.dpr, 0, 0); c.clearRect(0, 0, w, h);
+    if (!V.G || !V.mvp) { return; }
+    var i, p, q, a, b;
+    /* axes triad, bottom-left */
+    var o = [0, 0, 0], ax = [[1, 0, 0, "#F43F5E", "X"], [0, 1, 0, "#10B981", "Y"], [0, 0, 1, "#22D3EE", "Z"]], v = V.cam.view, ox = 34, oy = h - 34;
+    c.lineWidth = 2; c.font = "700 10px sans-serif"; c.textAlign = "center";
+    for (i = 0; i < 3; i++) {
+      var d = ax[i], sx = d[0] * v[0] + d[1] * v[4] + d[2] * v[8], sy = d[0] * v[1] + d[1] * v[5] + d[2] * v[9];
+      c.strokeStyle = d[3]; c.fillStyle = d[3]; c.beginPath(); c.moveTo(ox, oy); c.lineTo(ox + sx * 22, oy - sy * 22); c.stroke(); c.fillText(d[4], ox + sx * 30, oy - sy * 30 + 3);
+    }
+    /* caliper points + line */
+    var pp = [];
+    for (i = 0; i < V.pts.length; i++) { pp.push(project(V.pts[i])); }
+    if (pp.length === 2 && pp[0] && pp[1]) {
+      c.strokeStyle = "#F59E0B"; c.lineWidth = 2; c.setLineDash ? c.setLineDash([6, 4]) : 0; c.beginPath(); c.moveTo(pp[0].x, pp[0].y); c.lineTo(pp[1].x, pp[1].y); c.stroke(); c.setLineDash ? c.setLineDash([]) : 0;
+      var dd = dist3(V.pts[0], V.pts[1]), txt = fmtLen(dd), mx = (pp[0].x + pp[1].x) / 2, my = (pp[0].y + pp[1].y) / 2;
+      c.font = "800 13px sans-serif"; var tw = c.measureText(txt).width + 14;
+      c.fillStyle = "rgba(10,14,20,.88)"; c.fillRect(mx - tw / 2, my - 24, tw, 22); c.strokeStyle = "#F59E0B"; c.lineWidth = 1; c.strokeRect(mx - tw / 2, my - 24, tw, 22);
+      c.fillStyle = "#FBBF24"; c.textAlign = "center"; c.fillText(txt, mx, my - 8);
+    }
+    for (i = 0; i < pp.length; i++) {
+      if (!pp[i]) { continue; }
+      c.fillStyle = "#F59E0B"; c.strokeStyle = "#fff"; c.lineWidth = 2; c.beginPath(); c.arc(pp[i].x, pp[i].y, 6, 0, Math.PI * 2); c.fill(); c.stroke();
+    }
+  }
+  function dist3(a, b) { var x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return Math.sqrt(x * x + y * y + z * z); }
+
+  /* ----- CPU ray / triangle pick (Moller-Trumbore), honours the cross-section ----- */
+  function rayAt(px, py) {
+    var f = V.cam.view, tanH = Math.tan(V.fov / 2), nx = 2 * px / V.w - 1, ny = 1 - 2 * py / V.h, asp = V.w / V.h;
+    var dx = -f.back[0] + f.right[0] * nx * tanH * asp + f.up[0] * ny * tanH, dy = -f.back[1] + f.right[1] * nx * tanH * asp + f.up[1] * ny * tanH, dz = -f.back[2] + f.right[2] * nx * tanH * asp + f.up[2] * ny * tanH;
+    var l = Math.sqrt(dx * dx + dy * dy + dz * dz); return { o: V.cam.eye, d: [dx / l, dy / l, dz / l] };
+  }
+  function pickMesh(px, py) {
+    var m = V.mesh; if (!m) { return null; }
+    setCamera();
+    var r = rayAt(px, py), o = r.o, d = r.d, pos = m.pos, idx = m.idx, nt = m.nt, best = Infinity, t, a, b, c, e1x, e1y, e1z, e2x, e2y, e2z, px_, py_, pz_, det, inv, tx, ty, tz, u, v, qx, qy, qz, tt, hz;
+    var bb = V.bbox, tmin = 0, tmax = Infinity, k, inv_d, t1, t2;
+    for (k = 0; k < 3; k++) {
+      if (Math.abs(d[k]) < 1e-12) { if (o[k] < bb.min[k] || o[k] > bb.max[k]) { return null; } }
+      else { inv_d = 1 / d[k]; t1 = (bb.min[k] - o[k]) * inv_d; t2 = (bb.max[k] - o[k]) * inv_d; if (t1 > t2) { var sw = t1; t1 = t2; t2 = sw; } tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2); if (tmin > tmax) { return null; } }
+    }
+    var clipZ = V.clipOn ? V.clipZ : Infinity;
+    for (t = 0; t < nt; t++) {
+      a = idx[t * 3] * 3; b = idx[t * 3 + 1] * 3; c = idx[t * 3 + 2] * 3;
+      e1x = pos[b] - pos[a]; e1y = pos[b + 1] - pos[a + 1]; e1z = pos[b + 2] - pos[a + 2];
+      e2x = pos[c] - pos[a]; e2y = pos[c + 1] - pos[a + 1]; e2z = pos[c + 2] - pos[a + 2];
+      px_ = d[1] * e2z - d[2] * e2y; py_ = d[2] * e2x - d[0] * e2z; pz_ = d[0] * e2y - d[1] * e2x;
+      det = e1x * px_ + e1y * py_ + e1z * pz_; if (det > -1e-14 && det < 1e-14) { continue; }
+      inv = 1 / det; tx = o[0] - pos[a]; ty = o[1] - pos[a + 1]; tz = o[2] - pos[a + 2];
+      u = (tx * px_ + ty * py_ + tz * pz_) * inv; if (u < 0 || u > 1) { continue; }
+      qx = ty * e1z - tz * e1y; qy = tz * e1x - tx * e1z; qz = tx * e1y - ty * e1x;
+      v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv; if (v < 0 || u + v > 1) { continue; }
+      tt = (e2x * qx + e2y * qy + e2z * qz) * inv; if (tt <= 0 || tt >= best) { continue; }
+      hz = o[2] + d[2] * tt; if (hz > clipZ) { continue; }
+      best = tt;
+    }
+    if (best === Infinity) { return null; }
+    return [o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best];
+  }
+  function updateCaliperReadout() {
+    var el = $("caliper-readout");
+    if (!V.caliper) { el.textContent = "Calipers off."; return; }
+    if (V.pts.length === 0) { el.textContent = "Calipers on: tap two surface points to measure."; }
+    else if (V.pts.length === 1) { el.textContent = "Point A set. Tap a second surface point."; }
+    else {
+      var a = V.pts[0], b = V.pts[1], dd = dist3(a, b);
+      el.innerHTML = "Distance <b class=\"mono\">" + fmtLen(dd) + "</b><br><span class=\"mono\">dx " + ((b[0] - a[0]) * 1000).toFixed(1) + " dy " + ((b[1] - a[1]) * 1000).toFixed(1) + " dz " + ((b[2] - a[2]) * 1000).toFixed(1) + " mm</span>";
+    }
+  }
+
+  /* ----- gestures: touch + mouse (Pointer Events are missing before Chrome 55) ----- */
+  function bindGestures(el, cb) {
+    var mode = null, last = null, pinch = 0, moved = 0, t0 = 0, mouseBtn = -1, shift = false;
+    function pos(t) { var r = el.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; }
+    function two(e) { var a = pos(e.touches[0]), b = pos(e.touches[1]); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) || 1 }; }
+    el.addEventListener("touchstart", function (e) {
+      e.preventDefault();
+      if (e.touches.length === 1) { mode = "one"; last = pos(e.touches[0]); moved = 0; t0 = Date.now(); }
+      else if (e.touches.length >= 2) { mode = "two"; var q = two(e); last = q; pinch = q.d; moved = 999; }
+    }, false);
+    el.addEventListener("touchmove", function (e) {
+      e.preventDefault();
+      if (mode === "one" && e.touches.length === 1) {
+        var p = pos(e.touches[0]), dx = p.x - last.x, dy = p.y - last.y; moved += Math.abs(dx) + Math.abs(dy); last = p;
+        if (moved > 8) { cb.orbit(dx, dy); }
+      } else if (e.touches.length >= 2) {
+        var q = two(e); cb.zoom(pinch / q.d); cb.pan(q.x - last.x, q.y - last.y); pinch = q.d; last = q; mode = "two";
+      }
+    }, false);
+    el.addEventListener("touchend", function (e) {
+      e.preventDefault();
+      if (e.touches.length === 0) { if (mode === "one" && moved < 8 && Date.now() - t0 < 600) { cb.tap(last.x, last.y); } mode = null; }
+      else if (e.touches.length === 1) { mode = "one"; last = pos(e.touches[0]); moved = 999; }
+    }, false);
+    el.addEventListener("touchcancel", function () { mode = null; }, false);
+    el.addEventListener("mousedown", function (e) { mouseBtn = e.button; shift = e.shiftKey; last = pos(e); moved = 0; t0 = Date.now(); e.preventDefault(); }, false);
+    window.addEventListener("mousemove", function (e) {
+      if (mouseBtn < 0) { return; }
+      var p = pos(e), dx = p.x - last.x, dy = p.y - last.y; moved += Math.abs(dx) + Math.abs(dy); last = p;
+      if (mouseBtn === 0 && !shift) { cb.orbit(dx, dy); } else { cb.pan(dx, dy); }
+    }, false);
+    window.addEventListener("mouseup", function (e) { if (mouseBtn === 0 && moved < 5) { var p = pos(e); cb.tap(p.x, p.y); } mouseBtn = -1; }, false);
+    el.addEventListener("wheel", function (e) { e.preventDefault(); cb.zoom(Math.exp(clamp(e.deltaY, -200, 200) * 0.0015)); }, false);
+    el.addEventListener("contextmenu", function (e) { e.preventDefault(); }, false);
+  }
+  function syncZoomSlider() { var z = V.fit / V.dist; $("slider-zoom").value = String(clamp(z, 0.4, 4)); setText($("zoom-val-label"), z.toFixed(2) + "x"); }
+  bindGestures($("inspect-stage"), {
+    orbit: function (dx, dy) { if (!V.G) { return; } V.yaw -= dx * 0.008; V.pitch = clamp(V.pitch + dy * 0.008, -1.5, 1.5); invalidate(); },
+    zoom: function (f) { if (!V.G) { return; } V.dist = clamp(V.dist * f, V.fit * 0.25, V.fit * 2.5); syncZoomSlider(); invalidate(); },
+    pan: function (dx, dy) {
+      if (!V.G || !V.cam) { return; }
+      var s = 2 * V.dist * Math.tan(V.fov / 2) / V.h, f = V.cam.view;
+      V.target[0] += (-f.right[0] * dx + f.up[0] * dy) * s; V.target[1] += (-f.right[1] * dx + f.up[1] * dy) * s; V.target[2] += (-f.right[2] * dx + f.up[2] * dy) * s; invalidate();
+    },
+    tap: function (x, y) {
+      if (!V.G || !V.caliper) { return; }
+      var hit = pickMesh(x, y);
+      if (!hit) { toast("No surface under that point"); return; }
+      if (V.pts.length >= 2) { V.pts = []; }
+      V.pts.push(hit); updateCaliperReadout(); invalidate();
+    }
+  });
+  $("btn-caliper-toggle").onclick = function () { V.caliper = !V.caliper; this.classList.toggle("active", V.caliper); updateCaliperReadout(); };
+  $("btn-caliper-clear").onclick = function () { V.pts = []; updateCaliperReadout(); invalidate(); };
+  $("btn-inspect-reset").onclick = function () { fitCamera(); };
+  $$("[data-rmode]").forEach(function (b) {
+    b.onclick = function () { V.mode = b.getAttribute("data-rmode"); $$("[data-rmode]").forEach(function (x) { x.classList.toggle("active", x === b); }); invalidate(); };
+  });
+  $("slider-zoom").oninput = function () { if (!V.G) { return; } V.dist = V.fit / parseFloat(this.value); setText($("zoom-val-label"), parseFloat(this.value).toFixed(2) + "x"); invalidate(); };
+  function updateSlice() {
+    var f = parseInt($("slider-slice").value, 10) / 1000, lab = $("slice-val-label");
+    if (!V.bbox) { setText(lab, "n/a"); return; }
+    if (f >= 0.999) { V.clipOn = false; setText(lab, "Full"); }
+    else { V.clipOn = true; V.clipZ = V.zmin + f * (V.zmax - V.zmin); setText(lab, "Z <= " + ((V.clipZ - V.zmin) * 1000).toFixed(1) + " mm above base"); }
+    invalidate();
+  }
+  $("slider-slice").oninput = updateSlice;
+  function fitCamera() {
+    V.yaw = 0.8; V.pitch = 0.5; V.target = V.centre ? V.centre.slice() : [0, 0, 0]; V.dist = V.fit; $("slider-slice").value = "1000"; updateSlice(); syncZoomSlider(); invalidate();
+  }
+
+  function setMesh(m, metrics) {
+    if (!initGL()) { vmsg("WebGL is not available in this WebView.<br>" + esc(V.glErr || "") + "<div class=\"note\">Use Export to take the mesh to a desktop viewer.</div>"); return; }
+    var i, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], p = m.pos, k;
+    for (i = 0; i < m.n; i++) { for (k = 0; k < 3; k++) { var x = p[i * 3 + k]; if (x < mn[k]) { mn[k] = x; } if (x > mx[k]) { mx[k] = x; } } }
+    V.mesh = m; V.bbox = { min: mn, max: mx }; V.centre = [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2];
+    V.radius = Math.max(1e-6, 0.5 * Math.sqrt(Math.pow(mx[0] - mn[0], 2) + Math.pow(mx[1] - mn[1], 2) + Math.pow(mx[2] - mn[2], 2)));
+    V.fit = V.radius / Math.sin(V.fov / 2) * 1.15; V.zmin = mn[2]; V.zmax = mx[2]; V.pts = [];
+    uploadMesh(m);
+    /* area + confidence */
+    var area = 0, t, a, b, c, ux, uy, uz, vx, vy, vz, cx, cy, cz;
+    for (t = 0; t < m.nt; t++) {
+      a = m.idx[t * 3] * 3; b = m.idx[t * 3 + 1] * 3; c = m.idx[t * 3 + 2] * 3;
+      ux = p[b] - p[a]; uy = p[b + 1] - p[a + 1]; uz = p[b + 2] - p[a + 2]; vx = p[c] - p[a]; vy = p[c + 1] - p[a + 1]; vz = p[c + 2] - p[a + 2];
+      cx = uy * vz - uz * vy; cy = uz * vx - ux * vz; cz = ux * vy - uy * vx; area += 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+    }
+    var meanConf = null; if (m.conf) { var s = 0; for (i = 0; i < m.n; i++) { s += m.conf[i]; } meanConf = s / m.n; }
+    var bb = metrics && Array.isArray(metrics.bbox_m) && metrics.bbox_m.length === 3 ? metrics.bbox_m : null;
+    var bbT = bb ? bb.map(function (x) { return (x * 1000).toFixed(1); }).join(" x ") + " mm" : [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]].map(function (x) { return (x * 1000).toFixed(1); }).join(" x ") + " mm (from mesh)";
+    var setV = function (id, txt, na) { var e = $(id); e.textContent = txt; e.className = "v mono" + (na ? " na" : ""); };
+    setV("m-bbox", bbT, false); setV("m-area", (area * 1e4).toFixed(1) + " cm2", false);
+    setV("m-count", (metrics && num(metrics.vertices) !== null ? metrics.vertices : m.n).toLocaleString() + " / " + (metrics && num(metrics.faces) !== null ? metrics.faces : m.nt).toLocaleString(), false);
+    setV("m-conf", meanConf === null ? "n/a (no _CONFIDENCE)" : (meanConf * 100).toFixed(1) + "%", meanConf === null);
+    $("rm-conf").className = "touch-pill" + (m.conf ? "" : " hide");
+    if (!m.conf && V.mode === "conf") { V.mode = "shaded"; $$("[data-rmode]").forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-rmode") === "shaded"); }); }
+    vmsg(""); V.dirty = true; fitCamera(); updateCaliperReadout();
+  }
+  function loadMesh(url, metrics) {
+    vmsg("Loading mesh...");
+    fetchBuf(url, function (err, buf) {
+      if (err) { vmsg("Could not load the mesh:<br>" + esc(err.message) + '<div class="btns"><button class="secondary-btn" id="vm-retry">Retry</button></div>'); var rb = $("vm-retry"); if (rb) { rb.onclick = function () { loadMesh(url, metrics); }; } return; }
+      try { setMesh(parseGLB(buf), metrics); toast("Mesh loaded"); } catch (e) { vmsg("The mesh could not be read:<br>" + esc(e.message || e)); }
     });
   }
-  function demoStart(ms) {
-    if (demoSim.phase !== "idle") { return; }
-    demoSim.phase = "opening camera"; demoSim.t0 = Date.now(); demoSim.dur = ms; demoSim.blurry = 0;
+  function resetViewerMsg() { if (!V.G) { vmsg('No mesh yet.<br>Run a reconstruction to inspect the 3D result here.<div class="btns"><button class="primary-btn" id="vm-go">Go to Reconstruct</button></div>'); var b = $("vm-go"); if (b) { b.onclick = function () { switchView("reconstruct"); }; } } }
+  function resizeAll() { drawTracks(); drawDome(); if (S.view === "inspect") { V.dirty = true; invalidate(); } }
+
+  /* =====================================================================
+     8. DEMO: synthetic telemetry, recon run, procedural glb. Only when window.Android is missing or ?demo=1.
+     ===================================================================== */
+  var demoSim = { state: "idle", t0: 0, dur: 0, blurry: 0, ph: 0, timer: null, flash: "off", cov: [], tracks: [], recon: null, spike: false, paused: false, recMs: 0, frames: 0, mem: 520 };
+  var demoBlobUrl = null;
+  function demoInit() {
+    var i; for (i = 0; i < 48; i++) { demoSim.cov.push(0); }
+    for (i = 0; i < 70; i++) { demoSim.tracks.push([Math.random(), Math.random(), Math.floor(Math.random() * 30)]); }
+  }
+  function demoTick() {
+    var now = Date.now(), el = now - demoSim.t0, s = demoSim.state, w = 0.02 + Math.random() * 0.01, blur = 0.2, rec = null, dm = null, phase = s, i, t;
+    demoSim.ph += 0.2;
+    if (s === "opening") { phase = "opening camera"; if (el > 700) { demoSim.state = "converging"; demoSim.t0 = now; } }
+    else if (s === "converging") { phase = "converging AE/AF/AWB"; w = 0.12 - Math.min(0.1, el / 9000); if (el > 1000) { demoSim.state = "hold"; demoSim.t0 = now; } }
+    else if (s === "hold") { phase = "hold still"; w = Math.max(0.03, 0.14 - el / 2500 * 0.11); if (el > 1500) { demoSim.state = "recording"; demoSim.t0 = now; demoSim.recMs = 0; } }
+    else if (s === "recording" || s === "paused") {
+      phase = s === "paused" ? "recording" : "recording";
+      if (s === "recording") { demoSim.recMs += 200; }
+      rec = Math.min(demoSim.recMs, demoSim.dur); dm = demoSim.dur;
+      w = 0.25 + 0.2 * Math.sin(demoSim.ph) + Math.random() * 0.05; blur = 0.6 + 1.4 * Math.max(0, Math.sin(demoSim.ph * 0.7)) + Math.random() * 0.2;
+      if (s === "recording") {
+        if (blur > 1.5) { demoSim.blurry++; }
+        demoSim.frames += 1;
+        var az = Math.floor(((demoSim.ph * 0.9) % (Math.PI * 2)) / (Math.PI * 2) * 12), elv = Math.min(3, Math.floor(Math.abs(Math.sin(demoSim.ph * 0.13)) * 4));
+        demoSim.cov[elv * 12 + az] = Math.min(1, demoSim.cov[elv * 12 + az] + 0.18);
+        if (az > 0) { demoSim.cov[elv * 12 + az - 1] = Math.min(1, demoSim.cov[elv * 12 + az - 1] + 0.07); }
+        if (demoSim.recMs >= demoSim.dur) { demoSim.state = "finishing"; demoSim.t0 = now; }
+      }
+    } else if (s === "finishing") { phase = "finishing"; rec = dm = demoSim.dur; if (el > 600) { demoSim.state = "idle"; demoSim.pend = true; } }
+    for (i = 0; i < demoSim.tracks.length; i++) {
+      t = demoSim.tracks[i];
+      if (s === "recording") { t[0] += (Math.sin(demoSim.ph + i) * 0.006) - 0.004; t[1] += Math.cos(demoSim.ph * 0.8 + i * 1.7) * 0.005; t[2] += 1; }
+      if (t[0] < 0.02 || t[0] > 0.98 || t[1] < 0.04 || t[1] > 0.96 || t[2] > 60) { t[0] = 0.1 + Math.random() * 0.8; t[1] = 0.1 + Math.random() * 0.8; t[2] = 0; }
+    }
+    var state = demoSim.state === "idle" ? "idle" : (demoSim.state === "recording" ? "recording" : (demoSim.state === "paused" ? "paused" : (demoSim.state === "hold" ? "steady_wait" : "recording_pending")));
+    if (state === "recording_pending") { state = "steady_wait"; }
+    var tele = {
+      phase: demoSim.state === "paused" ? "recording" : phase, state: state, gyro_hz: 200, w_rad_s: w, exposure_ms: 8.3, iso: 400, blur_px: (s === "recording" ? blur : 0.2),
+      blur_limit_px: 1.5, blurry_frames: demoSim.blurry, preview: true, recording_ms: rec, duration_ms: dm, steady_threshold_rad_s: 0.05, flash: demoSim.flash, thermal: demoSim.spike ? "severe" : "light"
+    };
+    if (demoSim.state === "idle" && !demoSim.pend) { tele.phase = "idle"; }
+    if (s !== "idle" && s !== "finishing") { tele.tracks = demoSim.tracks.map(function (x) { return [x[0], x[1], x[2]]; }); tele.coverage = demoSim.cov.slice(); }
+    else if (demoSim.frames > 0 || demoSim.pend) { tele.coverage = demoSim.cov.slice(); tele.tracks = []; }
+    else { tele.tracks = demoSim.tracks.map(function (x) { return [x[0], x[1], x[2]]; }); tele.coverage = demoSim.cov.slice(); }
+    window.holoscan_core.onTelemetry(tele);
+    if (demoSim.pend) { demoSim.pend = false; var fr = Math.max(30, Math.round(demoSim.dur / 1000 * 30)); window.holoscan_core.onReport(demoReport("scan", fr)); }
   }
   function demoDevice() {
     return {
       manufacturer: "DEMO", model: "Simulated phone", sdk_int: 30,
       cameras: {
-        "0": { facing: "BACK", timestamp_source: "REALTIME", hardware_level: "FULL", intrinsic_calibration: [1432.1, 1431.7, 960.2, 540.9, 0],
-          lens_distortion: null, capabilities: ["BACKWARD_COMPATIBLE", "MANUAL_SENSOR", "MANUAL_POST_PROCESSING", "READ_SENSOR_SETTINGS", "BURST_CAPTURE"] },
-        "1": { facing: "FRONT", timestamp_source: "UNKNOWN", hardware_level: "LIMITED", intrinsic_calibration: null,
-          lens_distortion: null, capabilities: ["BACKWARD_COMPATIBLE"] }
+        "0": { facing: "BACK", timestamp_source: "REALTIME", hardware_level: "FULL", intrinsic_calibration: [1432.1, 1431.7, 960.2, 540.9, 0], lens_distortion: [0.151, -0.391, 0.0006, 0.0003, 0], capabilities: ["BACKWARD_COMPATIBLE", "MANUAL_SENSOR", "MANUAL_POST_PROCESSING", "READ_SENSOR_SETTINGS", "BURST_CAPTURE"] },
+        "1": { facing: "FRONT", timestamp_source: "UNKNOWN", hardware_level: "LIMITED", intrinsic_calibration: null, lens_distortion: null, capabilities: ["BACKWARD_COMPATIBLE"] }
       },
       sensors: [{ name: "DEMO Gyroscope", type: "gyroscope", max_rate_hz: 400 }, { name: "DEMO Accelerometer", type: "accelerometer", max_rate_hz: 400 }, "DEMO Magnetometer"]
     };
   }
   function demoReport(action, frames) {
     var r = {
-      status: "ok", action: action, run_id: "DEMO-0001", demo: true, errors: [],
-      frames: frames, dropped_frames: 1, blurry_frames: demoSim.blurry,
-      steady: { passed: true, waited_ms: 1500, gyro: 0.031 },
-      session: { controls: { ae_lock: true, af_lock: true, awb_lock: false, ois: "OFF", noise_reduction: "OFF", edge: "OFF", exposure_ns: 8300000, iso: 400 },
-        width: 1920, height: 1080, thermal_status: 1 },
+      schema: "holoscan_core.report/1", status: "ok", action: action, run_id: "DEMO-0001", demo: true, errors: [],
+      frames: frames, dropped_frames: 1, blurry_frames: demoSim.blurry, steady: { passed: true, waited_ms: 1500, gyro: true, norm_rad_s: 0.031 },
+      session: { controls: { ae_lock: true, af_lock: true, awb_lock: false, ois: "OFF", noise_reduction: "OFF", edge: "OFF", exposure_ns: 8300000, iso: 400 }, width: 1920, height: 1080, thermal_status: 1 },
       device: demoDevice(), mcap: "/sdcard/Android/data/demo/files/scan_DEMO-0001.mcap"
     };
-    if (action === "device_report") { delete r.session; delete r.mcap; delete r.frames; delete r.dropped_frames; delete r.blurry_frames; delete r.steady; r.action = "device_report"; }
+    if (action === "device_report") { delete r.session; delete r.mcap; delete r.frames; delete r.dropped_frames; delete r.blurry_frames; delete r.steady; }
     return r;
   }
-  function demoDeviceReport() { window.holoscan_core.onReport(demoReport("device_report", 0)); }
-
-  /* ---------- public API for the Java side ---------- */
-  window.holoscan_core = {
-    onTelemetry: function (obj) {
-      try {
-        var t = parseReport(obj); if (!t) { return; }
-        renderTelemetry(t);
-      } catch (e) { if (window.console) { console.error("onTelemetry", e); } }
-    },
-    onReport: function (obj) {
-      try { onReport(obj); } catch (e) { if (window.console) { console.error("onReport", e); } }
+  var DEMO_RIG = { name: "demo-rig", description: "DEMO rig profile", cameras: { "0": { width: 1920, height: 1080, fx: 1432.1, fy: 1431.7, cx: 960.2, cy: 540.9, dist: [0.151, -0.391, 0.0006, 0.0003, 0], dist_order: "OpenCV [k1, k2, p1, p2, k3]", rolling_shutter_ms: 14.2, R_dc: [[0.9998, -0.0123, 0.0151], [0.0124, 0.9999, -0.0042], [-0.0151, 0.0044, 0.9999]], t_d_ms: 2.18, gyro_noise: 0.00017 } } };
+  function demoCall(name, args) {
+    switch (name) {
+      case "startScan": if (demoSim.state === "idle") { demoSim.state = "opening"; demoSim.t0 = Date.now(); demoSim.dur = args[0] || 10000; demoSim.blurry = 0; demoSim.frames = 0; demoSim.recMs = 0; } break;
+      case "pauseScan": if (demoSim.state === "recording") { demoSim.state = "paused"; } break;
+      case "resumeScan": if (demoSim.state === "paused") { demoSim.state = "recording"; } break;
+      case "resetScan": demoSim.state = "idle"; demoSim.cov = []; for (var i = 0; i < 48; i++) { demoSim.cov.push(0); } demoSim.frames = 0; demoSim.blurry = 0; demoSim.pend = false; break;
+      case "setFlash": demoSim.flash = args[0]; break;
+      case "deviceReport": setTimeout(function () { window.holoscan_core.onReport(demoReport("device_report", 0)); }, 300); break;
+      case "share": toast("DEMO: nothing to share"); break;
+      case "reconstruct": demoRecon(); break;
+      case "cancelRecon": if (demoSim.recon) { demoSim.recon.cancel = true; } break;
+      case "exportFile": break;
+      case "rigProfile": return demoRigOn ? JSON.stringify(DEMO_RIG) : "";
+      case "lastReport": return "";
+      case "appVersion": return "demo";
     }
+    return undefined;
+  }
+  var demoRigOn = /[?&]rig=1/.test(window.location.search || "");
+  function demoRecon() {
+    var k = 0, ids = STAGES.map(function (s) { return s.id; }), ms = {}, sub = 0;
+    demoSim.recon = { cancel: false };
+    var timer = setInterval(function () {
+      var cur = Math.floor(k / 10), stages = [], j;
+      if (demoSim.spike) { window.holoscan_core.onReconProgress({ stage: ids[cur], fraction: k / (ids.length * 10), stages: demoStages(ids, cur, ms), thermal: "severe", mem_used_mb: 900 + k, mem_avail_mb: 1500, message: "Thermal throttle: waiting for the SoC to cool" }); return; }
+      if (demoSim.recon.cancel) { clearInterval(timer); window.holoscan_core.onReconDone({ status: "cancelled", error: "", metrics: {}, warnings: [] }); return; }
+      if (cur >= ids.length) {
+        clearInterval(timer);
+        var glb = demoBuildGlb(); demoBlobUrl = URL.createObjectURL(new Blob([glb], { type: "model/gltf-binary" }));
+        window.holoscan_core.onReconDone({ status: "ok", error: "", mesh_url: demoBlobUrl, ply_url: "demo://nothing.ply", metrics: { frames: 180, n_tracks: 2412, reproj_rms_px: 0.412, inlier_ratio: 0.931, scale: 1.0213, scale_sigma: 0.0042, t_d_ms: 2.18, path_length_m: 0.84, vertices: demoMeshStats.v, faces: demoMeshStats.f, bbox_m: demoMeshStats.bbox, seconds: 31.4 }, warnings: ["DEMO: procedural mesh, not a reconstruction"] });
+        return;
+      }
+      if (k % 10 === 0) { ms[ids[cur]] = 0; }
+      ms[ids[cur]] = (ms[ids[cur]] || 0) + 300 + Math.round(Math.random() * 200);
+      k++;
+      window.holoscan_core.onReconProgress({ stage: ids[cur], fraction: k / (ids.length * 10), stages: demoStages(ids, k % 10 === 0 ? cur + 1 : cur, ms), thermal: k > 55 ? "moderate" : "light", mem_used_mb: 480 + k * 9, mem_avail_mb: 2100 - k * 7, message: STAGES[Math.min(cur, ids.length - 1)].t + "..." });
+    }, 180);
+  }
+  function demoStages(ids, cur, ms) { return ids.map(function (id, i) { return { name: id, status: i < cur ? "done" : (i === cur ? "running" : "pending"), ms: ms[id] || 0 }; }); }
+  var demoMeshStats = { v: 0, f: 0, bbox: [0, 0, 0] };
+  function demoBuildGlb() {
+    var NU = 72, NV = 40, nv = (NU + 1) * (NV + 1), pos = new Float32Array(nv * 3), conf = new Float32Array(nv), col = new Uint8Array(nv * 4), idx = [], u, v, i = 0, th, ph, r;
+    for (v = 0; v <= NV; v++) {
+      th = v / NV * Math.PI;
+      for (u = 0; u <= NU; u++) {
+        ph = u / NU * Math.PI * 2;
+        r = 0.05 * (1 + 0.1 * Math.sin(5 * ph) * Math.sin(th) * Math.sin(3 * th) + 0.04 * Math.sin(11 * th + ph * 2));
+        pos[i * 3] = r * Math.sin(th) * Math.cos(ph); pos[i * 3 + 1] = r * Math.sin(th) * Math.sin(ph); pos[i * 3 + 2] = r * Math.cos(th) * 0.8 + 0.04;
+        conf[i] = clamp(0.5 + 0.5 * Math.cos(th) * 0.8 + 0.35 * Math.sin(ph * 2) * Math.sin(th) - (u > NU * 0.7 && v > NV * 0.55 ? 0.35 : 0), 0, 1);
+        col[i * 4] = 190 + Math.round(30 * Math.sin(ph)); col[i * 4 + 1] = 150 + Math.round(40 * Math.cos(th)); col[i * 4 + 2] = 110; col[i * 4 + 3] = 255;
+        i++;
+      }
+    }
+    for (v = 0; v < NV; v++) { for (u = 0; u < NU; u++) { var a = v * (NU + 1) + u, b = a + NU + 1; if (v > 0) { idx.push(a, b, a + 1); } if (v < NV - 1) { idx.push(a + 1, b, b + 1); } } }
+    var idx32 = new Uint32Array(idx), nor = computeNormals(pos, idx32), mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9], k;
+    for (i = 0; i < nv; i++) { for (k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], pos[i * 3 + k]); mx[k] = Math.max(mx[k], pos[i * 3 + k]); } }
+    demoMeshStats = { v: nv, f: idx.length / 3, bbox: [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]] };
+    var parts = [pos, nor, col, conf, idx32], names = ["POSITION", "NORMAL", "COLOR_0", "_CONFIDENCE"], bvs = [], acc = [], off = 0, p, len, pad;
+    var types = [["VEC3", 5126, nv], ["VEC3", 5126, nv], ["VEC4", 5121, nv], ["SCALAR", 5126, nv], ["SCALAR", 5125, idx32.length]];
+    for (p = 0; p < parts.length; p++) {
+      len = parts[p].byteLength; pad = (4 - len % 4) % 4;
+      bvs.push({ buffer: 0, byteOffset: off, byteLength: len, target: p === 4 ? 34963 : 34962 });
+      var a1 = { bufferView: p, componentType: types[p][1], count: types[p][2], type: types[p][0] };
+      if (p === 2) { a1.normalized = true; }
+      if (p === 0) { a1.min = mn; a1.max = mx; }
+      acc.push(a1); off += len + pad;
+    }
+    var json = { asset: { version: "2.0", generator: "holoscan_core demo" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 2, _CONFIDENCE: 3 }, indices: 4, mode: 4 }] }], accessors: acc, bufferViews: bvs, buffers: [{ byteLength: off }] };
+    var js = JSON.stringify(json); while (js.length % 4) { js += " "; }
+    var total = 12 + 8 + js.length + 8 + off, buf = new ArrayBuffer(total), dv = new DataView(buf), u8 = new Uint8Array(buf), q;
+    dv.setUint32(0, 0x46546C67, true); dv.setUint32(4, 2, true); dv.setUint32(8, total, true);
+    dv.setUint32(12, js.length, true); dv.setUint32(16, 0x4E4F534A, true);
+    for (q = 0; q < js.length; q++) { u8[20 + q] = js.charCodeAt(q) & 255; }
+    var bo = 20 + js.length; dv.setUint32(bo, off, true); dv.setUint32(bo + 4, 0x004E4942, true); bo += 8;
+    var o2 = 0; for (p = 0; p < parts.length; p++) { u8.set(new Uint8Array(parts[p].buffer, parts[p].byteOffset, parts[p].byteLength), bo + o2); o2 += parts[p].byteLength + (4 - parts[p].byteLength % 4) % 4; }
+    return buf;
+  }
+
+  /* =====================================================================
+     9. native -> JS entry points
+     ===================================================================== */
+  window.holoscan_core = {
+    onTelemetry: function (obj) { try { var t = parseJSON(obj); if (t) { renderTelemetry(t); } } catch (e) { if (window.console) { console.error("onTelemetry", e); } } },
+    onReport: function (obj) { try { onReport(obj); } catch (e) { if (window.console) { console.error("onReport", e); } } },
+    onReconProgress: function (obj) { try { onReconProgress(obj); } catch (e) { if (window.console) { console.error("onReconProgress", e); } } },
+    onReconDone: function (obj) { try { onReconDone(obj); } catch (e) { if (window.console) { console.error("onReconDone", e); } } },
+    toast: function (msg) { try { toast(String(msg)); } catch (e) { /* page not ready */ } }
   };
 
   /* ---------- init ---------- */
   (function init() {
-    var th = store("theme"); if (th === "dark" || th === "daylight") { applyTheme(th); }
+    var th = store("theme"); if (th === "dark" || th === "daylight") { document.documentElement.setAttribute("data-theme", th); }
     var hd = store("hand"); applyHand((hd === "left") ? "left" : "right");
-    var du = Number(store("dur")); if (du === 5 || du === 10 || du === 20 || du === 30) { S.durS = du; }
+    var du = Number(store("dur")); if (DURS.indexOf(du) >= 0) { S.durS = du; }
     SL.forEach(function (s) { var v = parseFloat(store("rig." + s.k)); if (isFinite(v) && v >= s.min && v <= s.max) { S.rig[s.k] = v; } });
-    buildSliders(); setDuration(S.durS);
-    var lr = bridge.lastReport(); if (lr) { ingestReport(parseReport(lr)); }
-    renderInspect(); renderRecon(); renderCalib();
-    if (demo) { setInterval(demoTick, 200); }
+    buildSliders(); buildPipeline(); setDuration(S.durS); setFlashLabel(null);
+    if (demo) { $("demo-spike-row").className = "switch-row"; }
+    var lr = bridge.lastReport(); if (lr) { ingestReport(parseJSON(lr)); }
+    loadRig(); renderDevice(); renderRecon(); renderCalib(); renderRig(); resetViewerMsg(); updateSlice();
+    layout(); drawDome(); drawTracks(); renderShutter();
+    if (demo) {
+      demoInit(); demoSim.timer = setInterval(demoTick, 200);
+      if (/[?&]mesh=1/.test(window.location.search || "")) { var g = demoBuildGlb(); loadMesh(URL.createObjectURL(new Blob([g], { type: "model/gltf-binary" })), { bbox_m: demoMeshStats.bbox, vertices: demoMeshStats.v, faces: demoMeshStats.f }); }
+    }
   })();
 })();
 </script>

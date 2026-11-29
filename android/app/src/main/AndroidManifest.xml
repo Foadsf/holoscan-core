@@ -27,5 +27,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Share sheet export of the app's own scan outputs: not exported, read access only via a granted URI. -->
+        <provider
+            android:name=".ExportProvider"
+            android:authorities="io.github.foadsf.holoscan.exports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

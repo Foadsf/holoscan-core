@@ -9,6 +9,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -20,6 +21,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.net.Uri;
+import android.util.Base64;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.Surface;
@@ -35,6 +38,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintWriter;
+import java.io.RandomAccessFile;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,8 +56,11 @@ public class ScanActivity extends Activity {
     private TextView status, hud;
     private TextureView previewView;
     private WebView web;
+    private final ExecutorService reconExec = Executors.newSingleThreadExecutor();
     private volatile ScanRunner running;
-    private volatile String lastReport;
+    private volatile ReconRunner recon;
+    private volatile String lastReport, lastReportRun, lastScanRun, lastScanCamera, lastReconDir;
+    private volatile boolean discardScan, torchPref;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -87,6 +94,7 @@ public class ScanActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         worker.shutdown(); // a running action finishes (and writes its report) in the background
+        reconExec.shutdown();
     }
 
     private void handle(Intent intent) {
@@ -96,6 +104,8 @@ public class ScanActivity extends Activity {
                 requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA);
             }
             say("ready: hold the phone still at the start, then move slowly around the object");
+        } else if ("reconstruct".equals(p.action)) {
+            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId);
         } else {
             execute(p, false);
         }
@@ -106,11 +116,13 @@ public class ScanActivity extends Activity {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void execute(final ScanParams p, boolean withPreview) {
+    private void execute(final ScanParams p, final boolean withPreview) {
         say(p.action + " " + p.runId + " running");
         final Context app = getApplicationContext();
         final File dir = filesDir();
         final ScanRunner r = new ScanRunner(app, dir);
+        discardScan = false;
+        if (torchPref) r.setTorch(true);
         if (withPreview) {
             Surface s = previewSurface(p);
             if (s != null) r.withPreview(s);
@@ -122,7 +134,20 @@ public class ScanActivity extends Activity {
                 running = null;
                 final String json = rep.toString();
                 lastReport = json;
+                lastReportRun = p.runId;
                 say(p.action + " " + p.runId + " " + rep.optString("status") + summary(rep));
+                boolean scanned = "scan".equals(p.action) && "ok".equals(rep.optString("status")) && rep.has("mcap");
+                if (scanned) {
+                    lastScanRun = p.runId;
+                    JSONObject ses = rep.optJSONObject("session");
+                    lastScanCamera = ses == null ? null : ses.optString("camera_id", null);
+                }
+                if (scanned && withPreview && !discardScan) { // UI scans reconstruct on the phone straight away
+                    final String run = p.runId;
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { startRecon(run, lastScanCamera, null); }
+                    });
+                }
                 if (web != null) {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
@@ -198,9 +223,17 @@ public class ScanActivity extends Activity {
                 Report.put(t, "blurry_frames", fp.blurryFrames);
                 Report.put(t, "preview", cam.previewActive());
             }
-            if ("recording".equals(r.phase)) Report.put(t, "recording_ms", (System.nanoTime() - r.recordStartNs) / 1_000_000L);
+            if ("recording".equals(r.phase)) {
+                Report.put(t, "recording_ms", r.recordedMs);
+                if (r.paused) Report.put(t, "state", "paused");
+            }
             Report.put(t, "duration_ms", r.durationMs);
+            Report.put(t, "flash", r.torchOn() ? "torch" : "off");
+        } else {
+            Report.put(t, "flash", torchPref ? "torch" : "off");
         }
+        Report.put(t, "thermal", ReconRunner.thermalName(ReconRunner.thermalStatus(this)));
+        Report.put(t, "reconstructing", recon != null);
         return t.toString();
     }
 
@@ -244,6 +277,84 @@ public class ScanActivity extends Activity {
             });
         }
 
+        @JavascriptInterface public void pauseScan() {
+            ScanRunner r = running;
+            if (r != null) r.setPaused(true);
+        }
+
+        @JavascriptInterface public void resumeScan() {
+            ScanRunner r = running;
+            if (r != null) r.setPaused(false);
+        }
+
+        /** Ends the current recording and skips its reconstruction (the capture file stays on disk). */
+        @JavascriptInterface public void resetScan() {
+            ScanRunner r = running;
+            if (r == null) return;
+            discardScan = true;
+            r.stop();
+        }
+
+        /** "off" or "torch". Photometric (flash-modulated) capture is not implemented and is refused. */
+        @JavascriptInterface public void setFlash(String mode) {
+            final boolean on = "torch".equals(mode);
+            if (!on && !"off".equals(mode)) {
+                toastJs("flash mode '" + mode + "' is not implemented on this build");
+                return;
+            }
+            torchPref = on;
+            ScanRunner r = running;
+            if (r != null && !r.setTorch(on)) toastJs("this camera has no flash unit");
+        }
+
+        @JavascriptInterface public void reconstruct() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (running != null) { toastJs("finish the scan first"); return; }
+                    if (lastScanRun == null) { toastJs("no capture yet: run a scan first"); return; }
+                    startRecon(lastScanRun, lastScanCamera, null);
+                }
+            });
+        }
+
+        @JavascriptInterface public void cancelRecon() {
+            ReconRunner r = recon;
+            if (r != null) r.cancel();
+        }
+
+        /** kind: glb, ply, points_step, mcap or report. Opens the share sheet with a read grant for that one file. */
+        @JavascriptInterface public void exportFile(final String kind) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { shareOutput(kind); }
+            });
+        }
+
+        /** Size in bytes of an output under the app's files dir (relative path), or -1. */
+        @JavascriptInterface public long fileSize(String rel) {
+            File f = output(rel);
+            return f == null ? -1 : f.length();
+        }
+
+        /** Base64 of up to 4 MiB of an output file from offset; "" on error. Lets the viewer load meshes offline. */
+        @JavascriptInterface public String readFileChunk(String rel, long offset, int length) {
+            File f = output(rel);
+            if (f == null || offset < 0 || length <= 0) return "";
+            int n = (int) Math.min(Math.min(length, 4 << 20), Math.max(0, f.length() - offset));
+            byte[] b = new byte[n];
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                raf.seek(offset);
+                raf.readFully(b);
+            } catch (Exception e) {
+                return "";
+            }
+            return Base64.encodeToString(b, Base64.NO_WRAP);
+        }
+
+        /** The bundled rig profile for this model (profiles/<model>.json), or "". */
+        @JavascriptInterface public String rigProfile() {
+            return ReconRunner.bundledProfile(ScanActivity.this);
+        }
+
         @JavascriptInterface public String lastReport() {
             String r = lastReport;
             return r == null ? "" : r;
@@ -256,6 +367,117 @@ public class ScanActivity extends Activity {
                 return "unknown";
             }
         }
+    }
+
+    /**
+     * Reconstructs scan_<run>.mcap into recon_<run>/ on the recon thread, streaming progress to the web UI. With a
+     * headlessRunId (adb: --es action reconstruct --es run_id R --es source_run S) it also writes report_R.json.
+     */
+    private void startRecon(final String run, final String camera, final String headlessRunId) {
+        final File dir = filesDir();
+        if (headlessRunId != null) new File(dir, "report_" + headlessRunId + ".json").delete();
+        final File mcap = new File(dir, "scan_" + run + ".mcap");
+        if (recon != null || !mcap.isFile()) {
+            String err = recon != null ? "a reconstruction is already running" : "no capture " + mcap.getName();
+            toastJs(err);
+            if (headlessRunId != null) writeReconReport(headlessRunId, run, null, err);
+            return;
+        }
+        final File out = new File(dir, "recon_" + run);
+        final ReconRunner rr = new ReconRunner(getApplicationContext(), new ReconRunner.Sink() {
+            @Override public void progress(JSONObject p) { js("onReconProgress", p.toString()); }
+        });
+        recon = rr;
+        say("reconstructing " + run);
+        reconExec.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject done = rr.run(mcap, out, camera);
+                recon = null;
+                if ("ok".equals(done.optString("status"))) lastReconDir = out.getName();
+                say("reconstruction " + run + " " + done.optString("status") + " " + done.optString("error"));
+                if (headlessRunId != null) writeReconReport(headlessRunId, run, done, null);
+                js("onReconDone", done.toString());
+            }
+        });
+    }
+
+    private void writeReconReport(String runId, String source, JSONObject done, String error) {
+        JSONObject rep = Report.start("reconstruct", runId, appVersionName());
+        Report.put(rep, "source_run", source);
+        if (done != null) {
+            Report.put(rep, "recon", done);
+            if (!"ok".equals(done.optString("status"))) Report.error(rep, done.optString("error", "reconstruction failed"));
+        }
+        if (error != null) Report.error(rep, error);
+        try {
+            Report.write(filesDir(), runId, rep);
+        } catch (java.io.IOException e) {
+            android.util.Log.e("HoloScan", "report write failed", e);
+        }
+        lastReport = rep.toString();
+        lastReportRun = runId;
+    }
+
+    private String appVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "unknown";
+        }
+    }
+
+    /** A file under the app's files dir by relative path; null if missing or outside it. */
+    private File output(String rel) {
+        if (rel == null || rel.isEmpty()) return null;
+        File root = filesDir(), f = new File(root, rel);
+        try {
+            return ExportProvider.relative(root, f) != null && f.isFile() ? f : null;
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
+    private void shareOutput(String kind) {
+        String rel;
+        String rd = lastReconDir;
+        switch (kind == null ? "" : kind) {
+            case "glb": rel = rd == null ? null : rd + "/mesh.glb"; break;
+            case "ply": rel = rd == null ? null : rd + "/mesh.ply"; break;
+            case "points_step": rel = rd == null ? null : rd + "/points.step"; break;
+            case "mcap": rel = lastScanRun == null ? null : "scan_" + lastScanRun + ".mcap"; break;
+            case "report": rel = lastReportRun == null ? null : "report_" + lastReportRun + ".json"; break;
+            default: toastJs("unknown export " + kind); return;
+        }
+        File f = output(rel);
+        if (f == null) {
+            toastJs("nothing to export yet for " + kind);
+            return;
+        }
+        try {
+            Uri uri = ExportProvider.uriFor(filesDir(), f);
+            Intent send = new Intent(Intent.ACTION_SEND).setType(ExportProvider.mimeFor(f.getName()))
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, "holoscan_core " + f.getName())
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri(f.getName(), uri));
+            startActivity(Intent.createChooser(send, "Export " + f.getName()));
+        } catch (Exception e) {
+            toastJs("export failed: " + e.getMessage());
+        }
+    }
+
+    /** Calls window.holoscan_core.<fn>(json) on the UI thread; no-op without the web UI. */
+    private void js(final String fn, final String json) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (web != null) web.evaluateJavascript("window.holoscan_core&&window.holoscan_core." + fn + "(" + json + ")", null);
+            }
+        });
+    }
+
+    private void toastJs(String msg) {
+        say(msg);
+        js("toast", JSONObject.quote(msg));
     }
 
     private String hudText() {

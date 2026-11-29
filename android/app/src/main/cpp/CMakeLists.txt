@@ -8,8 +8,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(HOLOSCAN_CORE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(HOLOSCAN_CORE_BUILD_CAPI OFF CACHE BOOL "" FORCE)
 set(HOLOSCAN_CORE_VULKAN OFF CACHE BOOL "" FORCE)
+set(HOLOSCAN_CORE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 get_filename_component(HSC_CORE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../../core" ABSOLUTE)
 add_subdirectory(${HSC_CORE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/core)
+# The reconstruction runs on the phone: optimise the core even in debug builds (later -O wins over AGP's -O0).
+target_compile_options(holoscan_core_static PRIVATE -O2)
 
 # The C ABI (c_api.cpp) is compiled straight into the JNI library; it is the only entry to the core.
 add_library(holoscan_core_jni SHARED

@@ -116,6 +116,7 @@ final class ScanRunner {
         }
         CameraCapture cam = new CameraCapture(cm, id, p.width, p.height, p.fps);
         if (preview != null) cam.setPreview(preview);
+        if (torchWanted) cam.setTorch(true);
         boolean nativeOpen = false;
         // IMU first: the steady gate and the HUD need gyro history before recording starts
         NativeCapture.startTelemetry(ctx.getPackageName());
@@ -142,11 +143,33 @@ final class ScanRunner {
             long t0 = System.nanoTime();
             recordStartNs = t0;
             durationMs = p.durationMs;
+            // Paused time does not count; frames are not written while paused (the IMU keeps logging, so the
+            // gyro integration bridges the gap). stop() ends the recording early.
+            long recorded = 0, last = t0, pausedMs = 0;
+            int pauses = 0;
+            boolean wasPaused = false;
             cam.pairer().setRecording(true);
-            Thread.sleep(p.durationMs);
+            while (recorded < p.durationMs && !stopRequested) {
+                Thread.sleep(20);
+                long now = System.nanoTime();
+                boolean pz = paused;
+                if (pz) pausedMs += (now - last) / 1_000_000L;
+                else recorded += (now - last) / 1_000_000L;
+                if (pz != wasPaused) {
+                    cam.pairer().setRecording(!pz);
+                    if (pz) pauses++;
+                    wasPaused = pz;
+                }
+                last = now;
+                recordedMs = recorded;
+            }
             cam.pairer().setRecording(false);
             phase = "finishing";
-            Report.put(report, "recorded_ms", (System.nanoTime() - t0) / 1_000_000L);
+            Report.put(report, "recorded_ms", recorded);
+            Report.put(report, "paused_ms", pausedMs);
+            Report.put(report, "pauses", pauses);
+            Report.put(report, "stopped_early", stopRequested);
+            Report.put(report, "torch", cam.torchOn());
             Report.put(report, "mcap", mcap.getAbsolutePath());
             Report.put(report, "device", device);
             Report.put(report, "session", session);
@@ -164,8 +187,34 @@ final class ScanRunner {
     volatile String phase = "idle";
     volatile CameraCapture live;
     volatile long recordStartNs;
+    volatile long recordedMs;
     volatile int durationMs;
+    volatile boolean paused;
+    private volatile boolean stopRequested, torchWanted;
     private volatile android.view.Surface preview;
+
+    /** Pause/resume only take effect while recording. */
+    void setPaused(boolean on) {
+        paused = on;
+    }
+
+    /** Ends the recording now; the capture is still finalised and reported. */
+    void stop() {
+        stopRequested = true;
+        paused = false;
+    }
+
+    /** Torch for this scan; applied at once if the camera is already open. False without a flash unit. */
+    boolean setTorch(boolean on) {
+        torchWanted = on;
+        CameraCapture c = live;
+        return c == null || c.setTorch(on);
+    }
+
+    boolean torchOn() {
+        CameraCapture c = live;
+        return c != null ? c.torchOn() : torchWanted;
+    }
 
     /** Optional on-screen preview surface for the next scan. */
     ScanRunner withPreview(android.view.Surface s) {

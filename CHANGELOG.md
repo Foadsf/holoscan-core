@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased (0.3.0)
+
+The phone now reconstructs on its own: the pose stage, plane sweep, TSDF mesh and exports run in the C++ core, and the app runs them right after a scan.
+
+Core (C++):
+
+- Native pose stage ported from the Python reference: gyro attitude, gyro-predicted pyramidal KLT (OpenCV-equivalent Shi-Tomasi and Bouguet LK without OpenCV), linear init, rolling-shutter LM bundle adjustment, scale, tightly coupled VI-BA. `holoscan_recon` CLI and `holoscan_core::run_recon` (progress, log, cancel).
+- Exports: `mesh.glb`, `mesh.ply`, `points.ply`, `points.step` (ISO 10303-21 point set, mm), `trajectory.tum`, `recon.json` (with mesh bounding box and depth planes used).
+- Memory budget option caps the depth-sweep cost volume (width × height × depths × 7 bytes) by lowering the number of depth planes.
+- Twin gates (native CLI, full dense) pass on all four stored captures, no gate relaxed: worst ATE 0.60 mm, scale 1.66 %, rotation 0.92°, t_d 0.05 ms, accuracy 6.1 mm, F@10 0.90. Tracker parity fix: LK derivative windows read zeros outside the image (as OpenCV pads them); reflected derivatives had made iterations diverge near the border and cost ~10 % of tracks (s23 rotation 1.38° → 0.79°).
+
+App (versionCode 3):
+
+- On-device reconstruction after each UI scan (JNI `reconstruct`/`cancelRecon`), with live stage progress, a thermal pause while the phone is SEVERE or hotter (API 29+) and a depth-sweep memory budget of 40 % of available RAM. Headless: `--es action reconstruct --es run_id R --es source_run S` writes `report_R.json`.
+- HUD: pause/resume/reset of a recording, torch, reconstruction progress and result, mesh viewer loading the phone's own `mesh.glb` through the bridge (no file or network access for the WebView), rig profile card.
+- Export through the share sheet (glb, ply, STEP points, MCAP, report) via a read-only, non-exported content provider. Still no INTERNET permission and no androidx.
+- Bundled rig profiles (`profiles/<model>.json`); intrinsics from them are flagged as a factory model, not a per-unit calibration.
+- Photometric flash capture is not implemented; the UI is told so.
+
+Twin: the app model gains the `reconstruct` action (runs the same C++ core on the host; it does not execute the APK). CI emulators reconstruct their scan and fail on a crash, a missing report or a JNI link error.
+
 ## 0.2.0 (2026-11-29)
 
 First HoloScan Core release, seeded from android-3dscan 0.2.0 with its history. Renamed throughout: app id `io.github.foadsf.holoscan`, Python package `holoscan_core`, command `holoscan-core`, MCAP profile `holoscan_core` (android-3dscan `scan3d` captures still load), C ABI prefix `hsc_`, report schema `holoscan_core.report/1`. Added `docs/TRACEABILITY.md`.

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "holoscan_core/dense.hpp"
+#include "parallel.hpp"
 
 namespace holoscan_core {
 namespace {
@@ -33,7 +34,9 @@ void build_cost(const RowPoseView& ref, const RowPoseView* src, int ns, const Sw
     }
     cost.assign(static_cast<size_t>(w) * h * D, kInvalidCost);
     valid.assign(static_cast<size_t>(w) * h * D, 0);
-    for (int y = 2; y < h - 2; ++y) {
+    // rows are independent (each restarts its projection guesses), so they run in parallel
+    parallel_for(std::max(h - 4, 0), [&](int yi) {
+        const int y = yi + 2;
         std::vector<double> guess(ns, y);
         for (int x = 2; x < w - 2; ++x) {
             const uint32_t c0 = cref[y * w + x];
@@ -57,17 +60,23 @@ void build_cost(const RowPoseView& ref, const RowPoseView* src, int ns, const Sw
                 }
             }
         }
-    }
+    });
 }
 
 // One SGM path direction; adds its path costs into S.
 void aggregate_path(const std::vector<uint16_t>& C, int w, int h, int D, int dx, int dy, int p1, int p2,
                     std::vector<uint16_t>& L, std::vector<uint16_t>& S) {
-    const int y0 = dy >= 0 ? 0 : h - 1, y1 = dy >= 0 ? h : -1, ys = dy >= 0 ? 1 : -1;
-    const int x0 = dx >= 0 ? 0 : w - 1, x1 = dx >= 0 ? w : -1, xs = dx >= 0 ? 1 : -1;
+    // Every scanline of this direction is independent: walk each one from its first pixel (the one whose
+    // predecessor is outside the image) in parallel. Each pixel lies on exactly one scanline.
+    std::vector<int> starts;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const int px = x - dx, py = y - dy;
+            if (px < 0 || py < 0 || px >= w || py >= h) starts.push_back(y * w + x);
+        }
     std::vector<uint16_t> minL(static_cast<size_t>(w) * h, 0);
-    for (int y = y0; y != y1; y += ys) {
-        for (int x = x0; x != x1; x += xs) {
+    parallel_for(static_cast<int>(starts.size()), [&](int si) {
+        for (int x = starts[si] % w, y = starts[si] / w; x >= 0 && y >= 0 && x < w && y < h; x += dx, y += dy) {
             const size_t p = static_cast<size_t>(y) * w + x;
             const uint16_t* c = &C[p * D];
             uint16_t* l = &L[p * D];
@@ -95,7 +104,7 @@ void aggregate_path(const std::vector<uint16_t>& C, int w, int h, int D, int dx,
             uint16_t* s = &S[p * D];
             for (int d = 0; d < D; ++d) s[d] = static_cast<uint16_t>(std::min<int>(s[d] + l[d], 65535));
         }
-    }
+    }, 8);
 }
 
 float select_depth(const uint16_t* s, const uint8_t* valid, int D, const SweepParams& p) {

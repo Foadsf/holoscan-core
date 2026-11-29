@@ -1,0 +1,786 @@
+// holoscan-core: capture -> metric poses -> dense mesh on the device. Port of python/holoscan_core/pipeline.py
+// (estimate_poses, recon_summary, run), dense.py (reconstruct, select_keyframes, depth_range) and blur.py.
+// SPDX-License-Identifier: Apache-2.0
+#include "holoscan_core/recon.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <system_error>
+
+namespace holoscan_core {
+
+namespace {
+
+constexpr int32_t kAccel = 1, kGyro = 4, kGyroUncal = 16, kAccelUncal = 35;
+
+std::string fmt(const char* f, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(buf, sizeof buf, f, ap);
+    va_end(ap);
+    return buf;
+}
+
+std::string jv3(const V3& v) {
+    return "[" + json_num(v[0]) + ", " + json_num(v[1]) + ", " + json_num(v[2]) + "]";
+}
+
+std::string jbool(bool b) { return b ? "true" : "false"; }
+
+std::string strip_braces(const std::string& obj) {
+    if (obj.size() >= 2 && obj.front() == '{' && obj.back() == '}') return obj.substr(1, obj.size() - 2);
+    return obj;
+}
+
+std::string join(const std::string& dir, const char* name) {
+    if (dir.empty()) return name;
+    const char last = dir.back();
+    return (last == '/' || last == '\\') ? dir + name : dir + "/" + name;
+}
+
+const Json& profile_camera(const Json& profile, const std::string& camera_id) {
+    return profile["cameras"][camera_id];
+}
+
+void emit(const ReconLog& log, const std::string& s) {
+    if (log) log(s);
+}
+
+void report(const ReconProgress& p, const char* stage, double frac) {
+    if (p) p(stage, frac);
+}
+
+bool cancelled(const std::atomic<bool>* c) { return c && c->load(); }
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------ geometry
+M3 device_from_camera(const std::string& facing, int sensor_orientation) {
+    const double th = sensor_orientation * M_PI / 180.0;
+    const V3 y = v3(-std::sin(th), -std::cos(th), 0.0);
+    const V3 z = v3(0.0, 0.0, facing != "front" ? -1.0 : 1.0);
+    const V3 x = cross(y, z);
+    M3 R{{x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]}};
+    for (double& v : R) v = std::round(v * 1e12) / 1e12;
+    return R;
+}
+
+M3 camera_rotation(const Json& device, const std::string& camera_id, const Json& profile) {
+    const Json& cam = profile_camera(profile, camera_id);
+    if (cam.has("R_dc")) {
+        const Json& r = cam["R_dc"];
+        M3 R = eye3();
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) R[3 * i + j] = r[i][j].num();
+        return R;
+    }
+    const Json& c = device["cameras"][camera_id];
+    const std::string facing = c["facing"].is_string() ? c["facing"].str() : "back";
+    const int so = c.has("sensor_orientation") ? static_cast<int>(c["sensor_orientation"].num(90)) : 90;
+    return device_from_camera(facing, so);
+}
+
+bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
+                        const Json& profile, Intrinsics* K, std::string* error) {
+    const int w = h.width, hh = h.height;
+    const std::string pname = profile["name"].is_string() ? profile["name"].str() : "?";
+    const Json& cam = profile_camera(profile, camera_id);
+    const Json& dev = device["cameras"][camera_id];
+    if (h.fx > 0 && h.fy > 0) {
+        K->fx = h.fx;
+        K->fy = h.fy;
+        K->cx = h.cx;
+        K->cy = h.cy;
+        K->source = "frame header";
+    } else if (cam.is_object() && cam.size()) {
+        const double s = w / cam["width"].num();
+        if (std::fabs(hh / cam["height"].num() - s) > 1e-3) {
+            *error = fmt("profile aspect %gx%g differs from capture %dx%d", cam["width"].num(), cam["height"].num(), w, hh);
+            return false;
+        }
+        K->fx = cam["fx"].num() * s;
+        K->fy = cam["fy"].num() * s;
+        K->cx = (cam["cx"].num() + 0.5) * s - 0.5;
+        K->cy = (cam["cy"].num() + 0.5) * s - 0.5;
+        K->source = "profile " + pname;
+    } else {
+        const Json& fl = dev["focal_lengths_mm"];
+        const double f_mm = (fl.is_array() && fl.size()) ? fl[0].num() : h.focal_length_mm;
+        const Json& size = dev["physical_size_mm"];
+        if (f_mm > 0 && size.is_array() && size.size() && size[0].num() > 0) {
+            K->fx = K->fy = f_mm / size[0].num() * w;
+            K->cx = w / 2.0 - 0.5;
+            K->cy = hh / 2.0 - 0.5;
+            K->source = "spec-sheet estimate (focal length / sensor width)";
+        } else {
+            *error = "no intrinsics: capture has no calibration, no profile given, no focal length/sensor size";
+            return false;
+        }
+    }
+    // distortion: device metadata (Android [k1,k2,k3,p1,p2]) > profile (OpenCV order) > none
+    for (double& d : K->dist) d = 0;
+    K->dist_source = "none";
+    if (dev.has("lens_distortion") && !dev["lens_distortion"].is_null()) {
+        const std::vector<double> d = dev["lens_distortion"].numbers();
+        bool fin = d.size() == 5;
+        for (double v : d) fin = fin && std::isfinite(v);
+        if (!fin) {
+            *error = "lens_distortion needs 5 finite coefficients [k1,k2,k3,p1,p2]";
+            return false;
+        }
+        const double o[5] = {d[0], d[1], d[3], d[4], d[2]};
+        std::copy(o, o + 5, K->dist);
+        K->dist_source = "device metadata lens_distortion";
+    } else if (cam.has("dist") && !cam["dist"].is_null()) {
+        const std::vector<double> d = cam["dist"].numbers();
+        if (d.size() != 4 && d.size() != 5) {
+            *error = "profile dist needs [k1,k2,p1,p2(,k3)]";
+            return false;
+        }
+        std::copy(d.begin(), d.end(), K->dist);
+        K->dist_source = "profile " + pname + " dist";
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ blur
+std::vector<double> frame_blur_px(const GyroIntegrator& g, const std::vector<int64_t>& t_sensor_ns,
+                                  const std::vector<double>& exposure_s, double f_px, double t_d, const V3& b_g,
+                                  int samples) {
+    const size_t ni = g.theta.size();
+    std::vector<double> tm(ni);
+    std::vector<V3> w(ni);
+    for (size_t i = 0; i < ni; ++i) {
+        const double dt = g.t[i + 1] - g.t[i];
+        w[i] = (1.0 / dt) * g.theta[i] - b_g;
+        tm[i] = 0.5 * (g.t[i] + g.t[i + 1]);
+    }
+    auto interp = [&](double t) {  // np.interp per component (clamped)
+        if (t <= tm.front()) return w.front();
+        if (t >= tm.back()) return w.back();
+        const size_t k = static_cast<size_t>(std::upper_bound(tm.begin(), tm.end(), t) - tm.begin()) - 1;
+        const double a = (t - tm[k]) / (tm[k + 1] - tm[k]);
+        return (1 - a) * w[k] + a * w[k + 1];
+    };
+    std::vector<double> out(t_sensor_ns.size());
+    for (size_t f = 0; f < out.size(); ++f) {
+        const double t0 = (static_cast<double>(t_sensor_ns[f]) - g.t0_ns) * 1e-9 + t_d;
+        double s = 0;
+        for (int k = 0; k < samples; ++k) s += norm(interp(t0 + exposure_s[f] * k / (samples - 1.0)));
+        out[f] = s / samples * f_px * exposure_s[f];
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------------------------------------ poses
+void PoseEstimate::pose_at_rows(int frame, std::vector<double>* R9, std::vector<double>* C3) const {
+    const int h = timing.height, n = static_cast<int>(p_wc.size());
+    R9->resize(9 * static_cast<size_t>(h));
+    C3->resize(3 * static_cast<size_t>(h));
+    const double td = sfm.t_d;
+    std::vector<double> an;
+    if (!intra.valid()) an = timing.anchors(gyro, td);
+    for (int r = 0; r < h; ++r) {
+        const double t = timing.row_time(gyro, frame, r, td);
+        const M3 R = R_align * gyro.rotation_s(t, &sfm.b_g);
+        std::copy(R.begin(), R.end(), R9->begin() + 9 * r);
+        V3 C;
+        if (intra.valid()) {
+            C = p_wc[frame] + R_align * intra.metric(frame, r, td);
+        } else {  // sfm.interp_weights with INTERP_ORDER 2 (linear between the bracketing anchors)
+            const int k = std::min(2, n);
+            const int ia = t >= an[frame] ? frame : frame - 1;
+            const int k0 = std::max(0, std::min(ia - (k / 2 - 1), n - k));
+            if (k == 1) {
+                C = p_wc[k0];
+            } else {
+                const double T0 = an[k0], T1 = an[k0 + 1];
+                C = ((t - T1) / (T0 - T1)) * p_wc[k0] + ((t - T0) / (T1 - T0)) * p_wc[k0 + 1];
+            }
+        }
+        std::copy(C.begin(), C.end(), C3->begin() + 3 * r);
+    }
+}
+
+bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out, std::string* error,
+                    const ReconLog& log, const ReconProgress& progress, const std::atomic<bool>* cancel) {
+    if (cap->frames.empty()) {
+        *error = "capture has no frames";
+        return false;
+    }
+    const std::string cam = opt.camera_id.empty() ? cap->frames[0].camera_id : opt.camera_id;
+    cap->frames.erase(std::remove_if(cap->frames.begin(), cap->frames.end(),
+                                     [&](const CaptureFrame& f) { return f.camera_id != cam; }),
+                      cap->frames.end());
+    auto& frames = cap->frames;
+    const int n = static_cast<int>(frames.size());
+    if (n < 5) {
+        *error = fmt("camera %s: only %d frames", cam.c_str(), n);
+        return false;
+    }
+    for (const auto& f : frames)
+        if (f.header.pixel_format != kPixY8 || f.header.width != frames[0].header.width ||
+            f.header.height != frames[0].header.height || !f.pixels) {
+            *error = "frames must be Y8 with one size";
+            return false;
+        }
+    out->camera_id = cam;
+    std::vector<std::string> warnings;
+
+    // camera clock (pipeline.apply_camera_clock)
+    int unknown = 0;
+    for (const auto& f : frames) unknown += f.header.timestamp_source != kTsRealtime;
+    const Json& offj = cap->session["camera_clock_offset_ns"];
+    bool has_off = false;
+    int64_t off = 0;
+    if (!offj.is_null()) {
+        const double v = offj.num(NAN);
+        if (std::isfinite(v)) {
+            has_off = true;
+            off = static_cast<int64_t>(std::llround(v));
+        } else {
+            warnings.push_back("session camera_clock_offset_ns is not a number; ignored");
+        }
+    }
+    bool off_applied = false;
+    if (!unknown) {
+        if (has_off && off)
+            warnings.push_back(fmt("camera_clock_offset_ns %lld ignored: frames are stamped on the REALTIME clock",
+                                   static_cast<long long>(off)));
+    } else if (has_off) {
+        for (auto& f : frames)
+            if (f.header.timestamp_source != kTsRealtime) f.header.t_sensor_ns += off;
+        off_applied = true;
+        warnings.push_back(fmt("%d/%d frames have an UNKNOWN timestamp source; applied camera_clock_offset_ns %lld "
+                               "from the session metadata",
+                               unknown, n, static_cast<long long>(off)));
+    } else {
+        warnings.push_back(fmt("%d/%d frames have an UNKNOWN timestamp source and the session has no "
+                               "camera_clock_offset_ns: assuming the camera clock equals the IMU clock "
+                               "(t_d absorbs any offset)",
+                               unknown, n));
+    }
+    const std::string clock_json =
+        "{\"timestamp_source\": " +
+        json_quote(!unknown ? "realtime" : unknown == n ? "unknown" : "mixed") +
+        ", \"unknown_frames\": " + std::to_string(unknown) + ", \"camera_clock_offset_applied\": " +
+        jbool(off_applied) + ", \"camera_clock_offset_ns\": " + std::to_string(off_applied ? off : 0) + "}";
+
+    // rolling shutter (pipeline.apply_rolling_shutter_fallback)
+    int zero = 0;
+    for (const auto& f : frames) zero += f.header.rolling_shutter_skew_ns <= 0;
+    const Json& msj = profile_camera(opt.profile, cam)["rolling_shutter_ms"];
+    const double ms = msj.is_null() ? NAN : msj.num(NAN);
+    std::string rs_src = zero ? "none" : "header", rs_ms = "null";
+    if (zero && std::isfinite(ms) && ms > 0) {
+        for (auto& f : frames)
+            if (f.header.rolling_shutter_skew_ns <= 0) f.header.rolling_shutter_skew_ns = std::llround(ms * 1e6);
+        rs_src = "profile";
+        rs_ms = json_num(ms);
+        warnings.push_back(fmt("%d/%d frames report no rolling-shutter skew; using the profile readout %g ms", zero, n, ms));
+    } else if (zero) {
+        warnings.push_back(fmt("%d/%d frames report no rolling-shutter skew and the profile has no rolling_shutter_ms: "
+                               "treating the shutter as global (skew 0)",
+                               zero, n));
+    }
+    const std::string rs_json = "{\"rolling_shutter_source\": " + json_quote(rs_src) + ", \"rolling_shutter_ms\": " + rs_ms + "}";
+    for (const auto& w : warnings) emit(log, "warning: " + w);
+
+    Intrinsics& K = out->K;
+    if (!resolve_intrinsics(frames[0].header, cap->device, cam, opt.profile, &K, error)) return false;
+    const M3 R_dc = camera_rotation(cap->device, cam, opt.profile);
+
+    // IMU in the camera frame: uncalibrated gyro first (BA estimates the bias), calibrated accel first
+    const auto* gs = cap->sensor({kGyroUncal, kGyro});
+    const auto* as = cap->sensor({kAccel, kAccelUncal});
+    if (!gs || !as || gs->size() < 10 || as->size() < 10) {
+        *error = "capture has too few gyroscope/accelerometer events for visual-inertial recon";
+        return false;
+    }
+    std::vector<int64_t> tg;
+    std::vector<V3> wg;
+    for (const auto& s : *gs) {
+        tg.push_back(s.t_ns);
+        wg.push_back(mtv(R_dc, v3(s.v[0], s.v[1], s.v[2])));
+    }
+    out->t_acc.clear();
+    out->acc.clear();
+    for (const auto& s : *as) {
+        out->t_acc.push_back(s.t_ns);
+        out->acc.push_back(mtv(R_dc, v3(s.v[0], s.v[1], s.v[2])));
+    }
+    report(progress, "gyro", 0.0);
+    out->gyro = GyroIntegrator(tg, wg);
+    const GyroIntegrator& gyro = out->gyro;
+    FrameTiming& tm = out->timing;
+    tm.t_sensor_ns.clear();
+    tm.exposure_s.clear();
+    tm.skew_s.clear();
+    for (const auto& f : frames) {
+        tm.t_sensor_ns.push_back(f.header.t_sensor_ns);
+        tm.exposure_s.push_back(f.header.exposure_ns * 1e-9);
+        tm.skew_s.push_back(f.header.rolling_shutter_skew_ns * 1e-9);
+    }
+    tm.height = frames[0].header.height;
+    report(progress, "gyro", 1.0);
+
+    // tracks
+    const std::vector<double> a0 = tm.anchors(gyro, opt.t_d0);
+    std::vector<M3> R_rel(n - 1);
+    {
+        M3 prev = gyro.rotation_s(a0[0]);
+        for (int i = 0; i + 1 < n; ++i) {
+            const M3 cur = gyro.rotation_s(a0[i + 1]);
+            R_rel[i] = transpose(prev) * cur;
+            prev = cur;
+        }
+    }
+    std::vector<GrayImage> imgs(n);
+    for (int i = 0; i < n; ++i)
+        imgs[i] = GrayImage{frames[i].pixels, frames[i].header.width, frames[i].header.height,
+                            static_cast<int>(frames[i].header.row_stride)};
+    TrackerParams tp;
+    tp.max_features = opt.max_features;
+    report(progress, "tracks", 0.0);
+    Tracks tr = track_frames(imgs, K, R_rel, tp, [&](int i, int nn) {
+        report(progress, "tracks", static_cast<double>(i + 1) / nn);
+        return !cancelled(cancel);
+    });
+    if (cancelled(cancel)) {
+        *error = "cancelled";
+        return false;
+    }
+    if (K.has_distortion()) {
+        for (size_t o = 0; o < tr.size(); ++o) K.undistort_pixel(tr.u[o], tr.v[o], &tr.u[o], &tr.v[o]);
+        emit(log, fmt("lens distortion [%.4f, %.4f, %.4f, %.4f, %.4f] (%s): observations undistorted", K.dist[0],
+                      K.dist[1], K.dist[2], K.dist[3], K.dist[4], K.dist_source.c_str()));
+    }
+    emit(log, fmt("tracks: %d tracks, %zu observations over %d frames (%s)", tr.n_tracks, tr.size(), n, K.source.c_str()));
+    if (tr.n_tracks < 8) {
+        *error = fmt("only %d feature tracks: not enough texture or motion", tr.n_tracks);
+        return false;
+    }
+
+    // linear init and rolling-shutter BA
+    report(progress, "init", 0.0);
+    std::vector<V3> P0, X0;
+    LinearInitInfo li;
+    if (!linear_init(K, gyro, tm, tr, opt.t_d0, &P0, &X0, &li)) {
+        *error = "linear initialisation failed";
+        return false;
+    }
+    emit(log, fmt("linear init: eig_ratio %.1f, positive depth %.3f", li.eig_ratio, li.positive_depth));
+    report(progress, "ba", 0.0);
+    SfmResult sfm = bundle_adjust(K, gyro, tm, tr, P0, X0, opt.t_d0, BaOptions(), cancel);
+    if (cancelled(cancel)) {
+        *error = "cancelled";
+        return false;
+    }
+    emit(log, fmt("BA: rms %.3f px, inliers %.3f, t_d %.3f ms, b_g [%.5f, %.5f, %.5f]", sfm.rms_px, sfm.inlier_ratio,
+                  sfm.t_d * 1e3, sfm.b_g[0], sfm.b_g[1], sfm.b_g[2]));
+
+    // loosely coupled scale, then the tightly coupled VI-BA
+    report(progress, "scale", 0.0);
+    auto anchor_ns = [&](double td) {
+        const std::vector<double> a = tm.anchors(gyro, td);
+        std::vector<int64_t> r(a.size());
+        for (size_t i = 0; i < a.size(); ++i) r[i] = gyro.t0_ns + static_cast<int64_t>(std::llround(a[i] * 1e9));
+        return r;
+    };
+    const std::vector<M3> cov = position_covariance(K, gyro, tm, sfm);
+    const ScaleResult sc0 = estimate_scale(sfm.positions, anchor_ns(sfm.t_d), gyro, out->t_acc, out->acc, sfm.b_g, &cov);
+    emit(log, fmt("scale (loose): s %.4f (naive %.4f), sigma_acc %.5f", sc0.s, sc0.linear_s, sc0.sigma_acc));
+    ScaleResult sc = sc0;
+    out->intra = IntraFrameMotion();
+    if (opt.vi_outer > 0) {
+        report(progress, "viba", 0.0);
+        SfmResult sfm_vi = sfm;
+        ScaleResult sc_vi = sc0;
+        IntraFrameMotion intra;
+        ViBaOptions vo;
+        vo.outer = opt.vi_outer;
+        const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
+                                         [&](const std::string& s) { emit(log, s); }, cancel);
+        if (cancelled(cancel)) {
+            *error = "cancelled";
+            return false;
+        }
+        if (ok && std::isfinite(sc_vi.s) && sc_vi.s > 0) {
+            sfm = std::move(sfm_vi);
+            sc = sc_vi;
+            out->intra = intra;
+        } else {
+            emit(log, fmt("VI-BA returned s = %g; keeping the loosely coupled scale", sc_vi.s));
+        }
+    }
+    emit(log, fmt("scale: s %.4f +- %.4f, t_d %.3f ms, b_a [%.3f, %.3f, %.3f]", sc.s, sc.sigma_s, sfm.t_d * 1e3,
+                  sc.b_a[0], sc.b_a[1], sc.b_a[2]));
+
+    // metric, gravity-aligned outputs
+    out->anchor_ns = anchor_ns(sfm.t_d);
+    const std::vector<double> as_ = tm.anchors(gyro, sfm.t_d);
+    const M3 Ra = gravity_alignment(sc.g_w);
+    out->R_align = Ra;
+    out->R_wc.resize(n);
+    out->p_wc.resize(n);
+    for (int i = 0; i < n; ++i) {
+        out->R_wc[i] = Ra * gyro.rotation_s(as_[i], &sfm.b_g);
+        out->p_wc[i] = Ra * (sc.s * sfm.positions[i]);
+    }
+    out->points_w.resize(sfm.points.size());
+    for (size_t i = 0; i < sfm.points.size(); ++i) out->points_w[i] = Ra * (sc.s * sfm.points[i]);
+    const double f_px = 0.5 * (K.fx + K.fy);
+    const std::vector<double> host = frame_blur_px(gyro, tm.t_sensor_ns, tm.exposure_s, f_px, sfm.t_d, sfm.b_g);
+    out->blur_px.resize(n);
+    int n_hdr = 0;
+    std::vector<double> dh;
+    for (int i = 0; i < n; ++i) {
+        const double gn = frames[i].header.gyro_norm_rad_s;
+        if (std::isfinite(gn)) {
+            out->blur_px[i] = gn * f_px * tm.exposure_s[i];
+            dh.push_back(std::fabs(out->blur_px[i] - host[i]));
+            ++n_hdr;
+        } else {
+            out->blur_px[i] = host[i];
+        }
+    }
+    double bsum = 0, bmax = out->blur_px[0];
+    int above = 0;
+    for (double b : out->blur_px) {
+        bsum += b;
+        bmax = std::max(bmax, b);
+        above += b > kBlurThresholdPx;
+    }
+    std::string blur_json = "{\"mean_px\": " + json_num(bsum / n) + ", \"p95_px\": " +
+                            json_num(percentile(out->blur_px, 95.0)) + ", \"max_px\": " + json_num(bmax) +
+                            ", \"threshold_px\": " + json_num(kBlurThresholdPx) +
+                            ", \"frames_above_threshold\": " + std::to_string(above) + ", \"source\": " +
+                            json_quote(n_hdr == n ? "header gyro_norm_rad_s" : n_hdr == 0 ? "gyro (host-side)"
+                                                                                            : "mixed header/host gyro") +
+                            ", \"frames_from_header\": " + std::to_string(n_hdr);
+    if (n_hdr) blur_json += ", \"header_vs_host_median_abs_diff_px\": " + json_num(median(dh));
+    blur_json += "}";
+    std::string warn_json = "[";
+    for (size_t i = 0; i < warnings.size(); ++i) warn_json += (i ? ", " : "") + json_quote(warnings[i]);
+    warn_json += "]";
+    out->info_json = "{\"linear_init\": {\"eig_ratio\": " + json_num(li.eig_ratio) + ", \"positive_depth\": " +
+                     json_num(li.positive_depth) + ", \"median_err_px\": " + json_num(li.median_err_px) +
+                     ", \"iterations\": " + std::to_string(li.iterations) + "}, \"ba\": " + sfm.info_json +
+                     ", \"n_tracks\": " + std::to_string(sfm.tracks.n_tracks) + ", \"n_obs\": " +
+                     std::to_string(sfm.tracks.size()) + ", \"intrinsics_source\": " + json_quote(K.source) +
+                     ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
+                     ", \"scale_sigma\": " + json_num(sc.sigma_s) + ", \"scale_loose\": " + json_num(sc0.s) +
+                     ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json + ", \"blur\": " +
+                     blur_json + ", \"warnings\": " + warn_json + "}";
+    out->sfm = std::move(sfm);
+    out->scale = sc;
+    out->scale_loose = sc0.s;
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ dense
+namespace {
+
+struct ViewData {
+    std::vector<uint8_t> img;
+    std::vector<double> R, C;
+    RowPoseView v;
+};
+
+std::unique_ptr<ViewData> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i) {
+    std::unique_ptr<ViewData> d(new ViewData);
+    const FrameHeaderV1& h = cap.frames[i].header;
+    d->img = undistort_image(pr.K, cap.frames[i].pixels, h.width, h.height, static_cast<int>(h.row_stride));
+    pr.pose_at_rows(i, &d->R, &d->C);
+    RowPoseView& v = d->v;
+    v.width = h.width;
+    v.height = h.height;
+    v.fx = pr.K.fx;
+    v.fy = pr.K.fy;
+    v.cx = pr.K.cx;
+    v.cy = pr.K.cy;
+    v.image = d->img.data();
+    v.stride = h.width;
+    v.R = d->R.data();
+    v.C = d->C.data();
+    return d;
+}
+
+void depth_range(const PoseEstimate& pr, int i, double* lo, double* med, double* hi) {
+    const V3 ax = col(pr.R_wc[i], 2);
+    std::vector<double> z;
+    for (const V3& X : pr.points_w) {
+        const double d = dot(X - pr.p_wc[i], ax);
+        if (d > 0.02) z.push_back(d);
+    }
+    if (z.size() < 10) z = {0.2, 1.0};
+    *lo = 0.8 * percentile(z, 2.0);
+    *med = percentile(z, 50.0);
+    *hi = 1.25 * percentile(z, 98.0);
+}
+
+void select_keyframes(const std::vector<V3>& P, double depth_med, const std::vector<double>& blur,
+                      std::vector<int>* refs_out, std::map<int, std::vector<int>>* sources) {
+    const double min_ratio = 0.04, thresh = kBlurThresholdPx, margin = 0.25;
+    const int window = 3, n = static_cast<int>(P.size());
+    std::vector<int> refs{0};
+    for (int i = 1; i < n; ++i) {
+        if (norm(P[i] - P[refs.back()]) > min_ratio * depth_med) {
+            int pick = i;
+            if (!blur.empty()) {
+                int best = -1;
+                for (int k = i; k < std::min(i + window, n); ++k)
+                    if (norm(P[k] - P[refs.back()]) > min_ratio * depth_med && (best < 0 || blur[k] < blur[best])) best = k;
+                if (blur[i] > thresh || blur[i] - blur[best] > margin) pick = best;
+            }
+            refs.push_back(pick);
+            i = pick;
+        }
+    }
+    sources->clear();
+    for (int r : refs) {
+        std::vector<int> before, after;
+        for (int k = 0; k < n; ++k) {
+            const double b = norm(P[k] - P[r]) / depth_med;
+            if (b > 0.04 && b < 0.25) (k < r ? before : after).push_back(k);
+        }
+        std::vector<int> pick;
+        for (int j = static_cast<int>(before.size()) - 1; j >= 0 && j >= static_cast<int>(before.size()) - 2; --j)
+            pick.push_back(before[j]);
+        for (size_t j = 0; j < after.size() && j < 2; ++j) pick.push_back(after[j]);
+        if (pick.size() >= 2) (*sources)[r] = pick;
+    }
+    refs_out->clear();
+    for (int r : refs)
+        if (sources->count(r)) refs_out->push_back(r);
+}
+
+}  // namespace
+
+bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
+                       const ReconOptions& opt, std::string* dense_json, Mesh* mesh_out, std::string* error,
+                       const ReconLog& log, const ReconProgress& progress, const std::atomic<bool>* cancel) {
+    const int n = static_cast<int>(pr.p_wc.size());
+    std::vector<double> meds(n);
+    for (int i = 0; i < n; ++i) {
+        double lo, hi;
+        depth_range(pr, i, &lo, &meds[i], &hi);
+    }
+    const double depth_med = median(meds);
+    std::vector<int> refs;
+    std::map<int, std::vector<int>> sources;
+    select_keyframes(pr.p_wc, depth_med, pr.blur_px, &refs, &sources);
+    emit(log, fmt("dense: %zu keyframes, median depth %.3f m", refs.size(), depth_med));
+    if (refs.empty()) {
+        *error = "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)";
+        return false;
+    }
+    std::map<int, std::unique_ptr<ViewData>> views;
+    std::map<int, std::vector<float>> depths;
+    SweepParams sp;
+    sp.num_depths = opt.num_depths;
+    if (opt.mem_budget_bytes > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
+        const double px = static_cast<double>(cap.frames[0].header.width) * cap.frames[0].header.height;
+        const int fit = static_cast<int>(opt.mem_budget_bytes / (px * 7.0));
+        if (fit < sp.num_depths) {
+            sp.num_depths = std::max(32, fit);
+            emit(log, fmt("dense: memory budget %.0f MB -> %d depth planes (requested %d)",
+                          opt.mem_budget_bytes / 1048576.0, sp.num_depths, opt.num_depths));
+        }
+    }
+    for (size_t j = 0; j < refs.size(); ++j) {
+        if (cancelled(cancel)) {
+            *error = "cancelled";
+            return false;
+        }
+        report(progress, "depth", static_cast<double>(j) / refs.size());
+        const int r = refs[j];
+        double lo, med, hi;
+        depth_range(pr, r, &lo, &med, &hi);
+        views[r] = make_view(cap, pr, r);
+        std::vector<std::unique_ptr<ViewData>> tmp;
+        std::vector<RowPoseView> srcs;
+        for (int k : sources[r]) {
+            tmp.push_back(make_view(cap, pr, k));
+            srcs.push_back(tmp.back()->v);
+        }
+        sp.depth_min = lo;
+        sp.depth_max = hi;
+        const RowPoseView& rv = views[r]->v;
+        std::vector<float>& d = depths[r];
+        d.assign(static_cast<size_t>(rv.width) * rv.height, 0.0f);
+        plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
+        const std::vector<uint8_t> tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
+        for (size_t p = 0; p < d.size(); ++p)
+            if (!tex[p]) d[p] = 0.0f;
+    }
+    report(progress, "depth", 1.0);
+    // every map is checked against its neighbours' unfiltered depths (order independent)
+    std::map<int, std::vector<float>> raw = depths;
+    long long kept_total = 0;
+    for (int j = 0; j < static_cast<int>(refs.size()); ++j) {
+        std::vector<RowPoseView> nv;
+        std::vector<const float*> nd;
+        for (int k = std::max(0, j - 2); k < std::min(static_cast<int>(refs.size()), j + 3); ++k)
+            if (k != j) {
+                nv.push_back(views[refs[k]]->v);
+                nd.push_back(raw[refs[k]].data());
+            }
+        if (!nv.empty())
+            kept_total += filter_depth_consistency(views[refs[j]]->v, depths[refs[j]].data(), nv.data(), nd.data(),
+                                                   static_cast<int>(nv.size()), 0.01f,
+                                                   std::min(opt.min_agree, static_cast<int>(nv.size())));
+    }
+    raw.clear();
+    const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / pr.K.fx));
+    TsdfVolume tsdf(vox, 4.0 * vox);
+    std::vector<float> pts;
+    for (size_t j = 0; j < refs.size(); ++j) {
+        if (cancelled(cancel)) {
+            *error = "cancelled";
+            return false;
+        }
+        report(progress, "fusion", static_cast<double>(j) / refs.size());
+        const RowPoseView& v = views[refs[j]]->v;
+        const std::vector<float>& d = depths[refs[j]];
+        tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med));
+        for (int row = 0; row < v.height; row += 2)
+            for (int u = 0; u < v.width; u += 2) {
+                const double z = d[static_cast<size_t>(row) * v.width + u];
+                if (!(std::isfinite(z) && z > 0)) continue;
+                const V3 xc = v3((u - v.cx) / v.fx * z, (row - v.cy) / v.fy * z, z);
+                const double* R = v.R + 9 * row;
+                const double* C = v.C + 3 * row;
+                for (int a = 0; a < 3; ++a)
+                    pts.push_back(static_cast<float>(R[3 * a] * xc[0] + R[3 * a + 1] * xc[1] + R[3 * a + 2] * xc[2] + C[a]));
+            }
+    }
+    report(progress, "fusion", 1.0);
+    report(progress, "mesh", 0.0);
+    Mesh mesh = tsdf.extract(2.0f);
+    report(progress, "export", 0.0);
+    if (!write_ply_mesh(join(out_dir, "mesh.ply").c_str(), mesh)) {
+        *error = "cannot write mesh.ply";
+        return false;
+    }
+    const bool glb = write_glb(join(out_dir, "mesh.glb"), mesh);
+    const size_t npts = pts.size() / 3;
+    if (!write_ply_points(join(out_dir, "points.ply").c_str(), pts.data(), npts)) {
+        *error = "cannot write points.ply";
+        return false;
+    }
+    const long step_pts = write_step_points(join(out_dir, "points.step"), pts.data(), npts);
+    if (step_pts < 0) {
+        *error = "cannot write points.step";
+        return false;
+    }
+    emit(log, fmt("dense: %lld consistent depths, %zu points, mesh %zu vertices / %zu faces, voxel %.1f mm", kept_total,
+                  npts, mesh.vertices.size() / 3, mesh.faces.size() / 3, vox * 1e3));
+    std::string bbox = "null";  // mesh extent (m) along x, y, z
+    if (!mesh.vertices.empty()) {
+        float mn[3], mx[3];
+        for (int d = 0; d < 3; ++d) mn[d] = mx[d] = mesh.vertices[d];
+        for (size_t i = 3; i < mesh.vertices.size(); ++i) {
+            mn[i % 3] = std::min(mn[i % 3], mesh.vertices[i]);
+            mx[i % 3] = std::max(mx[i % 3], mesh.vertices[i]);
+        }
+        bbox = "[" + json_num(mx[0] - mn[0]) + ", " + json_num(mx[1] - mn[1]) + ", " + json_num(mx[2] - mn[2]) + "]";
+    }
+    std::string kf = "[";
+    for (size_t j = 0; j < refs.size(); ++j) kf += (j ? ", " : "") + std::to_string(refs[j]);
+    kf += "]";
+    std::string blur = "null";
+    if (!pr.blur_px.empty()) {
+        double ks = 0, km = 0, as = 0;
+        int ab = 0;
+        for (int r : refs) {
+            ks += pr.blur_px[r];
+            km = std::max(km, pr.blur_px[r]);
+            ab += pr.blur_px[r] > kBlurThresholdPx;
+        }
+        for (double b : pr.blur_px) as += b;
+        blur = "{\"keyframes_mean\": " + json_num(ks / refs.size()) + ", \"keyframes_max\": " + json_num(km) +
+               ", \"all_frames_mean\": " + json_num(as / pr.blur_px.size()) + ", \"threshold_px\": " +
+               json_num(kBlurThresholdPx) + ", \"keyframes_above_threshold\": " + std::to_string(ab) + "}";
+    }
+    *dense_json = "{\"keyframes\": " + kf + ", \"voxel_m\": " + json_num(vox) + ", \"n_points\": " +
+                  std::to_string(npts) + ", \"num_depths\": " + std::to_string(sp.num_depths) + ", \"mesh_vertices\": " + std::to_string(mesh.vertices.size() / 3) +
+                  ", \"mesh_faces\": " + std::to_string(mesh.faces.size() / 3) + ", \"consistent_depths\": " +
+                  std::to_string(kept_total) + ", \"median_depth_m\": " + json_num(depth_med) +
+                  ", \"mesh_glb\": " + jbool(glb) + ", \"step_points\": " + std::to_string(step_pts) +
+                  ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + "}";
+    if (mesh_out) *mesh_out = std::move(mesh);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ run
+bool run_recon(const std::string& capture_path, const std::string& out_dir, const ReconOptions& opt,
+               ReconOutput* out, std::string* error, const ReconLog& log, const ReconProgress& progress,
+               const std::atomic<bool>* cancel) {
+    report(progress, "load", 0.0);
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(out_dir, ec);
+        if (ec) {
+            *error = "cannot create " + out_dir + ": " + ec.message();
+            return false;
+        }
+    }
+    CaptureFile cap;
+    if (!load_capture_file(capture_path, opt.camera_id, &cap, error)) return false;
+    if (cap.data_crc_ok == 0) {
+        *error = "capture data CRC mismatch (file corrupted)";
+        return false;
+    }
+    report(progress, "load", 1.0);
+    PoseEstimate pr;
+    if (!estimate_poses(&cap, opt, &pr, error, log, progress, cancel)) return false;
+    if (!write_tum(join(out_dir, "trajectory.tum"), pr.anchor_ns, pr.R_wc, pr.p_wc)) {
+        *error = "cannot write trajectory.tum";
+        return false;
+    }
+    const Intrinsics& K = pr.K;
+    double path = 0;
+    for (size_t i = 1; i < pr.p_wc.size(); ++i) path += norm(pr.p_wc[i] - pr.p_wc[i - 1]);
+    std::string s = "{\n  \"schema\": \"holoscan_core.recon/1\",\n  \"camera_id\": " + json_quote(pr.camera_id) +
+                    ",\n  \"intrinsics\": {\"fx\": " + json_num(K.fx) + ", \"fy\": " + json_num(K.fy) +
+                    ", \"cx\": " + json_num(K.cx) + ", \"cy\": " + json_num(K.cy) + ", \"source\": " +
+                    json_quote(K.source) + ", \"dist_opencv_k1k2p1p2k3\": [" + json_num(K.dist[0]) + ", " +
+                    json_num(K.dist[1]) + ", " + json_num(K.dist[2]) + ", " + json_num(K.dist[3]) + ", " +
+                    json_num(K.dist[4]) + "], \"dist_source\": " + json_quote(K.dist_source) + "},\n  \"frames\": " +
+                    std::to_string(pr.anchor_ns.size()) + ",\n  \"t_d_s\": " + json_num(pr.sfm.t_d) +
+                    ",\n  \"b_g_extra_rad_s\": " + jv3(pr.sfm.b_g) + ",\n  \"reproj_rms_px\": " +
+                    json_num(pr.sfm.rms_px) + ",\n  \"inlier_ratio\": " + json_num(pr.sfm.inlier_ratio) +
+                    ",\n  \"scale\": " + json_num(pr.scale.s) + ",\n  \"scale_linear\": " +
+                    json_num(pr.scale.linear_s) + ",\n  \"g_norm_linear\": " + json_num(pr.scale.g_norm_linear) +
+                    ",\n  \"b_a\": " + jv3(pr.scale.b_a) + ",\n  \"scale_residual_m\": " +
+                    json_num(pr.scale.residual_rms_m) + ",\n  \"path_length_m\": " + json_num(path) + ",\n  " +
+                    strip_braces(pr.info_json) + ",\n  \"engine\": \"holoscan_core native (C++)\"";
+    if (opt.dense) {
+        std::string dj;
+        if (!reconstruct_dense(cap, pr, out_dir, opt, &dj, out ? &out->mesh : nullptr, error, log, progress, cancel))
+            return false;
+        s += ",\n  \"dense\": " + dj;
+        const Json d = Json::parse(dj);
+        if (out) out->n_points = static_cast<size_t>(d["n_points"].num());
+    }
+    s += "\n}\n";
+    FILE* f = std::fopen(join(out_dir, "recon.json").c_str(), "w");
+    if (!f) {
+        *error = "cannot write recon.json";
+        return false;
+    }
+    std::fwrite(s.data(), 1, s.size(), f);
+    std::fclose(f);
+    if (out) out->summary_json = s;
+    report(progress, "export", 1.0);
+    return true;
+}
+
+}  // namespace holoscan_core

@@ -286,6 +286,30 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
     return stats
 
 
+RECON_STAGES = ("load", "gyro", "tracks", "init", "ba", "viba", "depth", "fusion", "mesh", "export")
+
+
+def recon_done(summary: dict[str, Any], out_rel: str, seconds: float, error: str | None,
+               warnings: list[str]) -> dict[str, Any]:
+    """The onReconDone payload of the app (ReconRunner.run), from recon.json."""
+    ok = error is None
+    st = "done" if ok else "pending"
+    d: dict[str, Any] = {"status": "ok" if ok else "failed", "error": error or "", "dir": out_rel, "seconds": seconds,
+                         "stages": [{"name": s, "status": st} for s in RECON_STAGES],
+                         "warnings": warnings + list(summary.get("warnings", []))}
+    if ok:
+        dense = summary.get("dense") or {}
+        d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply", recon=summary,
+                 metrics={"frames": summary.get("frames"), "n_tracks": summary.get("n_tracks"),
+                          "reproj_rms_px": summary.get("reproj_rms_px"), "inlier_ratio": summary.get("inlier_ratio"),
+                          "scale": summary.get("scale"), "scale_sigma": summary.get("scale_sigma"),
+                          "t_d_ms": None if summary.get("t_d_s") is None else 1e3 * summary["t_d_s"],
+                          "path_length_m": summary.get("path_length_m"), "vertices": dense.get("mesh_vertices"),
+                          "faces": dense.get("mesh_faces"), "points": dense.get("n_points"),
+                          "bbox_m": dense.get("bbox_m"), "seconds": seconds})
+    return d
+
+
 class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
     package = PACKAGE
     label = "HoloScan Core"
@@ -315,9 +339,61 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                                  "vulkan": {"available": False, "parity": "skipped", "error": "twin has no GPU"}})
         elif action == "scan":
             self.scan(run_id, p)
+        elif action == "reconstruct":
+            self.reconstruct(run_id, str(ex.get("source_run") or run_id), p)
         else:
             self.report(run_id, {"action": action, "status": "error", "errors": [f"unknown action {action}"]})
         self.log("I", "HoloScan", f"{action} {run_id} done")
+
+    def reconstruct(self, run_id: str, source: str, p: dict[str, Any]) -> None:
+        """Models the app's on-device reconstruction (ScanActivity.startRecon -> holoscan_core::run_recon): rebuilds
+        scan_<source>.mcap into recon_<source>/ and reports the same 'recon' payload the app sends to its UI. The twin
+        runs the same C++ core as a host process (holoscan_recon, $HOLOSCAN_RECON or PATH) or, without it, the
+        Python reference pipeline; it never executes the APK."""
+        import os
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        src = posixpath.join(self.files_dir, f"scan_{source}.mcap")
+        host_src = Path(self.device.vfs.host(src))
+        if not host_src.is_file():
+            self.report(run_id, {"action": "reconstruct", "status": "error", "source_run": source,
+                                 "errors": [f"no capture scan_{source}.mcap"]})
+            return
+        out_dev = posixpath.join(self.files_dir, f"recon_{source}")
+        self.device.vfs.mkdir(out_dev, parents=True)
+        host_out = Path(self.device.vfs.host(out_dev))
+        prof = os.environ.get("HOLOSCAN_PROFILE") or str(Path(__file__).resolve().parents[2] / "profiles/sm-n950f.json")
+        prof = prof if Path(prof).is_file() else None
+        exe = os.environ.get("HOLOSCAN_RECON") or shutil.which("holoscan_recon")
+        warnings = ["twin: reconstruction ran on the host (" + ("native C++ core" if exe else "Python reference")
+                    + "), not inside the APK"]
+        if prof is None:
+            warnings.append("no rig profile found: intrinsics from the capture metadata")
+        t0 = time.time()
+        err = None
+        try:
+            if exe:
+                cmd = [exe, str(host_src), str(host_out), "--camera", p["camera"]] + (["--profile", prof] if prof else [])
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+                if r.returncode != 0:
+                    err = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+            else:
+                from .pipeline import run as py_run
+                py_run(host_src, host_out, prof, camera_id=p["camera"], log=lambda s: None)
+        except Exception as e:  # noqa: BLE001 - reported, like the app does
+            err = str(e)
+        seconds = round(time.time() - t0, 1)
+        summary = {}
+        if err is None:
+            try:
+                summary = json.loads((host_out / "recon.json").read_text())
+            except (OSError, ValueError) as e:
+                err = f"no recon.json: {e}"
+        done = recon_done(summary, f"recon_{source}", seconds, err, warnings)
+        self.report(run_id, {"action": "reconstruct", "status": "ok" if err is None else "error", "source_run": source,
+                             "recon": done, "errors": [] if err is None else [err]})
 
     def scan(self, run_id: str, p: dict[str, Any]) -> None:
         if p["camera"] not in self.device.camera_ids():

@@ -42,4 +42,23 @@ final class NativeCapture {
 
     /** Writes a tiny capture to path through the C API: 0 on success, negative on failure. */
     static native long selfTest(String path);
+
+    /** Progress and log lines of {@link #reconstruct}, delivered on the calling thread. */
+    interface ReconListener {
+        /** Blocking here pauses the pipeline (used by the thermal guard). */
+        void onProgress(String stage, double fraction);
+
+        void onLog(String line);
+    }
+
+    /**
+     * Full on-device reconstruction of an MCAP capture into outDir (trajectory.tum, recon.json, mesh.ply,
+     * mesh.glb, points.ply, points.step). Blocks for the whole run. Returns recon.json, or
+     * {"error", "cancelled"}.
+     */
+    static native String reconstruct(String capturePath, String outDir, String profileJson, String optionsJson,
+                                     ReconListener listener);
+
+    /** Asks a running {@link #reconstruct} to stop at its next check. */
+    static native void cancelRecon();
 }

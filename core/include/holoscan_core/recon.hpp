@@ -1,0 +1,119 @@
+// holoscan-core: on-device reconstruction of a capture file — a C++ port of python/holoscan_core/{pipeline,dense,
+// blur}.py. Pose stage (gyro, KLT, rolling-shutter BA, metric scale, VI-BA, gravity frame) then the dense stage
+// (keyframes, plane-sweep SGM, texture mask, multi-view consistency, TSDF, marching tetrahedra) and the exports
+// (trajectory.tum, recon.json, mesh.ply, mesh.glb, points.ply). The Python package stays the reference.
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "holoscan_core/capture_reader.hpp"
+#include "holoscan_core/dense.hpp"
+#include "holoscan_core/pose.hpp"
+
+namespace holoscan_core {
+
+constexpr double kBlurThresholdPx = 1.0;  // blur.BLUR_THRESHOLD_PX
+
+struct ReconOptions {
+    std::string camera_id;          // empty: the first frame's camera
+    Json profile;                   // rig profile (object) or Null
+    int max_features = 400;
+    double t_d0 = 0.0;
+    int vi_outer = 3;
+    bool dense = true;
+    int num_depths = 96;
+    // > 0: cap the plane-sweep cost volume (width x height x depths x 7 bytes) to this many bytes by lowering
+    // num_depths (not below 32); the summary records the depths actually used.
+    double mem_budget_bytes = 0;
+    double voxel_m = 0.0;           // 0: clip(2 depth_med / fx, 1.5 mm, 10 mm)
+    int min_agree = 2;
+};
+
+// Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
+// frac is the progress within the stage (0..1). Called from the reconstructing thread.
+using ReconProgress = std::function<void(const std::string& stage, double frac)>;
+using ReconLog = std::function<void(const std::string& line)>;
+
+struct PoseEstimate {
+    PoseEstimate() = default;
+    PoseEstimate(const PoseEstimate&) = delete;  // intra points at timing/gyro
+    PoseEstimate& operator=(const PoseEstimate&) = delete;
+    std::string camera_id;
+    Intrinsics K;
+    FrameTiming timing;
+    GyroIntegrator gyro;
+    std::vector<int64_t> t_acc;
+    std::vector<V3> acc;
+    SfmResult sfm;
+    ScaleResult scale;
+    double scale_loose = 0;
+    M3 R_align = eye3();
+    std::vector<int64_t> anchor_ns;
+    std::vector<M3> R_wc;
+    std::vector<V3> p_wc, points_w;
+    IntraFrameMotion intra;          // invalid: interpolate anchors linearly
+    std::vector<double> blur_px;
+    std::string info_json = "{}";    // linear_init ... warnings (recon_summary's **pr.info)
+
+    // Camera-to-world rotation (row-major) and centre for rows [0, height) of a frame (rolling shutter).
+    void pose_at_rows(int frame, std::vector<double>* R9, std::vector<double>* C3) const;
+};
+
+// Pose stage on a loaded capture (frames of other cameras are ignored; frame times may be adjusted in place by the
+// camera-clock / rolling-shutter fallbacks). Returns false with *error on failure or cancel.
+bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out, std::string* error,
+                    const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
+                    const std::atomic<bool>* cancel = nullptr);
+
+// Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object.
+bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
+                       const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
+                       const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
+                       const std::atomic<bool>* cancel = nullptr);
+
+struct ReconOutput {
+    std::string summary_json;  // recon.json content
+    Mesh mesh;                 // empty without the dense stage
+    size_t n_points = 0;
+};
+
+// pipeline.run: load, poses, trajectory.tum, dense, recon.json. out_dir must exist.
+bool run_recon(const std::string& capture_path, const std::string& out_dir, const ReconOptions& opt,
+               ReconOutput* out, std::string* error, const ReconLog& log = nullptr,
+               const ReconProgress& progress = nullptr, const std::atomic<bool>* cancel = nullptr);
+
+// ------------------------------------------------------------------------------------------- building blocks
+// geom.resolve_intrinsics / camera_rotation.
+bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
+                        const Json& profile, Intrinsics* K, std::string* error);
+M3 camera_rotation(const Json& device, const std::string& camera_id, const Json& profile);
+M3 device_from_camera(const std::string& facing, int sensor_orientation);
+
+// blur.frame_blur_px.
+std::vector<double> frame_blur_px(const GyroIntegrator& g, const std::vector<int64_t>& t_sensor_ns,
+                                  const std::vector<double>& exposure_s, double f_px, double t_d, const V3& b_g,
+                                  int samples = 5);
+
+// Image ops (OpenCV-compatible borders: box filters reflect-101, dilation ignores outside pixels).
+void box_blur(const float* in, int w, int h, int k, float* out);
+double image_noise(const uint8_t* img, int w, int h, int stride);
+std::vector<uint8_t> texture_mask(const uint8_t* img, int w, int h, int stride, int k = 5, double n_sigma = 3.0,
+                                  int grow = 4);
+// Ideal pinhole image with the same K (bilinear, outside = 0); copies when there is no distortion.
+std::vector<uint8_t> undistort_image(const Intrinsics& K, const uint8_t* img, int w, int h, int stride);
+
+// Exports.
+bool write_tum(const std::string& path, const std::vector<int64_t>& t_ns, const std::vector<M3>& R,
+               const std::vector<V3>& p);
+void quat_from_matrix(const M3& R, double q[4]);  // scipy as_quat order: x y z w
+bool write_glb(const std::string& path, const Mesh& m);  // false (nothing written) for an empty mesh
+// ISO 10303-21 (AP214) point cloud for CAD: CARTESIAN_POINTs in millimetres inside a GEOMETRIC_CURVE_SET of one
+// product. More than max_points points are thinned with a uniform stride. Returns the number of points written,
+// or -1 on an I/O error (0 points writes nothing).
+long write_step_points(const std::string& path, const float* xyz_m, size_t n, size_t max_points = 200000);
+
+}  // namespace holoscan_core

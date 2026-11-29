@@ -2,19 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "imu_reader.hpp"
 #include "native_capture.hpp"
 #include "holoscan_core/c_api.h"
+#include "holoscan_core/json.hpp"
+#include "holoscan_core/recon.hpp"
 
 namespace {
 
 std::mutex g_mu;  // open/close are rare and called from one worker thread; offers use a snapshot pointer
 std::unique_ptr<hsc_app::NativeCapture> g_cap;
 std::unique_ptr<hsc_app::ImuReader> g_imu;
+std::atomic<bool> g_recon_cancel{false};
+std::mutex g_recon_mu;  // one reconstruction at a time
 
 std::string str(JNIEnv* env, jstring s) {
     if (!s) return {};
@@ -139,5 +145,64 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
     if (!hsc_capture_close(cap, "{\"frames\":2,\"sensor_events\":4}", 100000000)) return -4;
     return 0;
 }
+
+// On-device reconstruction (holoscan_core::run_recon): poses, dense depth, TSDF mesh, exports into out_dir.
+// options JSON: {"camera", "num_depths", "dense", "vi_outer", "max_features"}; profile JSON: rig profile or "".
+// listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
+// thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or
+// {"error": ..., "cancelled": bool}.
+JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir, jstring profile_json,
+                          jstring options_json, jobject listener) {
+    using holoscan_core::Json;
+    using holoscan_core::json_quote;
+    auto fail = [&](const std::string& e) {
+        const std::string j = "{\"error\":" + json_quote(e) + ",\"cancelled\":" + (g_recon_cancel ? "true" : "false") + "}";
+        return env->NewStringUTF(j.c_str());
+    };
+    std::unique_lock<std::mutex> busy(g_recon_mu, std::try_to_lock);
+    if (!busy.owns_lock()) return fail("a reconstruction is already running");
+    g_recon_cancel = false;
+    holoscan_core::ReconOptions opt;
+    std::string perr;
+    const std::string pj = str(env, profile_json);
+    if (!pj.empty()) {
+        opt.profile = Json::parse(pj, &perr);
+        if (!perr.empty()) return fail("profile JSON: " + perr);
+    }
+    const std::string oj = str(env, options_json);
+    if (!oj.empty()) {
+        const Json o = Json::parse(oj, &perr);
+        if (!perr.empty()) return fail("options JSON: " + perr);
+        if (o["camera"].is_string()) opt.camera_id = o["camera"].str();
+        if (o["num_depths"].is_number()) opt.num_depths = static_cast<int>(o["num_depths"].num());
+        if (o["vi_outer"].is_number()) opt.vi_outer = static_cast<int>(o["vi_outer"].num());
+        if (o["max_features"].is_number()) opt.max_features = static_cast<int>(o["max_features"].num());
+        if (o["mem_budget_mb"].is_number()) opt.mem_budget_bytes = o["mem_budget_mb"].num() * 1048576.0;
+        if (o.has("dense")) opt.dense = o["dense"].boolean(true);
+    }
+    jclass lc = listener ? env->GetObjectClass(listener) : nullptr;
+    jmethodID on_prog = lc ? env->GetMethodID(lc, "onProgress", "(Ljava/lang/String;D)V") : nullptr;
+    jmethodID on_log = lc ? env->GetMethodID(lc, "onLog", "(Ljava/lang/String;)V") : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    const std::thread::id me = std::this_thread::get_id();  // worker threads are not attached to the JVM
+    auto call = [&](jmethodID m, const std::string& s, const double* frac) {
+        if (!m || std::this_thread::get_id() != me) return;
+        jstring js = env->NewStringUTF(s.c_str());
+        if (frac) env->CallVoidMethod(listener, m, js, *frac);
+        else env->CallVoidMethod(listener, m, js);
+        env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    };
+    holoscan_core::ReconOutput out;
+    std::string err;
+    const bool ok = holoscan_core::run_recon(
+        str(env, capture), str(env, out_dir), opt, &out, &err,
+        [&](const std::string& line) { call(on_log, line, nullptr); },
+        [&](const std::string& stage, double f) { call(on_prog, stage, &f); }, &g_recon_cancel);
+    if (!ok) return fail(err.empty() ? "reconstruction failed" : err);
+    return env->NewStringUTF(out.summary_json.c_str());
+}
+
+JNI(void, cancelRecon)(JNIEnv*, jclass) { g_recon_cancel = true; }
 
 }  // extern "C"

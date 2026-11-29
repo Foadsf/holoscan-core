@@ -1,0 +1,93 @@
+// holoscan-core (internal): the rolling-shutter bundle-adjustment problem (sfm._Problem) and, with a ViSetup, the
+// tightly coupled visual-inertial problem (viba._VIProblem) on the same unknown layout.
+//
+// logical x = [P[1:] (3(n-1)), X (3m), b_g (3), t_d, | VI: s, v (3n), g (3), b_a (3)]
+// residuals = 2 per observation (pixels), gauge, b_g prior (3), t_d prior, | VI: per interval rp (3), rv (3),
+//             then b_a prior (3) and |g| (1), all inertial rows times w_in.
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <vector>
+
+#include "holoscan_core/pose.hpp"
+#include "lm.hpp"
+
+namespace holoscan_core {
+
+constexpr double kPriorBg = 0.1;   // sfm.PRIOR_BG_RAD_S
+constexpr double kPriorTd = 0.05;  // sfm.PRIOR_TD_S
+constexpr double kGravity = 9.80665;
+
+struct ViSetup {
+    const IntraFrameMotion* intra = nullptr;  // offsets at td_ref (read at construction only)
+    double td_ref = 0;
+    std::vector<Preint> pre;                  // per anchor interval, at td_ref
+    std::vector<V3> dalpha, dbeta;            // d(alpha, beta)/d(t_d)
+    double sig_acc = 0.01, w_in = 1, sigma_ba = 0.2, sig_g = 0.01;
+};
+
+class RsProblem : public lm::Problem {
+public:
+    RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr, double scale_ref,
+              const ViSetup* vi = nullptr);
+
+    const lm::Structure& structure() const override { return st_; }
+    void residuals(const std::vector<double>& x, std::vector<double>* r) override;
+    void jacobian(const std::vector<double>& x, const std::vector<double>& r, lm::Jacobian* J) override;
+
+    struct State {
+        std::vector<V3> P;
+        const double* X = nullptr;
+        V3 bg{};
+        double td = 0;
+        double s = 1;
+        const double* v = nullptr;
+        V3 g{}, ba{};
+    };
+    State unpack(const std::vector<double>& x) const;
+    // Pixel projection of observation o (after set_offsets for VI); z = camera depth.
+    void project(const State& st, const std::vector<double>& anchors, int o, double* u, double* v, double* z) const;
+    std::vector<double> anchors(double td) const { return tm_.anchors(g_, td); }
+    void set_offsets(const State& st);
+    // Inertial rows (unweighted by w_in), 6 per interval then b_a (3) and |g| (1).
+    void inertial(const State& st, double* out) const;
+
+    int n() const { return n_; }
+    int m() const { return m_; }
+    int nobs() const { return nobs_; }
+    int nvis() const { return 3 * (n_ - 1) + 3 * m_ + 4; }
+    // logical indices
+    int lBG() const { return 3 * (n_ - 1) + 3 * m_; }
+    int lTD() const { return lBG() + 3; }
+    int lS() const { return lTD() + 1; }
+    // camera indices
+    int cP(int f) const { return 3 * (f - 1); }
+    int cBG() const { return 3 * (n_ - 1); }
+    int cTD() const { return cBG() + 3; }
+    int cS() const { return cTD() + 1; }
+    int cV(int k) const { return cS() + 1 + 3 * k; }
+    int cG() const { return cS() + 1 + 3 * n_; }
+    int cBA() const { return cG() + 3; }
+    int n_inertial() const { return vi_ ? 6 * (n_ - 1) + 4 : 0; }
+    const ViSetup* vi() const { return vi_ ? &vis_ : nullptr; }
+
+private:
+    const Intrinsics& K_;
+    const GyroIntegrator& g_;
+    const FrameTiming& tm_;
+    const Tracks& tr_;
+    double scale_ref_;
+    bool vi_ = false;
+    ViSetup vis_;
+    int n_, m_, nobs_;
+    std::vector<int> k0_;          // BA: left anchor of each observation's interpolation pair
+    std::vector<int> kk_;          // VI: left anchor of the interval holding the row
+    std::vector<double> dtr_;      // VI: row time - frame anchor
+    std::vector<V3> D0_, off_;     // VI: metric offsets at td_ref; current offsets (visual units)
+    std::vector<V3> v0_;
+    lm::Structure st_;
+
+    void obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const;
+};
+
+}  // namespace holoscan_core

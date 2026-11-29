@@ -202,7 +202,37 @@ final class CameraCapture {
             setIfSupported(b, CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES,
                     CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
         }
+        if (torch && hasFlash()) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
         return b;
+    }
+
+    private volatile boolean torch;
+
+    boolean hasFlash() {
+        return Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+    }
+
+    boolean torchOn() {
+        return torch && hasFlash();
+    }
+
+    /**
+     * Continuous torch (AE stays on, so the locked exposure was metered with whatever light was present at lock
+     * time). Applied to the running repeating request, or to the next one. False without a flash unit.
+     */
+    synchronized boolean setTorch(boolean on) {
+        if (!hasFlash()) return false;
+        torch = on;
+        CaptureRequest.Builder b = builder;
+        CameraCaptureSession s = session;
+        if (b == null || s == null) return true;
+        try {
+            b.set(CaptureRequest.FLASH_MODE, on ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+            s.setRepeatingRequest(b.build(), callback, handler);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void setIfSupported(CaptureRequest.Builder b, CaptureRequest.Key<Integer> key,

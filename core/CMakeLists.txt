@@ -18,7 +18,9 @@ set(HSC_CORE_SOURCES
   src/capture.cpp
   src/census.cpp
 )
-foreach(extra src/geometry.cpp src/sgm.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp)
+foreach(extra src/geometry.cpp src/sgm.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
+              src/linalg.cpp src/json.cpp src/capture_reader.cpp src/imu.cpp src/tracker.cpp src/lm.cpp
+              src/sfm.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${extra})
     list(APPEND HSC_CORE_SOURCES ${extra})
   endif()
@@ -34,6 +36,12 @@ if(MSVC)
   target_compile_options(holoscan_core_static PRIVATE /W4 /permissive-)
 else()
   target_compile_options(holoscan_core_static PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+option(HOLOSCAN_CORE_BUILD_TOOLS "Build the native reconstruction CLI (holoscan_recon)" ON)
+if(HOLOSCAN_CORE_BUILD_TOOLS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/holoscan_recon.cpp)
+  add_executable(holoscan_recon tools/holoscan_recon.cpp)
+  target_link_libraries(holoscan_recon PRIVATE holoscan_core_static)
 endif()
 
 if(HOLOSCAN_CORE_BUILD_CAPI AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/c_api.cpp)

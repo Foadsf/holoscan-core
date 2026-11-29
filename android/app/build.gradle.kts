@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.foadsf.holoscan"
         minSdk = 21
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
@@ -79,6 +79,9 @@ android {
     lint {
         abortOnError = false
     }
+
+    // Rig profiles (profiles/<model>.json) ship as assets: on-device reconstruction uses the one matching Build.MODEL.
+    sourceSets["main"].assets.srcDir(rootProject.file("../profiles"))
 }
 
 dependencies {

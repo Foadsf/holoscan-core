@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs on the CI host against a booted emulator/device: install the APK, then selftest, probe and (API >= 24)
-# a short scan, polling report_<run>.json written by the app. Usage: emulator_test.sh <apk> [out-dir]
+# a short scan and an on-device reconstruction of it, polling report_<run>.json written by the app. Usage: emulator_test.sh <apk> [out-dir]
 # Reports live in the app's external files dir (internal files dir when no external storage is mounted); the app
 # also logs "report <path> status=<s>" to logcat (tag HoloScan).
 set -eu
@@ -29,7 +29,7 @@ run_action() {
   action=$1; run=$2; shift 2
   adb shell am start -W -n "$PKG/.ScanActivity" --es action "$action" --es run_id "$run" "$@"
   i=0
-  while [ "$i" -lt 120 ]; do
+  while [ "$i" -lt "${POLL_S:-120}" ]; do
     if app_cat "report_$run.json" | tr -d '\r' > "$OUT/report_$run.json" \
        && grep -q '"status"' "$OUT/report_$run.json"; then
       cat "$OUT/report_$run.json"
@@ -51,6 +51,17 @@ assert d.get("schema") == "holoscan_core.report/1", d
 assert d["status"] == "ok", d.get("errors")
 assert eval(sys.argv[2]), (sys.argv[2], d)
 print("check ok:", sys.argv[2])
+PY
+}
+
+# check_ran <report> <python expression over d>: like check, but the action may end in an honest error
+check_ran() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("schema") == "holoscan_core.report/1", d
+assert eval(sys.argv[2]), (sys.argv[2], d)
+print("check ok:", sys.argv[2], "| status", d["status"], d.get("errors"))
 PY
 }
 
@@ -86,6 +97,13 @@ if [ "$API" -ge 24 ]; then
   fi
   ls -l "$F"
   holoscan-core inspect "$OUT/scan_sc$API.mcap"
+  # On-device reconstruction (JNI -> holoscan_core::run_recon) of that capture. The emulator's virtual scene may
+  # not give a solvable scan, so an honest pipeline error passes; a crash, a missing report or a JNI link error
+  # does not. A successful run must have written the mesh exports.
+  POLL_S=900 run_action reconstruct "rc$API" --es source_run "sc$API"
+  check_ran "$OUT/report_rc$API.json" 'd["action"] == "reconstruct" and d["recon"]["status"] in ("ok", "failed") and len(d["recon"]["stages"]) == 10'
+  check_ran "$OUT/report_rc$API.json" '"LinkError" not in json.dumps(d) and "NoSuchMethod" not in json.dumps(d)'
+  check_ran "$OUT/report_rc$API.json" 'd["recon"]["status"] != "ok" or (d["recon"]["metrics"]["faces"] > 0 and d["recon"]["mesh_url"].endswith("mesh.glb"))'
 else
   echo "scan skipped on API $API (< 24)"
 fi

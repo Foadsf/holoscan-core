@@ -1,0 +1,197 @@
+// holoscan-core: capture file reader (see capture_reader.hpp). Mirrors python/holoscan_core/mcapio.read_mcap and
+// capture.load_capture for unchunked files.
+// SPDX-License-Identifier: Apache-2.0
+#include "holoscan_core/capture_reader.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <set>
+
+#include "holoscan_core/crc32.hpp"
+
+namespace holoscan_core {
+
+namespace {
+
+const uint8_t kMagic[8] = {0x89, 'M', 'C', 'A', 'P', '0', '\r', '\n'};
+
+template <class T> T rd(const uint8_t* p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
+
+struct Cursor {
+    const uint8_t* p;
+    size_t n, o = 0;
+    bool ok = true;
+    bool need(size_t k) {
+        if (o + k > n) ok = false;
+        return ok;
+    }
+    template <class T> T get() {
+        if (!need(sizeof(T))) return T();
+        T v = rd<T>(p + o);
+        o += sizeof(T);
+        return v;
+    }
+    std::string str() {
+        const uint32_t len = get<uint32_t>();
+        if (!need(len)) return std::string();
+        std::string s(reinterpret_cast<const char*>(p + o), len);
+        o += len;
+        return s;
+    }
+    std::map<std::string, std::string> str_map() {
+        const uint32_t len = get<uint32_t>();
+        std::map<std::string, std::string> m;
+        if (!need(len)) return m;
+        const size_t end = o + len;
+        while (ok && o < end) {
+            std::string k = str();
+            std::string v = str();
+            m[k] = v;
+        }
+        return m;
+    }
+};
+
+std::string replace_legacy(const std::string& s) {
+    const std::string legacy = "scan3d.";
+    if (s.compare(0, legacy.size(), legacy) == 0) return "holoscan_core." + s.substr(legacy.size());
+    return s;
+}
+
+}  // namespace
+
+std::vector<std::string> CaptureFile::camera_ids() const {
+    std::vector<std::string> ids;
+    std::set<std::string> seen;
+    for (const auto& f : frames)
+        if (seen.insert(f.camera_id).second) ids.push_back(f.camera_id);
+    return ids;
+}
+
+const std::vector<SensorSample>* CaptureFile::sensor(std::initializer_list<int32_t> types) const {
+    for (int32_t t : types) {
+        auto it = sensors.find(t);
+        if (it != sensors.end() && !it->second.empty()) return &it->second;
+    }
+    return nullptr;
+}
+
+bool load_capture_file(const std::string& path, const std::string& camera_id, CaptureFile* out, std::string* error) {
+    auto fail = [&](const std::string& m) {
+        if (error) *error = m;
+        return false;
+    };
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return fail("cannot open " + path);
+    std::fseek(f, 0, SEEK_END);
+    const long sz = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (sz <= 0) {
+        std::fclose(f);
+        return fail("empty file " + path);
+    }
+    out->bytes.resize(static_cast<size_t>(sz));
+    const size_t got = std::fread(out->bytes.data(), 1, out->bytes.size(), f);
+    std::fclose(f);
+    if (got != out->bytes.size()) return fail("short read " + path);
+    const uint8_t* b = out->bytes.data();
+    const size_t n = out->bytes.size();
+    if (n < 16 + 29 || std::memcmp(b, kMagic, 8) != 0 || std::memcmp(b + n - 8, kMagic, 8) != 0)
+        return fail("missing MCAP magic");
+    const size_t foot = n - 8 - 29;
+    if (b[foot] != 0x02) return fail("missing MCAP footer");
+
+    std::map<uint16_t, std::string> schema_kind;
+    struct Ch { uint16_t schema; std::map<std::string, std::string> meta; };
+    std::map<uint16_t, Ch> channels;
+    std::map<std::string, std::string> attachments;
+    size_t o = 8;
+    while (o < foot) {
+        if (o + 9 > n) return fail("truncated record header");
+        const uint8_t op = b[o];
+        const uint64_t len = rd<uint64_t>(b + o + 1);
+        if (o + 9 + len > n) return fail("truncated record at " + std::to_string(o));
+        Cursor c{b + o + 9, static_cast<size_t>(len)};
+        if (op == 0x01) {
+            out->profile = c.str();
+            out->library = c.str();
+        } else if (op == 0x03) {
+            const uint16_t sid = c.get<uint16_t>();
+            schema_kind[sid] = replace_legacy(c.str());
+        } else if (op == 0x04) {
+            const uint16_t cid = c.get<uint16_t>();
+            Ch ch;
+            ch.schema = c.get<uint16_t>();
+            c.str();
+            c.str();
+            ch.meta = c.str_map();
+            channels[cid] = ch;
+        } else if (op == 0x05) {
+            const uint16_t cid = c.get<uint16_t>();
+            c.o = 22;
+            if (len < 22) return fail("short message record");
+            const uint8_t* data = b + o + 9 + 22;
+            const size_t dn = static_cast<size_t>(len) - 22;
+            auto it = channels.find(cid);
+            if (it == channels.end()) return fail("message on an unknown channel");
+            const std::string& kind = schema_kind[it->second.schema];
+            if (kind == kFrameSchemaName) {
+                auto mi = it->second.meta.find("camera_id");
+                const std::string cam = mi == it->second.meta.end() ? "0" : mi->second;
+                if (!camera_id.empty() && cam != camera_id) {
+                    o += 9 + len;
+                    continue;
+                }
+                CaptureFrame fr;
+                fr.camera_id = cam;
+                if (!decode_frame_header(data, dn, &fr.header)) return fail("bad frame header");
+                if (fr.header.pixel_format == kPixY8 &&
+                    kFrameHeaderBytes + static_cast<size_t>(fr.header.payload_bytes) <= dn &&
+                    static_cast<size_t>(fr.header.row_stride) * fr.header.height <= fr.header.payload_bytes)
+                    fr.pixels = data + kFrameHeaderBytes;
+                out->frames.push_back(fr);
+            } else if (kind == kSensorSchemaName) {
+                SensorEventV1 e;
+                if (!decode_sensor_event(data, dn, &e)) return fail("bad sensor event");
+                SensorSample s;
+                s.t_ns = e.t_ns;
+                s.accuracy = e.accuracy;
+                for (int k = 0; k < 6; ++k) s.v[k] = e.v[k];
+                out->sensors[e.type].push_back(s);
+            }
+        } else if (op == 0x06) {
+            return fail("chunked MCAP files are not supported");
+        } else if (op == 0x09) {
+            c.get<uint64_t>();
+            c.get<uint64_t>();
+            const std::string name = c.str();
+            c.str();
+            const uint64_t dl = c.get<uint64_t>();
+            if (!c.need(static_cast<size_t>(dl))) return fail("truncated attachment");
+            attachments[name] = std::string(reinterpret_cast<const char*>(c.p + c.o), static_cast<size_t>(dl));
+        } else if (op == 0x0F) {
+            const uint32_t dcrc = c.get<uint32_t>();
+            out->data_crc_ok = dcrc == 0 ? -1 : (crc32_update(0, b, o) == dcrc ? 1 : 0);
+        }
+        o += 9 + static_cast<size_t>(len);
+    }
+    if (out->profile != kCaptureProfile && out->profile != "scan3d")
+        return fail("not a holoscan_core capture (profile '" + out->profile + "')");
+    std::stable_sort(out->frames.begin(), out->frames.end(), [](const CaptureFrame& a, const CaptureFrame& b2) {
+        return a.header.t_sensor_ns < b2.header.t_sensor_ns;
+    });
+    for (auto& kv : out->sensors)
+        std::stable_sort(kv.second.begin(), kv.second.end(),
+                         [](const SensorSample& a, const SensorSample& b2) { return a.t_ns < b2.t_ns; });
+    out->device = Json::parse(attachments["device.json"]);
+    out->session = Json::parse(attachments["session.json"]);
+    out->stats = Json::parse(attachments["stats.json"]);
+    return true;
+}
+
+}  // namespace holoscan_core
