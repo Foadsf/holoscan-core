@@ -88,9 +88,8 @@ class Intrinsics:
         uv = np.asarray(uv, dtype=np.float64)
         if not self.has_distortion or len(uv) == 0:
             return uv
-        crit = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-12)
-        out = cv2.undistortPointsIter(uv.reshape(-1, 1, 2), self.K, self.dist, None, self.K, crit)
-        return out.reshape(-1, 2)
+        x, y = undistort_normalized((uv[:, 0] - self.cx) / self.fx, (uv[:, 1] - self.cy) / self.fy, self.dist)
+        return np.stack([x * self.fx + self.cx, y * self.fy + self.cy], 1)
 
     def distort_points(self, uv: np.ndarray) -> np.ndarray:
         """Inverse of undistort_points: ideal pinhole pixels -> raw (distorted) pixels."""
@@ -118,6 +117,31 @@ def distort_normalized(x: np.ndarray, y: np.ndarray, dist) -> tuple[np.ndarray, 
     rad = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))
     return (x * rad + 2 * p1 * x * y + p2 * (r2 + 2 * x * x),
             y * rad + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y)
+
+
+def undistort_normalized(xd: np.ndarray, yd: np.ndarray, dist, iters: int = 30) -> tuple[np.ndarray, np.ndarray]:
+    """Inverse of distort_normalized by Newton's method with the analytic 2x2 Jacobian (vectorised).
+
+    Pure NumPy, so it does not depend on OpenCV's undistortPointsIter (removed in OpenCV 5)."""
+    k1, k2, p1, p2, k3 = (list(np.ravel(dist)) + [0.0] * 5)[:5]
+    xd, yd = np.asarray(xd, dtype=np.float64), np.asarray(yd, dtype=np.float64)
+    x, y = xd.copy(), yd.copy()
+    for _ in range(iters):
+        fx, fy = distort_normalized(x, y, dist)
+        rx, ry = fx - xd, fy - yd
+        if max(np.abs(rx).max(initial=0.0), np.abs(ry).max(initial=0.0)) < 1e-15:
+            break
+        r2 = x * x + y * y
+        rad = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))
+        drad = 2.0 * (k1 + r2 * (2.0 * k2 + 3.0 * k3 * r2))      # d rad / d x = x * drad
+        j11 = rad + x * x * drad + 2 * p1 * y + 6 * p2 * x
+        j12 = x * y * drad + 2 * p1 * x + 2 * p2 * y
+        j21 = x * y * drad + 2 * p1 * x + 2 * p2 * y
+        j22 = rad + y * y * drad + 6 * p1 * y + 2 * p2 * x
+        det = j11 * j22 - j12 * j21
+        x = x - (j22 * rx - j12 * ry) / det
+        y = y - (j11 * ry - j21 * rx) / det
+    return x, y
 
 
 def android_to_opencv_distortion(lens_distortion) -> np.ndarray:
