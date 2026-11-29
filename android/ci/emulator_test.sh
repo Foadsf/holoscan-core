@@ -38,6 +38,7 @@ run_action() {
     i=$((i + 1)); sleep 1
   done
   echo "timeout waiting for report_$run.json"; adb logcat -d -s HoloScan AndroidRuntime:E | tail -50
+  echo "--- crash buffer (native crashes)"; adb logcat -d -b crash | tail -60
   return 1
 }
 

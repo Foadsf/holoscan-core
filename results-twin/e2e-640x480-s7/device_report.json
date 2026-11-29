@@ -1,0 +1,32 @@
+{
+  "schema": "holoscan_core.report/1",
+  "run_id": "e2e",
+  "app_version": "0.2.0",
+  "action": "scan",
+  "status": "ok",
+  "mcap": "/storage/emulated/0/Android/data/io.github.foadsf.holoscan/files/scan_e2e.mcap",
+  "frames": 180,
+  "sensor_events": 5174,
+  "dropped_frames": 0,
+  "queue_overflows": 0,
+  "steady": {
+    "gyro": true,
+    "passed": true,
+    "waited_ms": 0,
+    "threshold_rad_s": 0.05,
+    "hold_ms": 500,
+    "norm_rad_s": 0.2808927699129348
+  },
+  "camera_configure": "640x480 ok",
+  "blurry_frames": 0,
+  "blur_px_limit": 1.0,
+  "camera_clock_offset_ns_final": null,
+  "duration_ms": 6000,
+  "errors": [],
+  "render_wall_s": 477.5,
+  "sim3d_twin": {
+    "twin": true,
+    "profile": "SM-N950F",
+    "physics": "sim3d tier1_cpu raycaster + synthesize_imu"
+  }
+}
