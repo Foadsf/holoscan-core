@@ -12,7 +12,19 @@
 - `recon.json` gains `stage_ms` (wall time per stage), `threads` and `big_cores_pinned`.
 - Test: `test_parallel` checks the blocked Cholesky against the row loop entry for entry, and the core choice on Note8, tri-cluster, homogeneous and 2-big layouts. Its negative control (`--reorder`, a reference that sums in reverse) must fail, which shows the check can see a summation-order change. Twin seeds 7, 11 and 23 pass all six gates.
 
+- Wide | tele stereo, offline side. On a rooted SM-N950F, android-instruments' camera shim in stereo mode makes camera 2 deliver the wide camera's centre crop in the left half and the telephoto's in the right half of each 1440×1080 frame, with a 64-byte pair header in luma row 0. The app already records that stream unchanged (`--es camera 2 --es width 1440 --es height 1080`). New `python -m holoscan_core.stereo`:
+  - `info scan.mcap`: decodes every header, counts stale pairs (a camera delivered no new image), dropped pairs and pairs whose |tele_ts − wide_ts| exceeds 500 µs, and reports when the offset settles.
+  - `calib scan.mcap --out rig.json [--wide-prior P --tele-prior P]`: ChArUco intrinsics of both halves, starting from measured full-stream models shifted by the header's crop origins. Then the wide-to-tele extrinsics (`stereoCalibrate`, intrinsics fixed) with a per-pair PnP scatter and a bootstrap baseline interval. Writes a profile with cameras `2.wide`, `2.tele` and `2.tele_from_2.wide`. It refuses when the right half does not magnify, which catches swapped halves or Samsung falling back to a wide crop.
+  - `stereo.triangulate`: metric 3-D points from one synchronous pair.
+  - The header decoder is written here from the documented layout; no android-instruments code is used.
+- Test: `test_stereo` writes a synthetic camera-2 capture: a ChArUco board rendered through the measured wide and tele lens models with a 10.2 mm baseline and 0.4° between the cameras. 4 start-up pairs have the tele 8 ms behind while the phone moves. Results:
+  - The calibration recovers the baseline within 0.1 mm and the across-axis offset within 0.05 mm.
+  - On 6 held-out poses, corners triangulated from a single pair give the board's size within 0.12 % (declared limit: median 0.4 %, each 1 %).
+  - Negative controls fail as they must: a corrupted header, a 2 % long baseline (+1.9..+2.1 % board size), the offset gate opened (the lagging pairs bias the extrinsics), and swapped halves.
+  - All of this is synthetic: no stereo scan has been recorded or calibrated on the phone yet.
+
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
+Not yet (cameras): no stereo scan or wide–tele calibration from the phone; reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
 ## 0.4.1 (2026-11-30)
 
