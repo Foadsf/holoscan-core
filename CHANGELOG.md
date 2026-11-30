@@ -21,10 +21,19 @@
   - The calibration recovers the baseline within 0.1 mm and the across-axis offset within 0.05 mm.
   - On 6 held-out poses, corners triangulated from a single pair give the board's size within 0.12 % (declared limit: median 0.4 %, each 1 %).
   - Negative controls fail as they must: a corrupted header, a 2 % long baseline (+1.9..+2.1 % board size), the offset gate opened (the lagging pairs bias the extrinsics), and swapped halves.
-  - All of this is synthetic: no stereo scan has been recorded or calibrated on the phone yet.
+  - All of this is synthetic.
+- First stereo scan on the SM-N950F through holoscan-core (shim enabled, 8 s static scan of the ChArUco sheet, `--es camera 2 --es width 1440 --es height 1080`). The data are real; the extrinsics below are not yet calibrated:
+  - 242 frames at 30 fps, every header valid, no dropped pairs, no stale pairs. The frame's `t_sensor` equals the header's `wide_ts`.
+  - The tele − wide offset starts at +2.9 ms and falls about 0.17 ms per frame to below 0.5 ms within 30 frames (1 s). Three later frames are outliers (−0.74, +0.73, +0.66 ms). The 210 accepted pairs are within 34 µs median and 80 µs p95.
+  - From this single board pose, with the measured full-stream lens models cropped to the halves, per-pair PnP gives a first wide-to-tele offset of about 11.9 mm, mostly along image y (the cameras sit side by side, and the sensor is mounted at 90°). The scatter is 1.1–1.3 mm per frame, so this is a rough figure. A calibration needs many board poses.
+- Corner detection fixes, found on that scan:
+  - OpenCV 4.13's `CharucoDetector` returns corners about +0.5 px off in x and y. `stereo.detect` refines them on the original image: on synthetic renders the bias goes from +0.49 px to 0.002 px and the RMS from 0.70 to 0.06 px.
+  - Markers are found on a 5×5 median, with corners next to a single marker accepted, so the printer streaks on the sheet no longer hide them. In the wide half, 63 of 63 corners are found instead of 23.
+  - `test_stereo` gains a test with the unrefined path as its negative control. With unbiased corners, the held-out single-pair board size is within −0.23..+0.02 %.
+  - The tele's principal point is now held to 4× its reported standard error. A fixed 2 px failed at 3 px off with a std of 1.4 px: a narrow camera's principal point trades off against the rig rotation.
 
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
-Not yet (cameras): no stereo scan or wide–tele calibration from the phone; reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
+Not yet (cameras): no wide–tele calibration from the phone (it needs a hand-held scan around the board); `charuco_truth` still uses the unrefined detector (a uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run); reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
 ## 0.4.1 (2026-11-30)
 

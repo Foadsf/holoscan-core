@@ -160,11 +160,31 @@ def make_board(squares: str = "10x8", square_mm: float = 20.0, marker_mm: float 
                                   cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, DICTS[dict_name])))
 
 
-def detect(det, board, img: np.ndarray, min_corners: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """Charuco corner ids and image points (N, 2) float64, or None with fewer than min_corners."""
-    cc, ci, _, _ = det.detectBoard(img)
+def make_detector(board):
+    """A charuco detector for printed boards: a corner next to a single marker counts, and the threshold
+    window is widened (printer streaks split marker borders)."""
+    import cv2
+    dp = cv2.aruco.DetectorParameters()
+    dp.adaptiveThreshWinSizeMax = 43
+    cp = cv2.aruco.CharucoParameters()
+    cp.minMarkers = 1
+    return cv2.aruco.CharucoDetector(board, cp, dp)
+
+
+def detect(det, board, img: np.ndarray, min_corners: int, median: int = 5) -> tuple[np.ndarray, np.ndarray] | None:
+    """Charuco corner ids and image points (N, 2) float64, or None with fewer than min_corners.
+
+    Markers are found on a median-filtered copy, which closes thin printer streaks (on the SM-N950F's wide
+    half of the user's sheet: 63 of 63 corners against 23 without it), and the corners are then refined on
+    the original image so the filter cannot shift them.
+    """
+    import cv2
+    cc, ci, _, _ = det.detectBoard(cv2.medianBlur(img, median) if median else img)
     if ci is None or len(ci) < min_corners:
         return None
+    if median:
+        cc = cv2.cornerSubPix(img, cc.astype(np.float32), (5, 5), (-1, -1),
+                              (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 40, 1e-3))
     return ci.ravel().astype(int), cc.reshape(-1, 2).astype(np.float64)
 
 
@@ -317,14 +337,13 @@ def _info(a) -> int:
 
 
 def _calib(a) -> int:
-    import cv2
     cap, hdrs = _load(a.mcap, a.camera)
     sel = select_pairs(hdrs, a.max_offset_us)
     if not sel.accepted:
         print("no synchronous pairs with a valid header", file=sys.stderr)
         return 1
     board = make_board(a.squares, a.square_mm, a.marker_mm, a.dict)
-    det = cv2.aruco.CharucoDetector(board)
+    det = make_detector(board)
     h0 = hdrs[sel.accepted[0]]
     wide_views, tele_views = [], []
     for i in sel.accepted[::a.step]:
