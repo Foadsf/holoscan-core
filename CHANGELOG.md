@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Exposure cap: hand-held scans blurred at the ~20 ms indoor exposure AE picks. After AE converges, a longer exposure is replaced by a manual one at 4 ms (`--es exposure_cap_us N`, 0 = off) with ISO raised by the same factor, up to the sensor's maximum. Needs MANUAL_SENSOR; otherwise AE is locked as before. The session's `controls.exposure` records the mode, the AE values, the manual values and any brightness shortfall. On the SM-N950F, a static desk scene: AE chose 20 ms at ISO 125, the cap gave 4 ms at ISO 625 with no shortfall. Mean luma was 129.6 vs 128.5, and temporal noise 1.6 vs 3.2 DN (SNR 87 vs 43). Blur per unit rotation is 5x lower.
+- `dualprobe` action: opens several cameras at once (`--es camera 0,2`) and reports per-camera frame rate and frame-time sync. On the SM-N950F the wide and telephoto cannot stream together: the HAL declares them conflicting, and with that lifted the ISP firmware fails to build a second chain (details in android-instruments `docs/units/camera-bridge.md`).
+
 ## 0.3.3 (2026-11-30)
 
 - Every scan now gets reconstructed. A scan finished while another one was reconstructing used to get only a short "a reconstruction is already running" toast and was then dropped. This turned up in the first real desk test: three scans in a row, only the first reconstructed on the phone. The app now queues reconstructions on its single reconstruction thread and runs them in order.

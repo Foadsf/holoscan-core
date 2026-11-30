@@ -42,6 +42,7 @@ final class ScanRunner {
                 case "probe": probe(report); break;
                 case "selftest": selfTest(report, p); break;
                 case "scan": scan(report, p); break;
+                case "dualprobe": dualProbe(report, p); break;
                 default: Report.error(report, "unknown action " + p.action);
             }
         } catch (Throwable t) {
@@ -96,6 +97,104 @@ final class ScanRunner {
         Report.put(report, "vulkan", vk);
     }
 
+    /**
+     * Can the rear cameras stream at the same time? Opens every camera in p.camera ("0,2"; default: all back
+     * cameras) at p.width x p.height, streams for p.durationMs, and reports per camera the frame rate and, for each
+     * later camera, the offset of its frames to the nearest frame of the first camera. Records nothing.
+     */
+    private void dualProbe(JSONObject report, ScanParams p) throws Exception {
+        if (!hasCamera()) {
+            Report.error(report, "camera permission not granted");
+            return;
+        }
+        CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+        List<String> ids = new ArrayList<>();
+        if (p.camera != null) {
+            for (String s : p.camera.split("[,+ ]")) if (!s.isEmpty()) ids.add(s);
+        } else {
+            for (String id : cm.getCameraIdList()) {
+                Integer f = cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+                if (f != null && f == CameraCharacteristics.LENS_FACING_BACK) ids.add(id);
+            }
+        }
+        JSONArray conc = new JSONArray();
+        if (Build.VERSION.SDK_INT >= 30) {
+            for (java.util.Set<String> set : cm.getConcurrentCameraIds()) conc.put(new JSONArray(set));
+        }
+        Report.put(report, "concurrent_camera_ids_api30", conc);
+        List<CameraCapture> cams = new ArrayList<>();
+        JSONArray out = new JSONArray();
+        Report.put(report, "cameras", out);
+        try {
+            for (String id : ids) {
+                JSONObject o = new JSONObject();
+                Report.put(o, "id", id);
+                out.put(o);
+                CameraCapture c = new CameraCapture(cm, id, p.width, p.height, p.fps);
+                c.recordTimestamps(4096);
+                try {
+                    c.open();
+                    cams.add(c);
+                    Report.put(o, "opened", true);
+                    Report.put(o, "configure", c.configureLog());
+                } catch (Exception e) {
+                    Report.put(o, "opened", false);
+                    Report.put(o, "error", e.toString());
+                    c.close();
+                }
+            }
+            long t0 = System.nanoTime();
+            int[] start = new int[cams.size()];
+            Thread.sleep(800); // warm-up before counting
+            for (int i = 0; i < cams.size(); i++) start[i] = cams.get(i).resultCount();
+            long tc = System.nanoTime();
+            Thread.sleep(Math.max(1000, p.durationMs));
+            double secs = (System.nanoTime() - tc) * 1e-9;
+            long[] ref = cams.isEmpty() ? new long[0] : cams.get(0).timestamps();
+            int k = 0;
+            for (int i = 0; i < out.length(); i++) {
+                JSONObject o = out.getJSONObject(i);
+                if (!o.optBoolean("opened")) continue;
+                CameraCapture c = cams.get(k);
+                Report.put(o, "size", c.size().getWidth() + "x" + c.size().getHeight());
+                Report.put(o, "fps_measured", (c.resultCount() - start[k]) / secs);
+                if (k > 0 && ref.length > 0) Report.put(o, "sync_to_first", syncStats(ref, c.timestamps()));
+                k++;
+            }
+            Report.put(report, "streamed_together", cams.size());
+            Report.put(report, "elapsed_s", (System.nanoTime() - t0) * 1e-9);
+            if (cams.size() < ids.size()) Report.error(report, "only " + cams.size() + " of " + ids.size() + " cameras streamed");
+        } finally {
+            for (CameraCapture c : cams) c.close();
+        }
+    }
+
+    /** |offset| of each frame of b to the nearest frame of a (same clock): median, max, and the signed median. */
+    static JSONObject syncStats(long[] a, long[] b) {
+        JSONObject o = new JSONObject();
+        if (a.length == 0 || b.length == 0) return o;
+        long[] sorted = a.clone();
+        Arrays.sort(sorted);
+        double[] abs = new double[b.length], sgn = new double[b.length];
+        for (int i = 0; i < b.length; i++) {
+            int j = Arrays.binarySearch(sorted, b[i]);
+            if (j < 0) j = -j - 1;
+            long best = Long.MAX_VALUE;
+            for (int q = Math.max(0, j - 1); q <= Math.min(sorted.length - 1, j); q++) {
+                if (Math.abs(b[i] - sorted[q]) < Math.abs(best)) best = b[i] - sorted[q];
+            }
+            sgn[i] = best * 1e-6;
+            abs[i] = Math.abs(sgn[i]);
+        }
+        Arrays.sort(abs);
+        Arrays.sort(sgn);
+        Report.put(o, "n", b.length);
+        Report.put(o, "abs_median_ms", abs[abs.length / 2]);
+        Report.put(o, "abs_max_ms", abs[abs.length - 1]);
+        Report.put(o, "signed_median_ms", sgn[sgn.length / 2]);
+        return o;
+    }
+
     private static boolean startsWithMagic(File f) throws IOException {
         byte[] b = new byte[MCAP_MAGIC.length];
         try (FileInputStream in = new FileInputStream(f)) {
@@ -117,6 +216,7 @@ final class ScanRunner {
         CameraCapture cam = new CameraCapture(cm, id, p.width, p.height, p.fps);
         if (preview != null) cam.setPreview(preview);
         if (torchWanted) cam.setTorch(true);
+        cam.setExposureCapUs(p.exposureCapUs);
         boolean nativeOpen = false;
         // IMU first: the steady gate and the HUD need gyro history before recording starts
         NativeCapture.startTelemetry(ctx.getPackageName());
@@ -319,6 +419,18 @@ final class ScanRunner {
         Report.put(c, "edge", mode(fp.edgeMode, "off", "fast", "high_quality", "zero_shutter_lag"));
         Report.put(c, "exposure_ns", fp.lastExposureNs);
         Report.put(c, "iso", fp.lastIso);
+        JSONObject ex = new JSONObject();
+        Report.put(ex, "mode", cam.exposureMode);
+        Report.put(ex, "cap_us", p.exposureCapUs);
+        Report.put(ex, "ae_exposure_ns", cam.aeExposureNs);
+        Report.put(ex, "ae_iso", cam.aeIso);
+        if (cam.manualExposureNs > 0) {
+            Report.put(ex, "manual_exposure_ns", cam.manualExposureNs);
+            Report.put(ex, "manual_iso", cam.manualIso);
+            Report.put(ex, "gain_shortfall", cam.gainShortfall);
+        }
+        if (cam.exposureNote != null) Report.put(ex, "note", cam.exposureNote);
+        Report.put(c, "exposure", ex);
         Report.put(s, "controls", c);
         Report.put(s, "preview", cam.previewActive());
         Long off = fp.clockOffsetNs();

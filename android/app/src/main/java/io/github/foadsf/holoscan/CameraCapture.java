@@ -45,6 +45,16 @@ final class CameraCapture {
     private volatile int results;
     boolean aeLocked, afLocked, awbLocked;
     private boolean awbLockAvailable;
+    // Exposure cap: hand-held scans blur at the 20 ms indoor AE picks. After AE converges, a longer exposure is
+    // replaced by a manual one at the cap with ISO raised by the same factor (up to the sensor's maximum).
+    private long exposureCapNs;
+    /** "auto_locked", "manual_capped" or "auto_unlocked"; the AE values are what AE converged to before the cap. */
+    String exposureMode = "auto_unlocked";
+    long aeExposureNs, manualExposureNs;
+    int aeIso, manualIso;
+    /** Brightness the cap could not recover because ISO hit its maximum (1 = none). */
+    double gainShortfall = 1.0;
+    String exposureNote;
 
     CameraCapture(CameraManager cm, String cameraId, int reqW, int reqH, int fps) throws CameraAccessException {
         this.cm = cm;
@@ -179,9 +189,41 @@ final class CameraCapture {
             afState = r.get(CaptureResult.CONTROL_AF_STATE);
             aeLockSeen = Boolean.TRUE.equals(r.get(CaptureResult.CONTROL_AE_LOCK));
             results++;
+            long[] ring = tsRing;
+            Long ts = r.get(CaptureResult.SENSOR_TIMESTAMP);
+            if (ring != null && ts != null) {
+                synchronized (ring) {
+                    ring[tsCount % ring.length] = ts;
+                    tsCount++;
+                }
+            }
             pairer.onResult(r);
         }
     };
+
+    private volatile long[] tsRing;
+    private int tsCount;
+
+    /** Starts keeping the last n sensor timestamps (multi-camera sync checks). */
+    void recordTimestamps(int n) {
+        tsRing = new long[n];
+    }
+
+    /** Sensor timestamps kept so far, oldest first. */
+    long[] timestamps() {
+        long[] ring = tsRing;
+        if (ring == null) return new long[0];
+        synchronized (ring) {
+            int n = Math.min(tsCount, ring.length);
+            long[] out = new long[n];
+            for (int i = 0; i < n; i++) out[i] = ring[(tsCount - n + i) % ring.length];
+            return out;
+        }
+    }
+
+    int resultCount() {
+        return results;
+    }
 
     private CaptureRequest.Builder baseRequest() throws CameraAccessException {
         CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
@@ -255,12 +297,63 @@ final class CameraCapture {
         return false;
     }
 
+    /** Longest exposure a scan may use, in µs; 0 keeps the AE exposure. Call before convergeAndLock(). */
+    void setExposureCapUs(int us) {
+        exposureCapNs = Math.max(0, us) * 1000L;
+    }
+
+    boolean supportsManualSensor() {
+        int[] caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (caps == null) return false;
+        for (int c : caps) if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) return true;
+        return false;
+    }
+
+    /**
+     * Replaces the converged AE exposure by a manual one at the cap when AE chose a longer one. Same brightness:
+     * ISO scales by exposure/cap, clamped to the sensitivity range. Returns true when manual exposure was set.
+     */
+    private boolean applyExposureCap() {
+        aeExposureNs = pairer.lastExposureNs;
+        aeIso = pairer.lastIso;
+        if (exposureCapNs <= 0) return false;
+        if (aeExposureNs <= 0 || aeIso <= 0) {
+            exposureNote = "no AE exposure/ISO in the capture results";
+            return false;
+        }
+        if (aeExposureNs <= exposureCapNs) {
+            exposureNote = "AE exposure already within the cap";
+            return false;
+        }
+        if (!supportsManualSensor()) {
+            exposureNote = "camera lacks MANUAL_SENSOR";
+            return false;
+        }
+        Range<Long> expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        Range<Integer> isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        long exp = exposureCapNs;
+        if (expRange != null) exp = Math.max(expRange.getLower(), Math.min(expRange.getUpper(), exp));
+        double want = aeIso * (double) aeExposureNs / exp;
+        int iso = (int) Math.round(want);
+        if (isoRange != null) iso = Math.max(isoRange.getLower(), Math.min(isoRange.getUpper(), iso));
+        manualExposureNs = exp;
+        manualIso = iso;
+        gainShortfall = want / iso;
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp);
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+        if (fpsRange != null) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fpsRange.getUpper());
+        return true;
+    }
+
     /** Lets AE/AF converge, then locks what the device allows. Sets aeLocked / afLocked. */
     void convergeAndLock() throws Exception {
         long t0 = System.nanoTime();
         while (elapsedMs(t0) < 3000 && !(elapsedMs(t0) > 600 && results >= 5 && aeSettled())) Thread.sleep(20);
+        boolean manual = applyExposureCap();
         // the availability key is API 23; below it, try the lock and let the capture result say whether it held
-        Boolean lockAvail = Build.VERSION.SDK_INT >= 23 ? chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) : Boolean.TRUE;
+        Boolean lockAvail = manual ? Boolean.FALSE
+                : Build.VERSION.SDK_INT >= 23 ? chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) : Boolean.TRUE;
         if (Boolean.TRUE.equals(lockAvail)) builder.set(CaptureRequest.CONTROL_AE_LOCK, true);
         // white balance drifting mid-scan corrupts photometric matching and texture: lock it with exposure
         awbLockAvailable = Build.VERSION.SDK_INT >= 23
@@ -274,12 +367,25 @@ final class CameraCapture {
         }
         session.setRepeatingRequest(builder.build(), callback, handler);
         t0 = System.nanoTime();
-        while (elapsedMs(t0) < 2500 && !(elapsedMs(t0) > 200 && (!af || afIsLocked()) && (!Boolean.TRUE.equals(lockAvail) || aeLockSeen))) {
+        while (elapsedMs(t0) < 2500 && !(elapsedMs(t0) > 200 && (!af || afIsLocked())
+                && (!Boolean.TRUE.equals(lockAvail) || aeLockSeen) && (!manual || manualSeen()))) {
             Thread.sleep(20);
         }
         aeLocked = Boolean.TRUE.equals(lockAvail) && aeLockSeen;
+        if (manual) {
+            exposureMode = manualSeen() ? "manual_capped" : "manual_requested_not_seen";
+            if (!manualSeen()) exposureNote = "HAL still reports " + pairer.lastExposureNs + " ns after 2.5 s";
+        } else if (aeLocked) {
+            exposureMode = "auto_locked";
+        }
         afLocked = af && afIsLocked();
         awbLocked = awbLockAvailable && pairer.awbLockSeen;
+    }
+
+    /** The capture results report the manual exposure (within 2 %), so frames from here on use it. */
+    private boolean manualSeen() {
+        long e = pairer.lastExposureNs;
+        return manualExposureNs > 0 && Math.abs(e - manualExposureNs) <= manualExposureNs / 50;
     }
 
     private boolean aeSettled() {

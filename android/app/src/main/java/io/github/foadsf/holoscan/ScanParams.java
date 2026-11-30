@@ -5,6 +5,8 @@ import android.os.Bundle;
 
 /** Intent extras of the scan actions (same names as python/holoscan_core/twin_app.py). */
 final class ScanParams {
+    /** 4 ms: 1 px of blur at about 0.25 rad/s on the Note8's 1280x720 stream (f about 976 px). */
+    static final int DEFAULT_EXPOSURE_CAP_US = 4000;
     final String action;
     final String runId;
     final int durationMs;
@@ -16,9 +18,11 @@ final class ScanParams {
     // reconstruct: bundled rig profile to use (profiles/<name>.json, e.g. a capture made on another phone);
     // null = the profile of this phone's model
     final String profile;
+    // scan: longest exposure in µs (hand-held blur); 0 keeps whatever AE converges to
+    final int exposureCapUs;
 
     ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
-               String source, String profile) {
+               String source, String profile, int exposureCapUs) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -28,6 +32,7 @@ final class ScanParams {
         this.camera = camera;
         this.source = source;
         this.profile = profile;
+        this.exposureCapUs = exposureCapUs;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -40,7 +45,8 @@ final class ScanParams {
         return new ScanParams(action, sanitize(runId), clamp(ex, "duration_ms", 1000, 600000, 6000),
                 clamp(ex, "width", 16, 8192, 1280), clamp(ex, "height", 16, 8192, 720),
                 clamp(ex, "fps", 1, 240, 30), str(ex, "camera", null),
-                sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)));
+                sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)),
+                clamp(ex, "exposure_cap_us", 0, 1000000, DEFAULT_EXPOSURE_CAP_US));
     }
 
     /** Run ids become file names: keep them to a safe alphabet. */
