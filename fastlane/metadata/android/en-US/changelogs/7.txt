@@ -1,0 +1,1 @@
+Depth runs on the GPU (Vulkan) when the phone passes a self-test. Metric scale comes from a printed marker. Exposure is capped at 4 ms to cut motion blur, and every pose sensor is recorded.

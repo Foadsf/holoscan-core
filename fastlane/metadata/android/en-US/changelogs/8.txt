@@ -1,0 +1,1 @@
+Uses the measured lens profile when one ships for the phone (SM-N950F), so scans come out square instead of skewed. The marker detector now finds small markers reliably. Metric scale on the test scan: -0.05 %.

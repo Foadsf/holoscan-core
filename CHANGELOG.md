@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-11-30)
 
 - On-device reconstruction now uses the measured lens profile when one ships for the phone model (`profiles/<model>-measured.json`, else `<model>.json`). For the SM-N950F this replaces the pinhole profile. On scan 123348, reconstructed on the phone with the measured profile:
   - The ChArUco board comes out 90.00° and 0.9 % anisotropic (the print itself), against 86.1° and 7.5 % with the pinhole profile.
@@ -20,6 +20,11 @@
   - The current phone default (measured profile, new detector) is −0.05 % (95 % −0.48..+0.32).
 
   This closes the earlier gap to the structure check (+0.57 %). The structure check triangulates the chessboard with the reconstruction's own lens model, so it only shows that the markers and the board agree, not that the metric is right: with fx 975 it still reads +0.34 %. The printed board is itself 0.9 % longer in y than in x, and the sheet is flat to 0.37 mm RMS.
+
+Not yet: the scanner still does not use all of the phone.
+- **Cameras:** one rear camera only (wide, at 1280×720 of 4032×3024). The telephoto is unused, so there is no stereo baseline. On a rooted SM-N950F, android-instruments' camera shim (commit bbab45c) delivers wide|tele pairs side by side on camera 2 at 28 fps, synchronised within 70 µs after warm-up; holoscan-core does not consume that stream yet. There is no wide–tele extrinsic calibration yet. RAW is unused.
+- **Sensors:** every pose sensor is recorded, but reconstruction uses only the gyro and accelerometer. The magnetometer, barometer, rotation vectors and OIS data are unused, and there is no measured IMU noise model.
+- **Compute:** only depth runs on the GPU. The pose stages (about 260 s of a 308 s phone run) are CPU-only, with no explicit NEON and no big-core pinning (the thread pool spreads work over all 8 cores, including the 4 slow ones). There is no NPU/NNAPI path for phones that have one.
 
 ## 0.4.0 (2026-11-30)
 
