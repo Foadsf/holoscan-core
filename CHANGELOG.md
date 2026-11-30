@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (2026-11-30)
+
+- Aiming preview: the scanner UI now shows the live camera picture while idle (it used to open the camera only once a scan started, despite the class doc's "live preview"). It is a preview-only Camera2 session (`IdlePreview`), sized like the UI scan's stream so the picture does not jump at record. It hands the camera to the scan, blocking until the device is released, and reopens after the scan. It also closes when the app goes to the background. Checked on the SM-N950F: the camera releases and reopens around a UI scan and around a headless adb scan, both in the same second. The scan was 303 frames, 0 dropped, `1280x720+preview ok`, AE and AF locked. Home releases the camera and returning reopens it.
+- Torch while aiming: the flash pill now drives the idle preview too, so you aim under the light you will scan with.
+- Fixed: once the torch was on, the UI could not turn it off. The cycle went torch → photometric, the app refuses photometric (not implemented), telemetry kept reporting torch, so every tap landed on photometric again. The pill now toggles off ↔ torch.
+- The preview fills the view with a centre crop instead of stretching the buffer, and is rotated back for landscape displays. On the Note8 the view (1440×2564) is within 0.2 % of the buffer aspect, so nothing visible changes there.
+
 ## 0.3.1 (2026-11-30)
 
 First test on the physical SM-N950F. Every UI scan failed to reconstruct on the phone, silently: the UI records 1280×720 (16:9), the bundled profile is 1440×1080 (4:3), and the core refused the aspect mismatch. The twin and CI only ever used 4:3 captures.

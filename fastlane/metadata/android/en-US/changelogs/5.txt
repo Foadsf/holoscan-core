@@ -1,0 +1,1 @@
+Live aiming preview: the camera picture shows while idle, so you can frame the object before pressing record. The torch can be switched on while aiming, and switched off again (in 0.3.1 it could not be turned off from the UI). The preview is no longer stretched on screens of another aspect.

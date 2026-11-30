@@ -61,6 +61,9 @@ public class ScanActivity extends Activity {
     private volatile ReconRunner recon;
     private volatile String lastReport, lastReportRun, lastScanRun, lastScanCamera, lastReconDir;
     private volatile boolean discardScan, torchPref;
+    /** Aiming preview while the UI is idle; null while a scan or headless action owns the camera. UI thread only. */
+    private IdlePreview aim;
+    private boolean uiMode, resumed;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -69,6 +72,7 @@ public class ScanActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         buildUi();
         if (state == null) handle(getIntent());
+        else uiMode = "ui".equals(ScanParams.fromIntent(getIntent()).action);
     }
 
     @Override
@@ -81,17 +85,58 @@ public class ScanActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         ui.post(hudTick);
+        startAim();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         ui.removeCallbacks(hudTick);
+        stopAim(); // release the camera for other apps while we are in the background
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_CAMERA) startAim();
+    }
+
+    /**
+     * Opens the aiming preview when the scanner UI is in front, idle, allowed to use the camera and has a
+     * surface. It is sized like a UI scan's stream so the picture does not jump when recording starts.
+     */
+    private void startAim() {
+        if (!uiMode || !resumed || aim != null || running != null || !hasCamera() || !previewView.isAvailable()) return;
+        ScanParams p = uiScanParams(1000);
+        String id = backCamera();
+        Surface s = id == null ? null : previewSurface(p);
+        if (s == null) return;
+        try {
+            IdlePreview a = new IdlePreview((CameraManager) getSystemService(Context.CAMERA_SERVICE), id, s, torchPref);
+            aim = a;
+            a.start();
+        } catch (Exception e) {
+            android.util.Log.w("HoloScan", "aiming preview unavailable", e);
+        }
+    }
+
+    /** Closes the aiming preview, blocking until the camera is released. */
+    private void stopAim() {
+        IdlePreview a = aim;
+        aim = null;
+        if (a != null) a.close();
+    }
+
+    private static ScanParams uiScanParams(int durationMs) {
+        return ScanParams.fromIntent(new Intent().putExtra("action", "scan").putExtra("duration_ms", Math.max(1000, durationMs)));
     }
 
     @Override
     protected void onDestroy() {
+        stopAim();
         super.onDestroy();
         worker.shutdown(); // a running action finishes (and writes its report) in the background
         reconExec.shutdown();
@@ -100,6 +145,7 @@ public class ScanActivity extends Activity {
     private void handle(Intent intent) {
         ScanParams p = ScanParams.fromIntent(intent);
         if ("ui".equals(p.action)) {
+            uiMode = true;
             if (Build.VERSION.SDK_INT >= 23 && !hasCamera()) {
                 requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA);
             }
@@ -128,10 +174,16 @@ public class ScanActivity extends Activity {
             if (s != null) r.withPreview(s);
         }
         running = r;
+        final IdlePreview aiming = aim; // the scan opens the camera itself: hand it over first
+        aim = null;
         worker.execute(new Runnable() {
             @Override public void run() {
+                if (aiming != null) aiming.close();
                 JSONObject rep = r.run(p);
                 running = null;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { startAim(); }
+                });
                 final String json = rep.toString();
                 lastReport = json;
                 lastReportRun = p.runId;
@@ -172,20 +224,66 @@ public class ScanActivity extends Activity {
         if (st == null) return null;
         try {
             CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
-            String id = p.camera;
-            if (id == null) {
-                for (String c : cm.getCameraIdList()) {
-                    Integer f = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
-                    if (f != null && f == CameraCharacteristics.LENS_FACING_BACK) { id = c; break; }
-                }
-            }
+            String id = p.camera != null ? p.camera : backCamera();
             if (id == null) return null;
-            Size s = CameraCapture.nearest(DeviceInfo.yuvSizeArray(cm.getCameraCharacteristics(id)), p.width, p.height);
+            CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+            Size s = CameraCapture.nearest(DeviceInfo.yuvSizeArray(cc), p.width, p.height);
             st.setDefaultBufferSize(s.getWidth(), s.getHeight());
+            Integer so = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            previewBuffer = s;
+            previewSensorDeg = so == null ? 90 : so;
+            fitPreview();
             return new Surface(st);
         } catch (Exception e) {
             return null; // scan still runs YUV-only
         }
+    }
+
+    private Size previewBuffer;
+    private int previewSensorDeg = 90;
+
+    /**
+     * Shows the camera picture undistorted, filling the view and cropping the overflow (TextureView would stretch
+     * the buffer to the view). The camera already rotates TextureView buffers by the sensor orientation for the
+     * device's natural orientation; for a rotated display the picture is turned back as in Camera2Basic.
+     */
+    private void fitPreview() {
+        Size b = previewBuffer;
+        float vw = previewView.getWidth(), vh = previewView.getHeight();
+        if (b == null || vw <= 0 || vh <= 0) return;
+        int rot = getWindowManager().getDefaultDisplay().getRotation();
+        float cx = vw / 2f, cy = vh / 2f;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) {
+            android.graphics.RectF view = new android.graphics.RectF(0, 0, vw, vh);
+            android.graphics.RectF buf = new android.graphics.RectF(0, 0, b.getHeight(), b.getWidth());
+            buf.offset(cx - buf.centerX(), cy - buf.centerY());
+            m.setRectToRect(view, buf, android.graphics.Matrix.ScaleToFit.FILL);
+            float k = Math.max(vh / b.getHeight(), vw / b.getWidth());
+            m.postScale(k, k, cx, cy);
+            m.postRotate(90 * (rot - 2), cx, cy);
+        } else {
+            boolean sideways = previewSensorDeg % 180 != 0; // buffer arrives rotated to portrait
+            float content = sideways ? (float) b.getHeight() / b.getWidth() : (float) b.getWidth() / b.getHeight();
+            if (vw / vh > content) m.setScale(1f, (vw / content) / vh, cx, cy);
+            else m.setScale((vh * content) / vw, 1f, cx, cy);
+            if (rot == Surface.ROTATION_180) m.postRotate(180, cx, cy);
+        }
+        previewView.setTransform(m);
+    }
+
+    /** First back-facing camera id (the one a scan without --es camera uses), or null. */
+    private String backCamera() {
+        try {
+            CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            for (String c : cm.getCameraIdList()) {
+                Integer f = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
+                if (f != null && f == CameraCharacteristics.LENS_FACING_BACK) return c;
+            }
+        } catch (Exception ignored) {
+            // no camera service: no preview
+        }
+        return null;
     }
 
     private final Runnable hudTick = new Runnable() {
@@ -305,6 +403,14 @@ public class ScanActivity extends Activity {
             torchPref = on;
             ScanRunner r = running;
             if (r != null && !r.setTorch(on)) toastJs("this camera has no flash unit");
+            if (r == null) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        IdlePreview a = aim;
+                        if (a != null && !a.setTorch(on)) toastJs("this camera has no flash unit");
+                    }
+                });
+            }
         }
 
         @JavascriptInterface public void reconstruct() {
@@ -514,7 +620,16 @@ public class ScanActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
         previewView = new TextureView(this);
-        frame.addView(previewView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+        previewView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { startAim(); }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { fitPreview(); }
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                stopAim();
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture st) { }
+        });
+        frame.addView(previewView,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         web = createWebUi();
         if (web != null) {

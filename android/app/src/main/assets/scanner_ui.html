@@ -307,7 +307,7 @@ html.demo #toast-container{top:34px}
     <div id="capture-halo"></div>
     <div class="telemetry-strip">
       <div class="tele-pill muted mono" id="pill-state" role="status" aria-label="Capture state"><span class="dot"></span><span id="state-text">no data</span></div>
-      <button class="tele-pill interactive muted" id="btn-flash" aria-label="Cycle flash mode: off, torch, photometric">
+      <button class="tele-pill interactive muted" id="btn-flash" aria-label="Toggle flash: off or torch">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="flash-label">Flash: --</span>
       </button>
       <button class="tele-pill interactive" id="btn-dur" aria-label="Scan duration"><span id="dur-label">10 s</span></button>
@@ -674,7 +674,8 @@ html.demo #toast-container{top:34px}
   /* =====================================================================
      3. CAPTURE: telemetry, KLT track overlay, coverage dome, gates, controls
      ===================================================================== */
-  var FLASH_MODES = ["off", "torch", "photometric"];
+  /* photometric (flash-modulated) capture is not implemented natively; offering it trapped the cycle on torch */
+  var FLASH_MODES = ["off", "torch"];
   var FLASH_LABEL = { off: "Off", torch: "Torch", photometric: "Photometric" };
   var DURS = [5, 10, 20, 30];
   var PHASE_HINT = {
