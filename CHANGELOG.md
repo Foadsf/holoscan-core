@@ -4,6 +4,12 @@
 
 - Exposure cap: hand-held scans blurred at the ~20 ms indoor exposure AE picks. After AE converges, a longer exposure is replaced by a manual one at 4 ms (`--es exposure_cap_us N`, 0 = off) with ISO raised by the same factor, up to the sensor's maximum. Needs MANUAL_SENSOR; otherwise AE is locked as before. The session's `controls.exposure` records the mode, the AE values, the manual values and any brightness shortfall. On the SM-N950F, a static desk scene: AE chose 20 ms at ISO 125, the cap gave 4 ms at ISO 625 with no shortfall. Mean luma was 129.6 vs 128.5, and temporal noise 1.6 vs 3.2 DN (SNR 87 vs 43). Blur per unit rotation is 5x lower.
 - `dualprobe` action: opens several cameras at once (`--es camera 0,2`) and reports per-camera frame rate and frame-time sync. On the SM-N950F the wide and telephoto cannot stream together: the HAL declares them conflicting, and with that lifted the ISP firmware fails to build a second chain (details in android-instruments `docs/units/camera-bridge.md`).
+- Every pose sensor is recorded, not just one gyro and one accelerometer. Alongside the primaries (gyro 16 else 4, accel 1 else 35) the capture now holds every other stream the phone has of: gyroscope (4), uncalibrated accelerometer (35), magnetometer (14, 2), barometer (6), game rotation vector (15), rotation vector (11), each at its fastest rate. The report's `imu.extras` lists them. On the SM-N950F: 2 kHz of gyro/accel across four streams, magnetometers and rotation vectors at 100 Hz, barometer at 10 Hz, about 2,400 events/s with no drops.
+- Reconstruction option `accel`: `"uncal"` builds the pose from the uncalibrated accelerometer (35) instead of the calibrated one (1). Use `holoscan_recon --accel uncal` or the headless `--es accel uncal`. `recon.json` records the streams used under `imu_types`.
+- `imulog` action: logs every pose sensor with no camera into `imu_<run>.mcap`, for a static Allan-variance noise model or a six-face accelerometer calibration. `duration_ms` now goes up to 4 h. First 20 s on the SM-N950F lying still:
+  - The calibrated and uncalibrated accelerometer streams are identical; the driver's bias estimate is 0.002 m/s². Choosing one over the other cannot explain the 9 % scale error.
+  - |a| at rest reads 10.124 m/s² against a local g of about 9.812, which is 3.2 % high. It is a scale factor or a bias along gravity; a six-face tumble separates the two.
+  - The gyro's driver bias is (0.025, −0.010, −0.010) rad/s, and the noise std at 500 Hz is 0.0016 rad/s.
 
 ## 0.3.3 (2026-11-30)
 

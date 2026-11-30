@@ -147,7 +147,7 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 }
 
 // On-device reconstruction (holoscan_core::run_recon): poses, dense depth, TSDF mesh, exports into out_dir.
-// options JSON: {"camera", "num_depths", "dense", "vi_outer", "max_features"}; profile JSON: rig profile or "".
+// options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features"}; profile JSON: rig profile or "".
 // listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
 // thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or
 // {"error": ..., "cancelled": bool}.
@@ -174,6 +174,7 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         const Json o = Json::parse(oj, &perr);
         if (!perr.empty()) return fail("options JSON: " + perr);
         if (o["camera"].is_string()) opt.camera_id = o["camera"].str();
+        if (o["accel"].is_string()) opt.accel = o["accel"].str();
         if (o["num_depths"].is_number()) opt.num_depths = static_cast<int>(o["num_depths"].num());
         if (o["vi_outer"].is_number()) opt.vi_outer = static_cast<int>(o["vi_outer"].num());
         if (o["max_features"].is_number()) opt.max_features = static_cast<int>(o["max_features"].num());

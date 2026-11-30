@@ -31,6 +31,9 @@ struct ReconOptions {
     double mem_budget_bytes = 0;
     double voxel_m = 0.0;           // 0: clip(2 depth_med / fx, 1.5 mm, 10 mm)
     int min_agree = 2;
+    // Accelerometer stream: "" = calibrated (1) if recorded, else uncalibrated (35); "uncal" = 35 first, using
+    // its raw values (v[0..2]; the driver's bias estimate in v[3..5] is ignored, the scale stage estimates b_a).
+    std::string accel;
 };
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
@@ -48,6 +51,7 @@ struct PoseEstimate {
     GyroIntegrator gyro;
     std::vector<int64_t> t_acc;
     std::vector<V3> acc;
+    int gyro_type = 0, accel_type = 0;  // Android sensor types the pose stage used
     SfmResult sfm;
     ScaleResult scale;
     double scale_loose = 0;

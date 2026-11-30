@@ -78,7 +78,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
      * bundled profile (a capture from another phone); null = this phone's model. A named profile that is not
      * bundled fails the run rather than falling back to estimated intrinsics.
      */
-    JSONObject run(File capture, File outDir, String camera, String profileName) {
+    JSONObject run(File capture, File outDir, String camera, String profileName, String accel) {
         long t0 = SystemClock.elapsedRealtime();
         JSONObject done = new JSONObject();
         String model = profileName != null ? profileName : Build.MODEL;
@@ -90,6 +90,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
         }
         JSONObject opt = new JSONObject();
         if (camera != null) Report.put(opt, "camera", camera);
+        if (accel != null) Report.put(opt, "accel", accel);
         double availMb = availMemMb();
         if (availMb > 0) Report.put(opt, "mem_budget_mb", MEM_SHARE * availMb);
         String result;

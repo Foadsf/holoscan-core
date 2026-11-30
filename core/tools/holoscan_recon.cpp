@@ -1,6 +1,6 @@
 // holoscan_recon: native reconstruction of a capture (same outputs as `python -m holoscan_core.cli recon`).
 // usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] [--vi-outer N]
-//                       [--quiet]
+//                       [--accel uncal] [--quiet]
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
 #include <cstdio>
@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
-                     "[--vi-outer N] [--quiet]\n");
+                     "[--vi-outer N] [--accel uncal] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
             opt.dense = false;
         } else if (a == "--vi-outer" && i + 1 < argc) {
             opt.vi_outer = std::atoi(argv[++i]);
+        } else if (a == "--accel" && i + 1 < argc) {
+            opt.accel = argv[++i];
         } else if (a == "--quiet") {
             quiet = true;
         } else {

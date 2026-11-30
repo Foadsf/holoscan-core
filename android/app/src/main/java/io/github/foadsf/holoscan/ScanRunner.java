@@ -43,6 +43,7 @@ final class ScanRunner {
                 case "selftest": selfTest(report, p); break;
                 case "scan": scan(report, p); break;
                 case "dualprobe": dualProbe(report, p); break;
+                case "imulog": imuLog(report, p); break;
                 default: Report.error(report, "unknown action " + p.action);
             }
         } catch (Throwable t) {
@@ -199,6 +200,46 @@ final class ScanRunner {
         byte[] b = new byte[MCAP_MAGIC.length];
         try (FileInputStream in = new FileInputStream(f)) {
             return in.read(b) == b.length && Arrays.equals(b, MCAP_MAGIC);
+        }
+    }
+
+    /**
+     * IMU-only log (no camera) of every pose sensor at its fastest rate, for an Allan-variance noise model: lay the
+     * phone flat and still, run for an hour (duration_ms up to 4 h). Writes imu_<run>.mcap; frames stay 0.
+     */
+    private void imuLog(JSONObject report, ScanParams p) throws Exception {
+        CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+        JSONObject device = DeviceInfo.device(ctx, cm, new java.util.ArrayList<String>(), false);
+        JSONObject session = new JSONObject();
+        Report.put(session, "action", "imulog");
+        Report.put(session, "run_id", p.runId);
+        Report.put(session, "duration_ms", p.durationMs);
+        File mcap = new File(dir, "imu_" + p.runId + ".mcap");
+        if (!NativeCapture.open(mcap.getAbsolutePath(), "", device.toString(), session.toString(),
+                NativeCapture.nowNs(), p.runId, 16, 1, SENSOR_QUEUE)) {
+            Report.error(report, "cannot create " + mcap);
+            return;
+        }
+        try {
+            Report.put(report, "imu", new JSONObject(NativeCapture.startImu(ctx.getPackageName())));
+            phase = "logging IMU";
+            long t0 = System.nanoTime();
+            recordStartNs = t0;
+            durationMs = p.durationMs;
+            while (!stopRequested && (recordedMs = elapsedMs(t0)) < p.durationMs) Thread.sleep(200);
+            Report.put(report, "recorded_ms", elapsedMs(t0));
+            Report.put(report, "stopped_early", stopRequested);
+        } finally {
+            String stats = NativeCapture.close();
+            phase = "idle";
+            if (stats == null) {
+                Report.error(report, "could not finalise " + mcap);
+            } else {
+                JSONObject s = new JSONObject(stats);
+                Report.put(report, "sensor_events", s.optInt("sensor_events"));
+                Report.put(report, "stats", s);
+                Report.put(report, "mcap", mcap.getAbsolutePath());
+            }
         }
     }
 

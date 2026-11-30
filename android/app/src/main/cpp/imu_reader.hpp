@@ -38,9 +38,11 @@ GyroTap& gyro_tap();
 class ImuReader {
 public:
     ~ImuReader() { stop(); }
-    // Picks gyro (16 else 4) and accelerometer (1 else 35) at their fastest rate. Returns a JSON description
-    // of what was chosen; "gyro_type"/"accel_type" are 0 if absent. Events go to sink (may be null: telemetry
-    // only) and to gyro_tap().
+    // Picks gyro (16 else 4) and accelerometer (1 else 35) at their fastest rate, plus every other present
+    // stream of: gyroscope (4), uncalibrated accelerometer (35), magnetometer (14, 2), barometer (6), game rotation
+    // vector (15), rotation vector (11). Returns a JSON description of what was chosen; "gyro_type"/"accel_type"
+    // are 0 if absent, "extras" lists [type, period_us]. Events go to sink (may be null: telemetry only) and to
+    // gyro_tap().
     std::string start(const std::string& package_name, NativeCapture* sink);
     void set_sink(NativeCapture* sink) { sink_.store(sink); }
     std::string describe() const;  // the JSON start() returns
@@ -58,6 +60,16 @@ private:
     const ASensor* accel_ = nullptr;
     int gyro_type_ = 0, accel_type_ = 0;
     int gyro_rate_us_ = 0, accel_rate_us_ = 0;
+    // Every other pose-relevant stream the phone has, recorded alongside (the reconstruction picks its inputs;
+    // having both calibrated and uncalibrated IMU streams lets one scan be rebuilt either way).
+    struct Extra {
+        const ASensor* s;
+        int type;
+        int rate_us;
+    };
+    static constexpr int kMaxExtras = 8;
+    Extra extras_[kMaxExtras] = {};
+    int n_extras_ = 0;
     std::atomic<bool> ready_{false};
     std::atomic<bool> failed_{false};
 };

@@ -343,7 +343,15 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
 
     // IMU in the camera frame: uncalibrated gyro first (BA estimates the bias), calibrated accel first
     const auto* gs = cap->sensor({kGyroUncal, kGyro});
-    const auto* as = cap->sensor({kAccel, kAccelUncal});
+    const auto* as = opt.accel == "uncal" ? cap->sensor({kAccelUncal, kAccel}) : cap->sensor({kAccel, kAccelUncal});
+    auto type_of = [&](const std::vector<SensorSample>* p) {
+        for (const auto& kv : cap->sensors)
+            if (&kv.second == p) return kv.first;
+        return 0;
+    };
+    out->gyro_type = type_of(gs);
+    out->accel_type = type_of(as);
+    emit(log, fmt("imu: gyro type %d, accel type %d", out->gyro_type, out->accel_type));
     if (!gs || !as || gs->size() < 10 || as->size() < 10) {
         *error = "capture has too few gyroscope/accelerometer events for visual-inertial recon";
         return false;
@@ -804,7 +812,9 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
                     json_num(pr.sfm.rms_px) + ",\n  \"inlier_ratio\": " + json_num(pr.sfm.inlier_ratio) +
                     ",\n  \"scale\": " + json_num(pr.scale.s) + ",\n  \"scale_linear\": " +
                     json_num(pr.scale.linear_s) + ",\n  \"g_norm_linear\": " + json_num(pr.scale.g_norm_linear) +
-                    ",\n  \"b_a\": " + jv3(pr.scale.b_a) + ",\n  \"scale_residual_m\": " +
+                    ",\n  \"b_a\": " + jv3(pr.scale.b_a) + ",\n  \"imu_types\": {\"gyro\": " +
+                    std::to_string(pr.gyro_type) + ", \"accel\": " + std::to_string(pr.accel_type) +
+                    "},\n  \"scale_residual_m\": " +
                     json_num(pr.scale.residual_rms_m) + ",\n  \"path_length_m\": " + json_num(path) + ",\n  " +
                     strip_braces(pr.info_json) + ",\n  \"engine\": \"holoscan_core native (C++)\"";
     if (opt.dense) {

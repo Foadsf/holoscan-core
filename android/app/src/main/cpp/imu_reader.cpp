@@ -61,6 +61,7 @@ GyroTap& gyro_tap() {
 namespace {
 
 constexpr int kTypeAccelerometer = 1, kTypeGyroscope = 4, kTypeGyroUncal = 16, kTypeAccelUncal = 35;
+constexpr int kExtraTypes[] = {4, 35, 1, 16, 14, 2, 6, 15, 11};  // recorded when present and not the primary pick
 constexpr int kFallbackRateUs = 5000;  // 200 Hz when the sensor reports no minimum delay
 
 ASensorManager* get_manager(const std::string& pkg) {
@@ -106,6 +107,11 @@ std::string ImuReader::start(const std::string& package_name, NativeCapture* sin
     accel_ = pick(mgr_, kTypeAccelerometer, kTypeAccelUncal, &accel_type_);
     gyro_rate_us_ = fastest_rate_us(gyro_);
     accel_rate_us_ = fastest_rate_us(accel_);
+    n_extras_ = 0;
+    for (int type : kExtraTypes) {
+        if (type == gyro_type_ || type == accel_type_ || n_extras_ >= kMaxExtras) continue;
+        if (const ASensor* s = ASensorManager_getDefaultSensor(mgr_, type)) extras_[n_extras_++] = {s, type, fastest_rate_us(s)};
+    }
     ready_ = false;
     failed_ = false;
     running_ = true;
@@ -117,9 +123,14 @@ std::string ImuReader::start(const std::string& package_name, NativeCapture* sin
 std::string ImuReader::describe() const {
     char buf[256];
     std::snprintf(buf, sizeof buf,
-                  "{\"gyro_type\":%d,\"accel_type\":%d,\"gyro_period_us\":%d,\"accel_period_us\":%d,\"queue\":%s}",
+                  "{\"gyro_type\":%d,\"accel_type\":%d,\"gyro_period_us\":%d,\"accel_period_us\":%d,\"queue\":%s,\"extras\":[",
                   gyro_type_, accel_type_, gyro_rate_us_, accel_rate_us_, failed_ ? "false" : "true");
-    return buf;
+    std::string out = buf;
+    for (int i = 0; i < n_extras_; ++i) {
+        std::snprintf(buf, sizeof buf, "%s[%d,%d]", i ? "," : "", extras_[i].type, extras_[i].rate_us);
+        out += buf;
+    }
+    return out + "]}";
 }
 
 void ImuReader::stop() {
@@ -134,8 +145,12 @@ void ImuReader::loop() {
         failed_ = true;
         return;
     }
-    const struct { const ASensor* s; int rate; } picks[2] = {{gyro_, gyro_rate_us_}, {accel_, accel_rate_us_}};
-    for (const auto& p : picks) {
+    struct Pick { const ASensor* s; int rate; };
+    Pick picks[2 + kMaxExtras] = {{gyro_, gyro_rate_us_}, {accel_, accel_rate_us_}};
+    const int n_picks = 2 + n_extras_;
+    for (int i = 0; i < n_extras_; ++i) picks[2 + i] = {extras_[i].s, extras_[i].rate_us};
+    for (int i = 0; i < n_picks; ++i) {
+        const Pick& p = picks[i];
         if (!p.s) continue;
         ASensorEventQueue_enableSensor(q, p.s);
         ASensorEventQueue_setEventRate(q, p.s, p.rate);
@@ -156,7 +171,7 @@ void ImuReader::loop() {
                 e.type = ev[i].type;
                 e.accuracy = ev[i].acceleration.status;
                 std::memcpy(e.v, ev[i].data, sizeof e.v);
-                if (e.type == kTypeGyroscope || e.type == kTypeGyroUncal) {
+                if (e.type == gyro_type_) {  // the tap follows the primary gyro only (extras would double-count)
                     // uncalibrated gyro: data[0..2] rate, data[3..5] the driver's drift estimate
                     const float* d = ev[i].data;
                     const bool unc = e.type == kTypeGyroUncal;
@@ -168,8 +183,8 @@ void ImuReader::loop() {
             }
         }
     }
-    for (const auto& p : picks) {
-        if (p.s) ASensorEventQueue_disableSensor(q, p.s);
+    for (int i = 0; i < n_picks; ++i) {
+        if (picks[i].s) ASensorEventQueue_disableSensor(q, picks[i].s);
     }
     ASensorManager_destroyEventQueue(mgr_, q);
 }
