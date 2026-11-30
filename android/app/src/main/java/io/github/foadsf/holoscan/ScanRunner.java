@@ -91,11 +91,19 @@ final class ScanRunner {
         if (rc != 0) Report.error(report, "native capture failed rc=" + rc);
         if (size <= 0) Report.error(report, "selftest capture is empty");
         if (!nat.optBoolean("mcap_magic")) Report.error(report, "selftest capture lacks the MCAP magic");
-        JSONObject vk = new JSONObject();
-        Report.put(vk, "available", false);
-        Report.put(vk, "parity", "skipped");
-        Report.put(vk, "error", "Vulkan backend is not built into this app");
-        Report.put(report, "vulkan", vk);
+        // CPU vs GPU plane sweep + SGM: the small size the app's "auto" backend gates on, and a scan-sized one
+        JSONArray vk = new JSONArray();
+        int[][] sizes = {{160, 120, 64}, {640, 360, 96}};
+        for (int[] s : sizes) {
+            try {
+                vk.put(new JSONObject(NativeCapture.vkSweepSelftest(s[0], s[1], s[2])));
+            } catch (Throwable t) {
+                JSONObject e = new JSONObject();
+                Report.put(e, "error", t.toString());
+                vk.put(e);
+            }
+        }
+        Report.put(report, "vulkan_sweep", vk);
     }
 
     /**

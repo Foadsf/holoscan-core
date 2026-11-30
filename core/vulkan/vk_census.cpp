@@ -40,7 +40,7 @@ bool vk_fail(std::string* err, const std::string& msg, VkResult r) {
   return false;
 }
 
-bool VkCensus::Impl::load_loader(std::string* err) {
+bool VkBase::load_loader(std::string* err) {
   std::string tried;
   if (!lib.open({
 #if defined(_WIN32)
@@ -58,7 +58,7 @@ bool VkCensus::Impl::load_loader(std::string* err) {
   return true;
 }
 
-bool VkCensus::Impl::make_instance(std::string* err) {
+bool VkBase::make_instance(std::string* err) {
   auto create = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
   auto enum_ext = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
       gipa(nullptr, "vkEnumerateInstanceExtensionProperties"));
@@ -93,7 +93,7 @@ bool VkCensus::Impl::make_instance(std::string* err) {
   return true;
 }
 
-bool VkCensus::Impl::pick_device(std::string* err) {
+bool VkBase::pick_device(std::string* err) {
   uint32_t n = 0;
   VkResult r = f.vkEnumeratePhysicalDevices(inst, &n, nullptr);
   if (r != VK_SUCCESS || n == 0) return vk_fail(err, "no Vulkan physical devices", r);
@@ -124,7 +124,7 @@ bool VkCensus::Impl::pick_device(std::string* err) {
   return true;
 }
 
-bool VkCensus::Impl::make_device(std::string* err) {
+bool VkBase::make_device(std::string* err) {
   uint32_t n = 0;
   f.vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
   std::vector<VkExtensionProperties> av(n);
@@ -229,16 +229,21 @@ void VkCensus::Impl::destroy() {
     if (pl) f.vkDestroyPipelineLayout(dev, pl, nullptr);
     if (dsl) f.vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
     if (shader) f.vkDestroyShaderModule(dev, shader, nullptr);
-    f.vkDestroyDevice(dev, nullptr);
   }
-  if (inst && f.vkDestroyInstance) f.vkDestroyInstance(inst, nullptr);
   cpool = VK_NULL_HANDLE; pool = VK_NULL_HANDLE; pipe = VK_NULL_HANDLE; pl = VK_NULL_HANDLE;
-  dsl = VK_NULL_HANDLE; shader = VK_NULL_HANDLE; dev = VK_NULL_HANDLE; inst = VK_NULL_HANDLE;
+  dsl = VK_NULL_HANDLE; shader = VK_NULL_HANDLE;
+  destroy_device();
+}
+
+void VkBase::destroy_device() {
+  if (dev) f.vkDestroyDevice(dev, nullptr);
+  if (inst && f.vkDestroyInstance) f.vkDestroyInstance(inst, nullptr);
+  dev = VK_NULL_HANDLE;
+  inst = VK_NULL_HANDLE;
 }
 
 bool VkCensus::Impl::init(std::string* err) {
-  return load_loader(err) && make_instance(err) && pick_device(err) && make_device(err) &&
-         make_pipeline(err) && make_pool(err);
+  return init_device(err) && make_pipeline(err) && make_pool(err);
 }
 
 VkCensus::VkCensus(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}

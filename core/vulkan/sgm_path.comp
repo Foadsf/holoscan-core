@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// One SGM path direction (pc.dx, pc.dy), the GPU form of aggregate_path() in core/src/sgm.cpp. One workgroup walks
+// one scanline; thread t owns labels 2t and 2t+1, so the previous pixel's path costs live in shared memory and no
+// full L volume is stored. Scanline i starts at the i-th pixel whose predecessor lies outside the image:
+//   horizontal: one per row (h), vertical: one per column (w), diagonal: the first column then the rest of the
+//   first row (w + h - 1).
+// The path costs are added into the 16-bit sums in sv (zeroed before the first direction). Needs D <= 256.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+#include "sweep_common.glsl"
+
+shared uint Lp[256];
+shared uint red[128];
+
+const uint kNone = 0xFFFFu;  // labels >= D: excluded from the minimum
+
+void main() {
+    int t = int(gl_LocalInvocationID.x);
+    int i = int(gl_WorkGroupID.x);
+    int x, y;
+    if (pc.dy == 0) {
+        x = pc.dx > 0 ? 0 : pc.w - 1;
+        y = i;
+    } else if (pc.dx == 0) {
+        x = i;
+        y = pc.dy > 0 ? 0 : pc.h - 1;
+    } else if (i < pc.h) {
+        x = pc.dx > 0 ? 0 : pc.w - 1;
+        y = i;
+    } else {
+        int j = i - pc.h + 1;
+        x = pc.dx > 0 ? j : pc.w - 1 - j;
+        y = pc.dy > 0 ? 0 : pc.h - 1;
+    }
+    int d0 = 2 * t, d1 = 2 * t + 1;
+    bool own = t < pc.D2;
+    uint P1 = uint(pc.p1), P2 = uint(pc.p2);
+    bool first = true;
+    uint mprev = 0u;
+    // x, y are the same for every thread: the loop and its barriers are in uniform control flow
+    while (x >= 0 && y >= 0 && x < pc.w && y < pc.h) {
+        uint p = uint(y * pc.w + x);
+        uint l0 = kNone, l1 = kNone;
+        if (own) {
+            uint cw = cv.v[p * uint(pc.D2) + uint(t)];
+            uint c0 = cw & 0xFFu, c1 = (cw >> 16) & 0xFFu;
+            if (first) {
+                if (d0 < pc.D) l0 = c0;
+                if (d1 < pc.D) l1 = c1;
+            } else {
+                if (d0 < pc.D) {
+                    uint v = Lp[d0];
+                    if (d0 > 0) v = min(v, Lp[d0 - 1] + P1);
+                    if (d0 + 1 < pc.D) v = min(v, Lp[d0 + 1] + P1);
+                    v = min(v, mprev + P2);
+                    l0 = c0 + v - mprev;
+                }
+                if (d1 < pc.D) {
+                    uint v = Lp[d1];
+                    v = min(v, Lp[d1 - 1] + P1);
+                    if (d1 + 1 < pc.D) v = min(v, Lp[d1 + 1] + P1);
+                    v = min(v, mprev + P2);
+                    l1 = c1 + v - mprev;
+                }
+            }
+        }
+        barrier();  // every thread has read Lp for this pixel
+        if (own) {
+            Lp[d0] = l0;
+            Lp[d1] = l1;
+        }
+        red[t] = min(l0, l1);
+        barrier();
+        for (int s = 64; s > 0; s >>= 1) {
+            if (t < s) red[t] = min(red[t], red[t + s]);
+            barrier();
+        }
+        mprev = red[0];
+        if (own) {
+            uint idx = p * uint(pc.D2) + uint(t);
+            uint sw = sv.v[idx];
+            uint s0 = min((sw & 0xFFFFu) + (d0 < pc.D ? l0 : 0u), 65535u);
+            uint s1 = min((sw >> 16) + (d1 < pc.D ? l1 : 0u), 65535u);
+            sv.v[idx] = s0 | (s1 << 16);
+        }
+        first = false;
+        x += pc.dx;
+        y += pc.dy;
+        // red[0] is read above before any thread can pass the next iteration's first barrier and overwrite red
+    }
+}

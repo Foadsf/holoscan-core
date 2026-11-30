@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "holoscan-core"
-version = "0.3.3"
+version = "0.4.0"
 description = "Host tools for holoscan-core: capture I/O, visual-inertial reconstruction, dense fusion, evaluation and the sim3d twin app"
 readme = "README.md"
 license = "Apache-2.0"

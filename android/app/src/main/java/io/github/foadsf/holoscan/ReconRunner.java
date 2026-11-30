@@ -78,7 +78,11 @@ final class ReconRunner implements NativeCapture.ReconListener {
      * bundled profile (a capture from another phone); null = this phone's model. A named profile that is not
      * bundled fails the run rather than falling back to estimated intrinsics.
      */
-    JSONObject run(File capture, File outDir, String camera, String profileName, String accel) {
+    /** Marker scale by default: the printed docs/scale-marker-60mm.svg (DICT_4X4_50 id 0, 60 mm) when it is in view. */
+    static final String DEFAULT_MARKER = "{\"marker\":\"4x4_50\",\"marker_size_mm\":60,\"marker_ids\":[0]}";
+
+    JSONObject run(File capture, File outDir, String camera, String profileName, String accel, String depth,
+                   JSONObject marker) {
         long t0 = SystemClock.elapsedRealtime();
         JSONObject done = new JSONObject();
         String model = profileName != null ? profileName : Build.MODEL;
@@ -91,6 +95,16 @@ final class ReconRunner implements NativeCapture.ReconListener {
         JSONObject opt = new JSONObject();
         if (camera != null) Report.put(opt, "camera", camera);
         if (accel != null) Report.put(opt, "accel", accel);
+        if (depth != null) Report.put(opt, "depth_backend", depth);
+        try {
+            JSONObject mk = marker != null ? marker : new JSONObject(DEFAULT_MARKER);
+            for (java.util.Iterator<String> it = mk.keys(); it.hasNext();) {
+                String k = it.next();
+                Report.put(opt, k, mk.opt(k));
+            }
+        } catch (org.json.JSONException e) {
+            warnings.put("marker options ignored: " + e);
+        }
         double availMb = availMemMb();
         if (availMb > 0) Report.put(opt, "mem_budget_mb", MEM_SHARE * availMb);
         String result;
@@ -154,6 +168,12 @@ final class ReconRunner implements NativeCapture.ReconListener {
         Report.put(m, "inlier_ratio", r.optDouble("inlier_ratio"));
         Report.put(m, "scale", r.optDouble("scale"));
         Report.put(m, "scale_sigma", r.optDouble("scale_sigma"));
+        Report.put(m, "scale_source", r.optString("scale_source", "imu"));
+        JSONObject mk = r.optJSONObject("marker_scale");
+        if (mk != null && mk.has("factor")) {
+            Report.put(m, "marker_factor", mk.optDouble("factor"));
+            Report.put(m, "imu_scale_error_pct", mk.optDouble("imu_scale_error_pct"));
+        }
         Report.put(m, "t_d_ms", r.optDouble("t_d_s") * 1000.0);
         Report.put(m, "path_length_m", r.optDouble("path_length_m"));
         if (d != null) {
@@ -196,7 +216,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
     // ---- NativeCapture.ReconListener (called on the reconstruct() thread; blocking here pauses the pipeline)
 
     @Override public void onProgress(String stage, double f) {
-        int i = indexOf("scale".equals(stage) ? "viba" : stage);
+        int i = indexOf("scale".equals(stage) || "marker".equals(stage) ? "viba" : stage);
         if (i < 0) return;
         long now = SystemClock.elapsedRealtime();
         if (i != current) {

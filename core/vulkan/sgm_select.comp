@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// Winner-take-all over the SGM sums with the uniqueness test and parabolic sub-label refinement, the GPU form of
+// select_depth() in core/src/sgm.cpp. One invocation per pixel; writes the z-depth (0 = rejected) to dep.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+#include "sweep_common.glsl"
+
+uint S(uint base, int d) {
+    uint w = sv.v[base + uint(d >> 1)];
+    return (d & 1) == 0 ? (w & 0xFFFFu) : (w >> 16);
+}
+
+uint valid_at(uint base, int d) {
+    uint w = cv.v[base + uint(d >> 1)];
+    return (((d & 1) == 0 ? w : (w >> 16)) >> 8) & 0xFFu;
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.w || y >= pc.h) return;
+    uint p = uint(y * pc.w + x);
+    float z = 0.0;
+    if (x >= 2 && y >= 2 && x < pc.w - 2 && y < pc.h - 2) {
+        uint base = p * uint(pc.D2);
+        int best = 0;
+        uint bs = S(base, 0);
+        for (int d = 1; d < pc.D; ++d) {
+            uint s = S(base, d);
+            if (s < bs) {
+                bs = s;
+                best = d;
+            }
+        }
+        uint second = 0xFFFFFFFFu;
+        for (int d = 0; d < pc.D; ++d)
+            if (abs(d - best) > 1) second = min(second, S(base, d));
+        bool ok = valid_at(base, best) >= uint(pc.min_valid);
+        if (ok && second != 0xFFFFFFFFu && float(bs) >= pc.uniqueness * float(second)) ok = false;
+        if (best == 0 || best == pc.D - 1) ok = false;
+        if (ok) {
+            float c0 = float(S(base, best - 1)), c1 = float(bs), c2 = float(S(base, best + 1));
+            float den = c0 - 2.0 * c1 + c2;
+            float off = den > 0.0 ? 0.5 * (c0 - c2) / den : 0.0;
+            z = 1.0 / label_inv_depth(float(best) + clamp(off, -0.5, 0.5));
+        }
+    }
+    dep.v[p] = z;
+}

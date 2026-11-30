@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Private implementation state shared by vk_census.cpp and vk_run.cpp.
+// Private implementation state shared by vk_census.cpp, vk_run.cpp and vk_sweep.cpp.
 #pragma once
 
 #include <string>
@@ -21,7 +21,8 @@ struct PushConsts {
 
 bool vk_fail(std::string* err, const std::string& msg, VkResult r = VK_SUCCESS);
 
-struct VkCensus::Impl {
+// Loader, instance, one compute-capable device (discrete > integrated > virtual > other > CPU) and its queue.
+struct VkBase {
   VkDynLib lib;
   PFN_vkGetInstanceProcAddr gipa = nullptr;
   VkFns f;
@@ -32,6 +33,18 @@ struct VkCensus::Impl {
   uint32_t qfam = 0;
   VkDevice dev = VK_NULL_HANDLE;
   VkQueue queue = VK_NULL_HANDLE;
+
+  bool init_device(std::string* err) {
+    return load_loader(err) && make_instance(err) && pick_device(err) && make_device(err);
+  }
+  bool load_loader(std::string* err);
+  bool make_instance(std::string* err);
+  bool pick_device(std::string* err);
+  bool make_device(std::string* err);
+  void destroy_device();  // the device and the instance; derived objects must be gone
+};
+
+struct VkCensus::Impl : VkBase {
   VkShaderModule shader = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   VkPipelineLayout pl = VK_NULL_HANDLE;
@@ -44,10 +57,6 @@ struct VkCensus::Impl {
   ~Impl() { destroy(); }
   // vk_census.cpp: setup and teardown
   bool init(std::string* err);
-  bool load_loader(std::string* err);
-  bool make_instance(std::string* err);
-  bool pick_device(std::string* err);
-  bool make_device(std::string* err);
   bool make_pipeline(std::string* err);
   bool make_pool(std::string* err);
   void destroy();

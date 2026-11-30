@@ -1107,7 +1107,9 @@ html.demo #toast-container{top:34px}
       function cell(l, v, unit, dd) { var n = num(v); return '<div class="cell"><div class="l">' + esc(l) + '</div><div class="v mono' + (n === null ? " na" : "") + '">' + (n === null ? "n/a" : (dd === 0 ? Math.round(n).toLocaleString() : n.toFixed(dd) + (unit || ""))) + "</div></div>"; }
       var sc = num(m.scale) !== null ? m.scale.toFixed(4) + (num(m.scale_sigma) !== null ? " +/- " + m.scale_sigma.toFixed(4) : "") : "n/a";
       h += '<div class="kv">' + cell("Frames", m.frames, "", 0) + cell("Tracks", m.n_tracks, "", 0) + cell("Reproj RMS", m.reproj_rms_px, " px", 3) + cell("Inlier ratio", m.inlier_ratio, "", 3) +
-        '<div class="cell"><div class="l">Scale</div><div class="v mono' + (sc === "n/a" ? " na" : "") + '">' + sc + "</div></div>" + cell("t_d", m.t_d_ms, " ms", 2) + cell("Path length", m.path_length_m, " m", 3) +
+        '<div class="cell"><div class="l">Scale</div><div class="v mono' + (sc === "n/a" ? " na" : "") + '">' + sc + "</div></div>" +
+        '<div class="cell"><div class="l">Scale from</div><div class="v mono">' + (m.scale_source === "marker" ? "printed marker" : "IMU") +
+        (num(m.imu_scale_error_pct) !== null ? " (IMU " + (m.imu_scale_error_pct > 0 ? "+" : "") + m.imu_scale_error_pct.toFixed(1) + " %)" : "") + "</div></div>" + cell("t_d", m.t_d_ms, " ms", 2) + cell("Path length", m.path_length_m, " m", 3) +
         cell("Vertices", m.vertices, "", 0) + cell("Faces", m.faces, "", 0) +
         '<div class="cell"><div class="l">Bounding box</div><div class="v mono' + (Array.isArray(m.bbox_m) ? "" : " na") + '">' + (Array.isArray(m.bbox_m) ? m.bbox_m.map(function (x) { return (x * 1000).toFixed(1); }).join(" x ") + " mm" : "n/a") + "</div></div>" + cell("Run time", m.seconds, " s", 1) + "</div>";
       if (d.error) { h += '<ul class="errlist"><li>' + esc(d.error) + "</li></ul>"; }

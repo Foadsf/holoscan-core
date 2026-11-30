@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Function table for the Vulkan entry points used by VkCensus, resolved at run time.
+// Function table for the Vulkan entry points used by VkCensus and VkSweep, resolved at run time.
 #pragma once
 
 #define VK_NO_PROTOTYPES
@@ -18,7 +18,7 @@
   X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers)                        \
   X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets)     \
   X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences)      \
-  X(vkQueueSubmit)
+  X(vkQueueSubmit) X(vkCmdPipelineBarrier) X(vkCmdFillBuffer) X(vkResetFences) X(vkResetCommandBuffer)
 
 namespace holoscan_core {
 

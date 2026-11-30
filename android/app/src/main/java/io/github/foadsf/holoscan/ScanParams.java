@@ -22,9 +22,15 @@ final class ScanParams {
     final int exposureCapUs;
     // reconstruct: accelerometer stream, "uncal" = the uncalibrated one (type 35); null = calibrated if recorded
     final String accel;
+    // reconstruct: plane-sweep backend, "cpu" | "vulkan" | "auto" (GPU when it runs here, else CPU); null = auto
+    final String depth;
+    // reconstruct: marker scale options (extras "marker" off|4x4_50|5x5_100, "marker_size_mm", "marker_ids" "0,3",
+    // "marker_apply" true|false) as the native options keys; null = ReconRunner.DEFAULT_MARKER
+    final org.json.JSONObject marker;
 
     ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
-               String source, String profile, int exposureCapUs, String accel) {
+               String source, String profile, int exposureCapUs, String accel,
+               String depth, org.json.JSONObject marker) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -36,6 +42,8 @@ final class ScanParams {
         this.profile = profile;
         this.exposureCapUs = exposureCapUs;
         this.accel = accel;
+        this.depth = depth;
+        this.marker = marker;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -50,7 +58,30 @@ final class ScanParams {
                 clamp(ex, "fps", 1, 240, 30), str(ex, "camera", null),
                 sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)),
                 clamp(ex, "exposure_cap_us", 0, 1000000, DEFAULT_EXPOSURE_CAP_US),
-                sanitizeOrNull(str(ex, "accel", null)));
+                sanitizeOrNull(str(ex, "accel", null)), sanitizeOrNull(str(ex, "depth_backend", null)),
+                marker(ex));
+    }
+
+    /** Marker extras as native options, or null when none was given. Bad numbers are dropped, not guessed. */
+    static org.json.JSONObject marker(Bundle ex) {
+        String dict = sanitizeOrNull(str(ex, "marker", null));
+        String size = str(ex, "marker_size_mm", null);
+        String ids = str(ex, "marker_ids", null);
+        String apply = str(ex, "marker_apply", null);
+        if (dict == null && size == null && ids == null && apply == null) return null;
+        org.json.JSONObject o = new org.json.JSONObject();
+        try {
+            o.put("marker", dict != null ? dict : "4x4_50");
+            o.put("marker_size_mm", 60.0);
+            if (size != null) o.put("marker_size_mm", Double.parseDouble(size.trim()));
+            org.json.JSONArray a = new org.json.JSONArray();
+            if (ids != null) for (String s : ids.split(",")) if (!s.trim().isEmpty()) a.put(Integer.parseInt(s.trim()));
+            o.put("marker_ids", a);
+            if (apply != null) o.put("marker_apply", !"false".equalsIgnoreCase(apply.trim()));
+        } catch (org.json.JSONException | NumberFormatException e) {
+            return o;
+        }
+        return o;
     }
 
     /** Run ids become file names: keep them to a safe alphabet. */

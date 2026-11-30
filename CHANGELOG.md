@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-11-30)
 
 - Exposure cap: hand-held scans blurred at the ~20 ms indoor exposure AE picks. After AE converges, a longer exposure is replaced by a manual one at 4 ms (`--es exposure_cap_us N`, 0 = off) with ISO raised by the same factor, up to the sensor's maximum. Needs MANUAL_SENSOR; otherwise AE is locked as before. The session's `controls.exposure` records the mode, the AE values, the manual values and any brightness shortfall. On the SM-N950F, a static desk scene: AE chose 20 ms at ISO 125, the cap gave 4 ms at ISO 625 with no shortfall. Mean luma was 129.6 vs 128.5, and temporal noise 1.6 vs 3.2 DN (SNR 87 vs 43). Blur per unit rotation is 5x lower.
 - `dualprobe` action: opens several cameras at once (`--es camera 0,2`) and reports per-camera frame rate and frame-time sync. On the SM-N950F the wide and telephoto cannot stream together: the HAL declares them conflicting, and with that lifted the ISP firmware fails to build a second chain (details in android-instruments `docs/units/camera-bridge.md`).
@@ -15,6 +15,29 @@
   - Static-pose detection.
   - A six-face accelerometer fit: per-axis scale factor and bias with |diag(k)(a − b)| = g.
   - From the 20 s log: gyro about 8×10⁻⁵ rad/s/√Hz, accel about 7.5×10⁻⁴ m/s²/√Hz. The bias instability needs the hour-long log.
+- Depth on the GPU: the plane sweep and the 8-path SGM now run as Vulkan 1.0 compute (`core/vulkan/vk_sweep.cpp`; shaders `sweep_cost`, `sgm_path`, `sgm_select`), in the app and in `holoscan_recon --gpu` (`--gpu-only` fails without Vulkan).
+  - Census stays on the CPU. Costs and aggregation are fp32 on the GPU, so parity with the CPU is ≥ 97 % of pixels within 1 % depth, not bit-exact.
+  - A keyframe the GPU cannot take (more than 8 sources, more than 256 depths, a cost volume over `maxStorageBufferRange`) runs on the CPU. `recon.json` `dense` records `depth_backend`, `depth_maps_accel`, `depth_maps_cpu`, `depth_stage_ms` and `sweep_ms`.
+  - App option `depth_backend` (intent extra): `auto` (default) uses the GPU only when the parity self-test passed on this phone; `vulkan` forces it; `cpu` turns it off. The `selftest` action reports `vulkan_sweep` parity and timings.
+  - Tests: `test_vk_sweep` checks parity at 5 sizes up to 640×480×128, with a negative control (oracle scaled by 1.03) that must fail; it runs in the Vulkan CI on lavapipe.
+  - Host, RTX A2000, real scan 123404 (21 keyframes, 96 depths): the sweep took 13.3 s vs 114.1 s on the CPU (8.6×) and the whole run 207 s vs 304 s. 98.2 % of points agree within 1 mm.
+  - Phone, Mali-G71 self-test: 640×360×96 took 362 ms on the GPU vs 1341 ms on the CPU, with agreement 1.0.
+  - Phone, full reconstruction in the app of scan 123404 (302 frames, 19 depth maps), CPU run started at thermal status 0 and stayed there: the depth stage took 35.7 s on the GPU vs 175 s on the CPU (4.9×), the sweep 30.7 s vs 172 s (5.6×), and the whole run 308 s vs 446 s. All 19 maps ran on the GPU. 98.1 % of points agree within 1 mm (99.6 % within 2 mm), and the bounding boxes match. An earlier CPU run with the phone already hot took 1916 s. The pose stages (tracks, init, BA, VI-BA: about 260 s) now dominate and still run on the CPU.
+- Metric scale from a printed marker. Print [docs/scale-marker-60mm.svg](docs/scale-marker-60mm.svg) (ArUco DICT_4X4_50 id 0, 60 mm black edge) at 100 % and lay it next to the object. Single-camera phones then get metres without trusting the accelerometer.
+  - The detector is new code, not OpenCV: adaptive threshold, quad fit, corners from lines fitted to the edge step, and the dictionary's codes with OpenCV's 0.6 error-correction rate.
+  - Each corner is triangulated from every view where it appears, using the pose of the image row it lies on (rolling shutter).
+  - A marker counts when its four sides agree within 5 %, its diagonals within 5 % and its rays meet within 1.5 px. The scale factor is the printed edge over the triangulated edge, as the median over the markers that count.
+  - The app looks for marker id 0 by default. Intent extras: `marker` (`off`, `4x4_50`, `5x5_100`), `marker_size_mm`, `marker_ids` (`0,3`), `marker_apply` (`false` reports without rescaling). Command line: `holoscan_recon --marker 4x4_50 [--marker-size-mm 60] [--marker-ids 0] [--marker-report-only]`.
+  - `recon.json` keeps the IMU `scale` and adds `marker_scale` (per-marker edges, `factor`, `imu_scale_error_pct`, `imu_within_5pct`) and `scale_source`.
+  - Checked on the real SM-N950F scan 123348, using the 14 mm markers of the ChArUco board as the "printed marker". The truth is an independent ChArUco PnP similarity on the camera centres (215 frames), computed with the lens model measured on this phone (android-instruments calibration, `profiles/sm-n950f-measured.json`). That model fits the scan's own board views best: 0.31 px held-out RMS, against 0.62 px for the pinhole profile.
+    - On the phone, in the app (0.4.0, pinhole profile fx 1010 px, dense on the GPU, 272 s), 23 of 40 markers were accepted. The factor was 1.089, and the scale error came out at −0.98 % (95 % −1.5 to −0.6 %), against about −9 % from the accelerometer alone. This passes the 5 % gate on a real phone scan for the first time. The marker stage took 2.0 s on the phone for 60 frames.
+    - On the host with the spec-sheet focal length (975 px, 3.5 % short), the result was +2.45 %.
+    - On the host with the measured distortion applied, the bundle adjustment reprojection RMS halves (0.07 vs 0.13 px). But the triangulated squares shear (median diagonal ratio 0.93), only 6 markers pass, and the result is −2.2 %. The app therefore keeps the pinhole profile until that shear is understood.
+  - Against the board's known geometry, this detector's corners give a 0.52 px homography RMS and a −0.13 px radial bias. OpenCV ArUco with sub-pixel refinement gives 0.78 px and −0.53 px.
+  - Not yet:
+    - A scan of the printed 60 mm marker itself.
+    - The shear with the measured distortion model.
+    - A Python port: the C++ core has the marker scale; the Python reference pipeline does not.
 
 ## 0.3.3 (2026-11-30)
 

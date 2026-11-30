@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(holoscan_core_static VERSION 0.3.3 LANGUAGES CXX)
+project(holoscan_core_static VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +20,7 @@ set(HSC_CORE_SOURCES
 )
 foreach(extra src/geometry.cpp src/sgm.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
               src/linalg.cpp src/json.cpp src/capture_reader.cpp src/imu.cpp src/tracker.cpp src/lm.cpp
-              src/sfm.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp)
+              src/sfm.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp src/marker.cpp)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${extra})
     list(APPEND HSC_CORE_SOURCES ${extra})
   endif()
@@ -28,6 +28,8 @@ endforeach()
 
 add_library(holoscan_core_static STATIC ${HSC_CORE_SOURCES})
 target_include_directories(holoscan_core_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+find_package(Threads REQUIRED)  # marker search runs one detector per core
+target_link_libraries(holoscan_core_static PUBLIC Threads::Threads)
 set_target_properties(holoscan_core_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
   target_compile_definitions(holoscan_core_static PUBLIC _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
@@ -60,4 +62,8 @@ endif()
 
 if(HOLOSCAN_CORE_VULKAN AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/CMakeLists.txt)
   add_subdirectory(vulkan)
+endif()
+if(TARGET holoscan_recon AND TARGET holoscan_core_vk)
+  target_link_libraries(holoscan_recon PRIVATE holoscan_core_vk)
+  target_compile_definitions(holoscan_recon PRIVATE HOLOSCAN_CORE_HAS_VK=1)
 endif()

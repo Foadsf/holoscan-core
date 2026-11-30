@@ -6,11 +6,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <system_error>
+#include <thread>
+
+#include "holoscan_core/marker.hpp"
 
 namespace holoscan_core {
 
@@ -208,7 +212,7 @@ void PoseEstimate::pose_at_rows(int frame, std::vector<double>* R9, std::vector<
         std::copy(R.begin(), R.end(), R9->begin() + 9 * r);
         V3 C;
         if (intra.valid()) {
-            C = p_wc[frame] + R_align * intra.metric(frame, r, td);
+            C = p_wc[frame] + R_align * (scale_fix * intra.metric(frame, r, td));
         } else {  // sfm.interp_weights with INTERP_ORDER 2 (linear between the bracketing anchors)
             const int k = std::min(2, n);
             const int ia = t >= an[frame] ? frame : frame - 1;
@@ -537,6 +541,137 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     return true;
 }
 
+// ------------------------------------------------------------------------------------------------ marker scale
+bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const ReconLog& log) {
+    pr->marker_json.clear();
+    MarkerDict dict;
+    if (opt.marker_dict.empty() || !parse_marker_dict(opt.marker_dict, &dict)) {
+        if (!opt.marker_dict.empty()) {
+            pr->marker_json = "{\"error\": " + json_quote("unknown marker dictionary " + opt.marker_dict) + "}";
+            emit(log, "marker scale: unknown dictionary " + opt.marker_dict);
+        }
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const int n = static_cast<int>(pr->p_wc.size());
+    // sharp frames, spread evenly over the scan
+    std::vector<int> cand;
+    for (int i = 0; i < n; ++i)
+        if (pr->blur_px.empty() || pr->blur_px[i] <= 2 * kBlurThresholdPx) cand.push_back(i);
+    std::vector<int> frames;
+    const int want = std::max(1, opt.marker_max_frames);
+    if (static_cast<int>(cand.size()) <= want) {
+        frames = cand;
+    } else {
+        for (int k = 0; k < want; ++k) frames.push_back(cand[static_cast<size_t>(k) * cand.size() / want]);
+    }
+    std::vector<std::vector<MarkerDetection>> found(frames.size());
+    {
+        const int nt = std::max(1, std::min(static_cast<int>(std::thread::hardware_concurrency()), 8));
+        std::atomic<size_t> next{0};
+        auto work = [&]() {
+            for (size_t j; (j = next++) < frames.size();) {
+                const CaptureFrame& f = cap.frames[frames[j]];
+                const FrameHeaderV1& h = f.header;
+                auto d = detect_markers(f.pixels, h.width, h.height, static_cast<int>(h.row_stride), dict, 16.0);
+                if (!opt.marker_ids.empty())
+                    d.erase(std::remove_if(d.begin(), d.end(),
+                                           [&](const MarkerDetection& m) {
+                                               return std::find(opt.marker_ids.begin(), opt.marker_ids.end(), m.id) ==
+                                                      opt.marker_ids.end();
+                                           }),
+                            d.end());
+                found[j] = std::move(d);
+            }
+        };
+        std::vector<std::thread> pool;
+        for (int t = 1; t < nt; ++t) pool.emplace_back(work);
+        work();
+        for (std::thread& t : pool) t.join();
+    }
+    const Intrinsics& K = pr->K;
+    std::vector<MarkerRay> rays;
+    int frames_with = 0, n_det = 0;
+    std::vector<double> R9, C3;
+    for (size_t j = 0; j < frames.size(); ++j) {
+        if (found[j].empty()) continue;
+        ++frames_with;
+        n_det += static_cast<int>(found[j].size());
+        pr->pose_at_rows(frames[j], &R9, &C3);
+        const int h = static_cast<int>(C3.size() / 3);
+        for (const MarkerDetection& m : found[j])
+            for (int k = 0; k < 4; ++k) {
+                double u, v;
+                K.undistort_pixel(m.corners[k][0], m.corners[k][1], &u, &v);
+                const int row = std::min(h - 1, std::max(0, static_cast<int>(std::lround(m.corners[k][1]))));
+                const double dc[3] = {(u - K.cx) / K.fx, (v - K.cy) / K.fy, 1.0};
+                MarkerRay r;
+                r.id = m.id;
+                r.corner = k;
+                double dn = 0;
+                for (int a = 0; a < 3; ++a) {
+                    r.d[a] = R9[9 * row + 3 * a] * dc[0] + R9[9 * row + 3 * a + 1] * dc[1] + R9[9 * row + 3 * a + 2] * dc[2];
+                    r.C[a] = C3[3 * row + a];
+                    dn += r.d[a] * r.d[a];
+                }
+                dn = std::sqrt(dn);
+                for (double& x : r.d) x /= dn;
+                rays.push_back(r);
+            }
+    }
+    const std::vector<MarkerEstimate> est = triangulate_markers(rays, K.fx, 3.0);
+    std::vector<double> factors;
+    std::string mj = "[";
+    for (size_t i = 0; i < est.size(); ++i) {
+        const MarkerEstimate& e = est[i];
+        // a flat printed square: equal sides, equal diagonals, rays that meet
+        const bool good = e.n_views >= 5 && e.side_spread < 0.05 && e.diag_ratio > 0.95 && e.rms_px < 1.5;
+        const double f = opt.marker_size_m / e.edge;
+        if (good) factors.push_back(f);
+        mj += std::string(i ? ", " : "") + "{\"id\": " + std::to_string(e.id) + ", \"views\": " +
+              std::to_string(e.n_views) + ", \"edge_m\": " + json_num(e.edge) + ", \"factor\": " + json_num(f) +
+              ", \"side_spread\": " + json_num(e.side_spread) + ", \"diag_ratio\": " + json_num(e.diag_ratio) +
+              ", \"rms_px\": " + json_num(e.rms_px) + ", \"min_angle_deg\": " + json_num(e.min_angle_deg) +
+              ", \"accepted\": " + jbool(good) + "}";
+    }
+    mj += "]";
+    const double factor = factors.empty() ? 0.0 : median(factors);
+    const bool apply = opt.marker_apply && factor > 0;
+    std::string ids = "[";
+    for (size_t i = 0; i < opt.marker_ids.size(); ++i) ids += (i ? ", " : "") + std::to_string(opt.marker_ids[i]);
+    ids += "]";
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::string j = "{\"dict\": " + json_quote(opt.marker_dict) + ", \"ids\": " + ids + ", \"size_m\": " +
+                    json_num(opt.marker_size_m) + ", \"frames_searched\": " + std::to_string(frames.size()) +
+                    ", \"frames_with_marker\": " + std::to_string(frames_with) + ", \"detections\": " +
+                    std::to_string(n_det) + ", \"markers\": " + mj + ", \"markers_accepted\": " +
+                    std::to_string(factors.size()) + ", \"stage_ms\": " + json_num(ms);
+    if (factor > 0) {
+        // the IMU scale's error against the marker; the 5 % gate is the project's scale gate
+        const double imu_err = 1.0 / factor - 1.0;
+        j += ", \"factor\": " + json_num(factor) + ", \"imu_scale_error_pct\": " + json_num(100 * imu_err) +
+             ", \"imu_within_5pct\": " + jbool(std::fabs(imu_err) < 0.05);
+        if (factors.size() > 1) {
+            std::vector<double> dev;
+            for (double f : factors) dev.push_back(std::fabs(f - factor));
+            j += ", \"factor_mad\": " + json_num(median(dev));
+        }
+    }
+    j += ", \"applied\": " + jbool(apply) + "}";
+    pr->marker_json = j;
+    emit(log, fmt("marker scale: %d of %d frames show %s markers (%d detections), %d of %d accepted, factor %.4f%s "
+                  "(%.0f ms)",
+                  frames_with, static_cast<int>(frames.size()), opt.marker_dict.c_str(), n_det,
+                  static_cast<int>(factors.size()), static_cast<int>(est.size()), factor,
+                  apply ? " applied" : "", ms));
+    if (!apply) return factor > 0;
+    for (V3& p : pr->p_wc) p = factor * p;
+    for (V3& X : pr->points_w) X = factor * X;
+    pr->scale_fix *= factor;
+    return true;
+}
+
 // ------------------------------------------------------------------------------------------------ dense
 namespace {
 
@@ -647,6 +782,9 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                           opt.mem_budget_bytes / 1048576.0, sp.num_depths, opt.num_depths));
         }
     }
+    int maps_accel = 0, maps_cpu = 0;
+    double sweep_ms = 0;
+    const auto t_depth = std::chrono::steady_clock::now();
     for (size_t j = 0; j < refs.size(); ++j) {
         if (cancelled(cancel)) {
             *error = "cancelled";
@@ -668,12 +806,26 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         const RowPoseView& rv = views[r]->v;
         std::vector<float>& d = depths[r];
         d.assign(static_cast<size_t>(rv.width) * rv.height, 0.0f);
-        plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
+        const auto t_sw = std::chrono::steady_clock::now();
+        int got = -1;
+        if (opt.sweep) got = opt.sweep(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
+        if (got >= 0) {
+            ++maps_accel;
+        } else {
+            plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
+            ++maps_cpu;
+        }
+        sweep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw).count();
         const std::vector<uint8_t> tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
         for (size_t p = 0; p < d.size(); ++p)
             if (!tex[p]) d[p] = 0.0f;
     }
     report(progress, "depth", 1.0);
+    const double depth_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_depth).count();
+    const std::string backend = opt.sweep ? (opt.sweep_backend.empty() ? "accel" : opt.sweep_backend) : "cpu";
+    emit(log, fmt("dense: depth stage %.0f ms (sweep %.0f ms) on %s: %d maps accelerated, %d on the CPU", depth_ms,
+                  sweep_ms, backend.c_str(), maps_accel, maps_cpu));
     // every map is checked against its neighbours' unfiltered depths (order independent)
     std::map<int, std::vector<float>> raw = depths;
     long long kept_total = 0;
@@ -767,7 +919,10 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                   ", \"mesh_faces\": " + std::to_string(mesh.faces.size() / 3) + ", \"consistent_depths\": " +
                   std::to_string(kept_total) + ", \"median_depth_m\": " + json_num(depth_med) +
                   ", \"mesh_glb\": " + jbool(glb) + ", \"step_points\": " + std::to_string(step_pts) +
-                  ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + "}";
+                  ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + ", \"depth_backend\": " +
+                  json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
+                  ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
+                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + "}";
     if (mesh_out) *mesh_out = std::move(mesh);
     return true;
 }
@@ -794,6 +949,11 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
     report(progress, "load", 1.0);
     PoseEstimate pr;
     if (!estimate_poses(&cap, opt, &pr, error, log, progress, cancel)) return false;
+    if (!opt.marker_dict.empty()) {
+        report(progress, "marker", 0.0);
+        marker_scale(cap, &pr, opt, log);
+        report(progress, "marker", 1.0);
+    }
     if (!write_tum(join(out_dir, "trajectory.tum"), pr.anchor_ns, pr.R_wc, pr.p_wc)) {
         *error = "cannot write trajectory.tum";
         return false;
@@ -817,6 +977,9 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
                     "},\n  \"scale_residual_m\": " +
                     json_num(pr.scale.residual_rms_m) + ",\n  \"path_length_m\": " + json_num(path) + ",\n  " +
                     strip_braces(pr.info_json) + ",\n  \"engine\": \"holoscan_core native (C++)\"";
+    // "scale" stays the IMU estimate; scale_source says which one the outputs are in
+    if (!pr.marker_json.empty()) s += ",\n  \"marker_scale\": " + pr.marker_json;
+    s += ",\n  \"scale_source\": " + json_quote(pr.scale_fix != 1.0 ? "marker" : "imu");
     if (opt.dense) {
         std::string dj;
         if (!reconstruct_dense(cap, pr, out_dir, opt, &dj, out ? &out->mesh : nullptr, error, log, progress, cancel))

@@ -71,7 +71,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | CAP-15 | DOC:3770-3775 | RAW10 / dual-pixel / PDAF capture | missing | none (Y plane only, `pixel_format` 1) | none | |
 | CAP-16 | DOC:3770 | Full-resolution keyframes (MVP wrote 4x downsampled) | done | `FramePairer.java`, `docs/FORMAT.md` (compact Y8 rows at stream size) | `test_capture_io.py` | Twin runs at 640x480 only. |
 | CAP-17 | DOC:3745-3792 Gate 1 | Device probe: camera IDs, intrinsics, distortion, OIS, timestamp source, capabilities | done | `DeviceInfo.java`, `ScanRunner.java` probe action | emulator job (`android/ci/emulator_test.sh`) runs probe | Reports camera facts; no IMU rate or Vulkan flags (see FUS-01, CMP-01). |
-| CAP-18 | DOC:3745-3792 Gate 1 | On-phone self-test | done | `ScanRunner.java` selftest action (writes `report_<run>.json` atomically) | emulator job | Selftest reports Vulkan as "not built into this app" (`ScanRunner.java:92-96`). |
+| CAP-18 | DOC:3745-3792 Gate 1 | On-phone self-test | done | `ScanRunner.java` selftest action (writes `report_<run>.json` atomically) | emulator job | Selftest runs the CPU vs Vulkan sweep parity at two sizes and reports `vulkan_sweep` (device, parity, timings, or the error). |
 | CAP-19 | DOC:1403-1475 | Zero-copy AHardwareBuffer frame path | deviation | `FramePairer.java` copies the Y plane | none | Needed for API 21 reach; SD documents it. |
 | CAP-20 | UI Capture view | Front camera scanning | partial | camera choice code in `ScanRunner.java` (default first back camera) | none | SD: front cameras unverified on hardware. |
 | CAP-21 | DOC:17-66, MVP config (42 C cap) | Thermal governor: throttle or stop at 42 C | partial | `ScanRunner.java:153,219-222,278` records `PowerManager` thermal status (API 29+) | none | Recorded, never used as a control. No `/sys` polling. |
@@ -129,7 +129,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | POS-08 | DOC:3745-3792 Gate 1-4 | Pose quality on a real phone | missing | none | none | README: not validated on a physical phone. |
 | POS-09 | DOC:3745-3792 Gate 3 | Trajectory vs desktop reference (Kalibr/COLMAP) | missing | none | none | |
 | POS-10 | DOC:88-130 | COLMAP project export | missing | none | none | Parallax exports COLMAP text; this repo does not. |
-| POS-11 | DOC:17-66 | Absolute scale from a marker | missing | none | none | Scale from IMU only (FUS-10). Parallax uses a printed ArUco marker. |
+| POS-11 | DOC:17-66 | Absolute scale from a marker | implemented | `core/src/marker.cpp` (ArUco 4x4_50/5x5_100 detector without OpenCV, sub-pixel edge-line corners; corners triangulated with rolling-shutter row poses), `marker_scale` in `core/src/recon.cpp`, `docs/scale-marker-60mm.svg`; app default: DICT_4X4_50 id 0, 60 mm | `core/tests/test_marker.cpp` (24 rendered markers <= 0.1 px corner error, no detections on clutter, 60 mm edge triangulated to 0.01 %; negative controls `--mirror`, `--corner-bias` must fail); real scan below | Real SM-N950F scan 123348, ChArUco board 14 mm markers, reconstructed on the phone by the 0.4.0 app: scale error -0.98 % (95 % -1.5..-0.6 %, gate 5 %) against a ChArUco PnP truth with the measured lens model, where the IMU scale alone reads about -9 %. With the measured distortion applied the triangulated squares shear (diagonal ratio 0.93) and the result is -2.2 %; still open. The printed 60 mm marker itself is not yet scanned. |
 
 ## 5. Dense, mesh and output (DEN)
 
@@ -154,8 +154,8 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 
 | ID | Source | Requirement | Status | Implementation | Verification | Notes |
 |---|---|---|---|---|---|---|
-| CMP-01 | DOC:88-377 | Vulkan 1.1 compute: census kernel with CPU parity | done | `core/vulkan/census5x5.comp`, `vk_census.cpp` (runtime-loaded), committed SPIR-V header | `core/vulkan/test_vk_census.cpp`; `.github/workflows/vulkan.yml` (lavapipe; skipped test counts as failure; regenerate with glslc and re-test) | Not built into the app (`android/app/src/main/cpp/CMakeLists.txt` sets `HOLOSCAN_CORE_VULKAN OFF`). Verified on a software ICD only. |
-| CMP-02 | DOC:88-377 | Vulkan stages: rectify, SGM, photometric, TSDF, splat | missing | none (only the census kernel exists) | none | |
+| CMP-01 | DOC:88-377 | Vulkan compute: census kernel with CPU parity | done | `core/vulkan/census5x5.comp`, `vk_census.cpp` (runtime-loaded), committed SPIR-V header | `core/vulkan/test_vk_census.cpp`; `.github/workflows/vulkan.yml` (lavapipe; skipped test counts as failure; regenerate with glslc and re-test) | Built into the app since the sweep backend (CMP-02). |
+| CMP-02 | DOC:88-377 | Vulkan stages: rectify, SGM, photometric, TSDF, splat | partial | Rolling-shutter plane-sweep cost + 8-path SGM + WTA on the GPU: `sweep_cost.comp`, `sgm_path.comp`, `sgm_select.comp`, `vk_sweep.cpp`; recon `ReconOptions::sweep`, app `depth_backend` (auto/vulkan/cpu), `holoscan_recon --gpu` | `core/vulkan/test_vk_sweep.cpp` (5 sizes, agree ≥ 0.97, negative control); on-phone `selftest` action (Mali-G71 passes) | Photometric, TSDF and splat stay on the CPU. Census codes are still computed on the CPU and uploaded. |
 | CMP-03 | DOC:88-377 | Capability fallbacks (subgroup, float atomics, cooperative matrix) | missing | none (grep for subgroup/atomic/cooperative found nothing) | none | |
 | CMP-04 | DOC:1403-1475 | AHardwareBuffer / dma-buf import into Vulkan | missing | none | none | |
 | CMP-05 | DOC:1479-1496 | NPU via cooperative matrix / IREE | missing | none | none | Android-hpc lesson: NNAPI deprecated since Android 15 and mobile GPUs lack fp64. Treat as aspirational. |
@@ -254,7 +254,7 @@ Source: READMEs, `docs/plan.md`, `docs/handoff-2026-11-15.md` and unit docs of t
 | parallax | Map factory intrinsics and distortion (`LENS_INTRINSIC_CALIBRATION`, `LENS_DISTORTION`) | CAL-01, CAL-02 | done | `FramePairer.java`, `geom.py` |
 | parallax | Rolling-shutter BA with per-row poses | FUS-11 | done | `core/src/geometry.cpp`, `sfm.py` |
 | parallax | Skip keyframes while the phone turns fast (gyro blur) | CAP-08, CAP-10 | done on host, not live | `blur.py`, `dense.py:47` |
-| parallax | Metric scale from `LENS_POSE_TRANSLATION` or a printed ArUco marker | POS-11, CAL-07 | missing | none (IMU scale only) |
+| parallax | Metric scale from `LENS_POSE_TRANSLATION` or a printed ArUco marker | POS-11, CAL-07 | partial | printed marker implemented (POS-11); `LENS_POSE_TRANSLATION` stereo baseline missing |
 | parallax | Gravity-up export | POS-05 | done | `scale.py:308` |
 | parallax | COLMAP export | POS-10 | missing | none |
 | parallax | Coloured point cloud export | DEN-11 | missing | none |
@@ -265,7 +265,7 @@ Source: READMEs, `docs/plan.md`, `docs/handoff-2026-11-15.md` and unit docs of t
 | android-instruments | Negative controls must fail | FRM-10, DEN-02, DEN-05 | done | `core/tests/CMakeLists.txt` (`*_negative`, WILL_FAIL) |
 | android-instruments | The oracle must not share code with the thing under test | DEN-12, POS-07 | partial | twin renders with its own scene code; shares the camera model with the reconstruction |
 | android-instruments | Metric scale from ChArUco, never from nominal baselines | CAL-05, CAL-07 | partial | measured profile imported (CAL-04); no tool here |
-| android-instruments | OpenCV 4.13 CharucoDetector returns corners +0.5 px off; run one cornerSubPix pass | CAL-05 | n/a (no detector in repo) | `profiles/sm-n950f-measured.json` comes from that pipeline |
+| android-instruments | OpenCV 4.13 CharucoDetector returns corners +0.5 px off; run one cornerSubPix pass | CAL-05, POS-11 | adopted differently | The marker detector here fits lines to the edge step instead of refining corners. On scan 123348 its corners fit the board geometry with 0.52 px homography RMS and -0.13 px radial bias against OpenCV ArUco + cornerSubPix at 0.78 px and -0.53 px |
 | android-instruments | Camera 0 AF reports 0.82 D too far and repeats only to 0.2 D | CAP-04, FUS-15 | missing (focus distance used nowhere) | none |
 | android-instruments | Printer driver rescales prints (0.947 measured); use measured board size as truth | CAL-05 | n/a | none |
 | android-instruments | Third-party dual physical streams on logical camera were never proven; Note10 reports no `lens.poseTranslation` or `intrinsicCalibration` | CAP-13, CAL-07 | missing | none; confirms Gate 2 is a real risk |
@@ -282,7 +282,7 @@ Source: READMEs, `docs/plan.md`, `docs/handoff-2026-11-15.md` and unit docs of t
 | android-multicam | Size the output region from device RAM | CAP-22 | missing | none |
 | android-multicam | Handheld motion from gyro plus depth centroid is "not SLAM-grade" | FUS-16 | n/a | batch VI-BA is stronger |
 | android-multicam | Imported `stereo_calibration.json` takes priority over lens pose | CAL-07 | missing | none |
-| floss-android-microscope | Outputs were fabricated (constant "SNR gain", GLES labelled Vulkan, NNAPI that was not); retire | honesty of reports | partial | `ScanRunner.java:92-96` reports "Vulkan not built in" instead of claiming it |
+| floss-android-microscope | Outputs were fabricated (constant "SNR gain", GLES labelled Vulkan, NNAPI that was not); retire | honesty of reports | partial | The selftest reports the measured Vulkan device and CPU/GPU parity, or the error, never a claimed backend |
 | floss-android-microscope | A single 807-line C++ god-file mixing JNI and maths cannot be tested | structure | done | `core/` separate from `android/app/.../cpp` |
 | neural-enhance-bench | No neural network inside; PSNR measured against its own input | metric hygiene | done | `evaluate.py` compares to independent ground truth |
 | neural-enhance-bench | Overlapping tiles with Hann blending for memory-safe inference | CMP-05 | missing | no neural stage exists |

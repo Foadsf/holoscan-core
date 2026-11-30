@@ -1,15 +1,25 @@
 // holoscan_recon: native reconstruction of a capture (same outputs as `python -m holoscan_core.cli recon`).
 // usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] [--vi-outer N]
-//                       [--accel uncal] [--quiet]
+//                       [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
+//                       [--marker-ids 0,3] [--marker-report-only]] [--quiet]
+// --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
+// --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
+// --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
 
 #include "holoscan_core/recon.hpp"
+#ifdef HOLOSCAN_CORE_HAS_VK
+#include <memory>
+
+#include "vk_sweep.hpp"
+#endif
 
 using namespace holoscan_core;
 
@@ -17,11 +27,13 @@ int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
-                     "[--vi-outer N] [--accel uncal] [--quiet]\n");
+                     "[--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
+                     "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
     bool quiet = false;
+    int gpu = 0;  // 1 --gpu, 2 --gpu-only
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--profile" && i + 1 < argc) {
@@ -42,6 +54,17 @@ int main(int argc, char** argv) {
             opt.vi_outer = std::atoi(argv[++i]);
         } else if (a == "--accel" && i + 1 < argc) {
             opt.accel = argv[++i];
+        } else if (a == "--gpu" || a == "--gpu-only") {
+            gpu = a == "--gpu" ? 1 : 2;
+        } else if (a == "--marker" && i + 1 < argc) {
+            opt.marker_dict = argv[++i];
+        } else if (a == "--marker-size-mm" && i + 1 < argc) {
+            opt.marker_size_m = std::atof(argv[++i]) / 1000.0;
+        } else if (a == "--marker-ids" && i + 1 < argc) {
+            std::stringstream ids(argv[++i]);
+            for (std::string tok; std::getline(ids, tok, ',');) opt.marker_ids.push_back(std::atoi(tok.c_str()));
+        } else if (a == "--marker-report-only") {
+            opt.marker_apply = false;
         } else if (a == "--quiet") {
             quiet = true;
         } else {
@@ -49,6 +72,32 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+#ifdef HOLOSCAN_CORE_HAS_VK
+    std::unique_ptr<VkSweep> vk;
+    if (gpu) {
+        std::string verr;
+        vk = VkSweep::create(&verr);
+        if (vk) {
+            opt.sweep_backend = "vulkan:" + vk->device_name();
+            opt.sweep = [&vk, quiet](const RowPoseView& r, const RowPoseView* s, int ns, const SweepParams& sp,
+                                     float* d) {
+                std::string e;
+                const int n = vk->run(r, s, ns, sp, d, &e);
+                if (n < 0 && !quiet) std::printf("vulkan sweep fell back to the CPU: %s\n", e.c_str());
+                return n;
+            };
+            if (!quiet) std::printf("depth backend: %s\n", opt.sweep_backend.c_str());
+        } else {
+            std::fprintf(stderr, "no usable Vulkan device: %s\n", verr.c_str());
+            if (gpu == 2) return 1;
+        }
+    }
+#else
+    if (gpu) {
+        std::fprintf(stderr, "this build has no Vulkan backend\n");
+        if (gpu == 2) return 1;
+    }
+#endif
     const auto t0 = std::chrono::steady_clock::now();
     auto secs = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
     std::string last;

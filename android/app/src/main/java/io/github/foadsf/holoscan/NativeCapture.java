@@ -61,4 +61,7 @@ final class NativeCapture {
 
     /** Asks a running {@link #reconstruct} to stop at its next check. */
     static native void cancelRecon();
+
+    /** CPU vs Vulkan plane sweep + SGM on a synthetic scene of this size; JSON with parity and timings. */
+    static native String vkSweepSelftest(int width, int height, int depths);
 }

@@ -12,7 +12,11 @@
 #include "native_capture.hpp"
 #include "holoscan_core/c_api.h"
 #include "holoscan_core/json.hpp"
+#include "holoscan_core/marker.hpp"
 #include "holoscan_core/recon.hpp"
+#ifdef HOLOSCAN_CORE_HAS_VK
+#include "vk_sweep.hpp"
+#endif
 
 namespace {
 
@@ -21,6 +25,13 @@ std::unique_ptr<hsc_app::NativeCapture> g_cap;
 std::unique_ptr<hsc_app::ImuReader> g_imu;
 std::atomic<bool> g_recon_cancel{false};
 std::mutex g_recon_mu;  // one reconstruction at a time
+#ifdef HOLOSCAN_CORE_HAS_VK
+// Plane-sweep GPU backend, created by the first reconstruction that asks for it (guarded by g_recon_mu).
+// "auto" uses it only after the synthetic CPU/GPU parity self-test passed on this device.
+std::unique_ptr<holoscan_core::VkSweep> g_vk;
+bool g_vk_tried = false, g_vk_parity = false;
+std::string g_vk_info;  // self-test JSON, or the creation error
+#endif
 
 std::string str(JNIEnv* env, jstring s) {
     if (!s) return {};
@@ -147,7 +158,11 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 }
 
 // On-device reconstruction (holoscan_core::run_recon): poses, dense depth, TSDF mesh, exports into out_dir.
-// options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features"}; profile JSON: rig profile or "".
+// options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features", "mem_budget_mb",
+// "depth_backend": "auto" (default: Vulkan when its parity self-test passed here, else CPU) | "vulkan" | "cpu",
+// "marker": "off" (default here) | "4x4_50" | "5x5_100", "marker_size_mm" (60), "marker_ids" ([] = any),
+// "marker_apply" (true: metric scale from the marker when one is found)};
+// profile JSON: rig profile or "".
 // listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
 // thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or
 // {"error": ..., "cancelled": bool}.
@@ -170,6 +185,7 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         if (!perr.empty()) return fail("profile JSON: " + perr);
     }
     const std::string oj = str(env, options_json);
+    std::string backend = "auto";
     if (!oj.empty()) {
         const Json o = Json::parse(oj, &perr);
         if (!perr.empty()) return fail("options JSON: " + perr);
@@ -180,7 +196,20 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         if (o["max_features"].is_number()) opt.max_features = static_cast<int>(o["max_features"].num());
         if (o["mem_budget_mb"].is_number()) opt.mem_budget_bytes = o["mem_budget_mb"].num() * 1048576.0;
         if (o.has("dense")) opt.dense = o["dense"].boolean(true);
+        if (o["depth_backend"].is_string()) backend = o["depth_backend"].str();
+        if (o["marker"].is_string() && o["marker"].str() != "off") opt.marker_dict = o["marker"].str();
+        if (o["marker_size_mm"].is_number()) opt.marker_size_m = o["marker_size_mm"].num() / 1000.0;
+        if (o["marker_ids"].is_array())
+            for (size_t i = 0; i < o["marker_ids"].size(); ++i)
+                opt.marker_ids.push_back(static_cast<int>(o["marker_ids"][i].num()));
+        if (o.has("marker_apply")) opt.marker_apply = o["marker_apply"].boolean(true);
     }
+    if (!opt.marker_dict.empty()) {
+        holoscan_core::MarkerDict md;
+        if (!holoscan_core::parse_marker_dict(opt.marker_dict, &md)) return fail("marker: off, 4x4_50 or 5x5_100");
+        if (!(opt.marker_size_m > 0.001 && opt.marker_size_m < 2.0)) return fail("marker_size_mm: 1 to 2000");
+    }
+    if (backend != "auto" && backend != "vulkan" && backend != "cpu") return fail("depth_backend: auto, vulkan or cpu");
     jclass lc = listener ? env->GetObjectClass(listener) : nullptr;
     jmethodID on_prog = lc ? env->GetMethodID(lc, "onProgress", "(Ljava/lang/String;D)V") : nullptr;
     jmethodID on_log = lc ? env->GetMethodID(lc, "onLog", "(Ljava/lang/String;)V") : nullptr;
@@ -194,6 +223,32 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         env->DeleteLocalRef(js);
         if (env->ExceptionCheck()) env->ExceptionClear();
     };
+#ifdef HOLOSCAN_CORE_HAS_VK
+    if (backend != "cpu") {
+        if (!g_vk_tried) {
+            g_vk_tried = true;
+            g_vk_parity = holoscan_core::vk_sweep_selftest(&g_vk_info);
+            std::string verr;
+            g_vk = holoscan_core::VkSweep::create(&verr);
+            if (!g_vk) g_vk_info = verr;
+        }
+        call(on_log, "vulkan sweep self-test: " + g_vk_info, nullptr);
+        if (g_vk && (g_vk_parity || backend == "vulkan")) {
+            opt.sweep_backend = "vulkan:" + g_vk->device_name();
+            opt.sweep = [&](const holoscan_core::RowPoseView& r, const holoscan_core::RowPoseView* s, int ns,
+                            const holoscan_core::SweepParams& sp, float* d) {
+                std::string e;
+                const int n = g_vk->run(r, s, ns, sp, d, &e);
+                if (n < 0) call(on_log, "vulkan sweep fell back to the CPU: " + e, nullptr);
+                return n;
+            };
+        } else if (backend == "vulkan") {
+            return fail("no usable Vulkan sweep: " + g_vk_info);
+        }
+    }
+#else
+    if (backend == "vulkan") return fail("this build has no Vulkan backend");
+#endif
     holoscan_core::ReconOutput out;
     std::string err;
     const bool ok = holoscan_core::run_recon(
@@ -205,5 +260,19 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
 }
 
 JNI(void, cancelRecon)(JNIEnv*, jclass) { g_recon_cancel = true; }
+
+// CPU vs Vulkan plane sweep on a synthetic scene (vk_sweep_selftest JSON); {"available":false,...} without Vulkan.
+JNI(jstring, vkSweepSelftest)(JNIEnv* env, jclass, jint width, jint height, jint depths) {
+#ifdef HOLOSCAN_CORE_HAS_VK
+    std::string json;
+    holoscan_core::vk_sweep_selftest(&json, width, height, depths);
+    return env->NewStringUTF(json.c_str());
+#else
+    (void)width;
+    (void)height;
+    (void)depths;
+    return env->NewStringUTF("{\"available\":false,\"error\":\"built without the Vulkan backend\"}");
+#endif
+}
 
 }  // extern "C"

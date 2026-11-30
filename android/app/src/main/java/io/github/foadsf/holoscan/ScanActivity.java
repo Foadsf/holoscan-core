@@ -153,7 +153,7 @@ public class ScanActivity extends Activity {
             }
             say("ready: hold the phone still at the start, then move slowly around the object");
         } else if ("reconstruct".equals(p.action)) {
-            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId, p.profile, p.accel);
+            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId, p.profile, p.accel, p.depth, p.marker);
         } else {
             execute(p, false);
         }
@@ -199,7 +199,7 @@ public class ScanActivity extends Activity {
                 if (scanned && withPreview && !discardScan) { // UI scans reconstruct on the phone straight away
                     final String run = p.runId;
                     runOnUiThread(new Runnable() {
-                        @Override public void run() { startRecon(run, lastScanCamera, null, null, null); }
+                        @Override public void run() { startRecon(run, lastScanCamera, null, null, null, null, null); }
                     });
                 }
                 if (web != null) {
@@ -420,7 +420,7 @@ public class ScanActivity extends Activity {
                 @Override public void run() {
                     if (running != null) { toastJs("finish the scan first"); return; }
                     if (lastScanRun == null) { toastJs("no capture yet: run a scan first"); return; }
-                    startRecon(lastScanRun, lastScanCamera, null, null, null);
+                    startRecon(lastScanRun, lastScanCamera, null, null, null, null, null);
                 }
             });
         }
@@ -483,7 +483,7 @@ public class ScanActivity extends Activity {
      * writes report_R.json. profile names a bundled rig profile (null = this phone's model).
      */
     private void startRecon(final String run, final String camera, final String headlessRunId, final String profile,
-                            final String accel) {
+                            final String accel, final String depth, final org.json.JSONObject marker) {
         final File dir = filesDir();
         if (headlessRunId != null) new File(dir, "report_" + headlessRunId + ".json").delete();
         final File mcap = new File(dir, "scan_" + run + ".mcap");
@@ -526,7 +526,7 @@ public class ScanActivity extends Activity {
                 });
                 recon = rr;
                 say("reconstructing " + run);
-                JSONObject done = rr.run(mcap, out, camera, profile, accel);
+                JSONObject done = rr.run(mcap, out, camera, profile, accel, depth, marker);
                 recon = null;
                 final int waiting;
                 synchronized (reconRuns) {

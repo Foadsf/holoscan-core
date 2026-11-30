@@ -34,6 +34,18 @@ struct ReconOptions {
     // Accelerometer stream: "" = calibrated (1) if recorded, else uncalibrated (35); "uncal" = 35 first, using
     // its raw values (v[0..2]; the driver's bias estimate in v[3..5] is ignored, the scale stage estimates b_a).
     std::string accel;
+    // Optional accelerated plane sweep (the Vulkan VkSweep, say) with the plane_sweep_sgm contract. Returning -1
+    // runs that keyframe on the CPU instead. sweep_backend names it in recon.json ("cpu" when sweep is empty).
+    std::function<int(const RowPoseView&, const RowPoseView*, int, const SweepParams&, float*)> sweep;
+    std::string sweep_backend;
+    // Metric scale from printed square markers of known edge (marker.hpp, docs/scale-marker-60mm.svg). Empty
+    // marker_dict: off. The markers' corners are triangulated with the rolling-shutter row poses; scale factor =
+    // marker_size_m / triangulated edge (median over the markers that pass the shape checks).
+    std::string marker_dict;          // "4x4_50" or "5x5_100"
+    std::vector<int> marker_ids;      // empty: every id of the dictionary
+    double marker_size_m = 0.060;     // black edge
+    bool marker_apply = true;         // rescale poses, points and mesh; false: only report the IMU/marker ratio
+    int marker_max_frames = 60;       // frames searched, spread over the scan (sharp ones only)
 };
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
@@ -62,6 +74,8 @@ struct PoseEstimate {
     IntraFrameMotion intra;          // invalid: interpolate anchors linearly
     std::vector<double> blur_px;
     std::string info_json = "{}";    // linear_init ... warnings (recon_summary's **pr.info)
+    double scale_fix = 1.0;          // applied marker factor: also scales intra (accelerometer) displacements
+    std::string marker_json;         // "marker_scale" object; empty when the marker stage did not run
 
     // Camera-to-world rotation (row-major) and centre for rows [0, height) of a frame (rolling shutter).
     void pose_at_rows(int frame, std::vector<double>* R9, std::vector<double>* C3) const;
@@ -72,6 +86,10 @@ struct PoseEstimate {
 bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out, std::string* error,
                     const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
                     const std::atomic<bool>* cancel = nullptr);
+
+// Marker scale stage (opt.marker_*): searches frames for the markers, triangulates them and, with marker_apply,
+// rescales pr (p_wc, points_w, scale_fix). Sets pr->marker_json. Returns true when a marker gave a scale.
+bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const ReconLog& log = nullptr);
 
 // Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object.
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,

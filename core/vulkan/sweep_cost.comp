@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Plane-sweep matching cost, the GPU form of build_cost() in core/src/sgm.cpp: for every reference pixel and depth
+// label, back-project along that row's ray, project into each source with the rolling-shutter row search
+// (project_rs), and average the census Hamming distance over the sources that see it. One invocation per pixel
+// and label pair (two labels share one output word). fp32 throughout.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+#include "sweep_common.glsl"
+
+const int kMaxSources = 8;
+
+vec3 row_C(int view, int r) {
+    int b = view * pc.h * 12 + pc.h * 9 + r * 3;
+    return vec3(pose.v[b], pose.v[b + 1], pose.v[b + 2]);
+}
+
+// Row-major R: R[3i + j]. GLSL fills columns first, so this mat3 is R^T: M * d = R^T d and d * M = R d.
+mat3 row_Rt(int view, int r) {
+    int b = view * pc.h * 12 + r * 9;
+    return mat3(pose.v[b], pose.v[b + 1], pose.v[b + 2],
+                pose.v[b + 3], pose.v[b + 4], pose.v[b + 5],
+                pose.v[b + 6], pose.v[b + 7], pose.v[b + 8]);
+}
+
+int round_half_up(float v) { return int(floor(v + 0.5)); }  // std::lround for v >= -0.5
+
+bool project_rs(int view, vec3 X, float row, out float u, out float v) {  // row: the starting guess (by value)
+    float uu = 0.0, vv = 0.0;
+    for (int it = 0; it < 3; ++it) {
+        int r = clamp(round_half_up(row), 0, pc.h - 1);
+        // camera coordinates R^T (X - C)
+        mat3 Rt = row_Rt(view, r);
+        vec3 d = X - row_C(view, r);
+        vec3 c = Rt * d;
+        if (c.z <= 1e-6) return false;
+        uu = pc.fx * c.x / c.z + pc.cx;
+        vv = pc.fy * c.y / c.z + pc.cy;
+        if (abs(vv - row) < 0.25) break;
+        row = vv;
+    }
+    if (uu < 0.0 || vv < 0.0 || uu > float(pc.w - 1) || vv > float(pc.h - 1)) return false;
+    u = uu;
+    v = vv;
+    return true;
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y), k = int(gl_GlobalInvocationID.z);
+    if (x >= pc.w || y >= pc.h || k >= pc.D2) return;
+    bool inner = x >= 2 && y >= 2 && x < pc.w - 2 && y < pc.h - 2;
+    uint word = kInvalidCost | (kInvalidCost << 16);
+    if (inner) {
+        uint c0 = cen.c[y * pc.w + x];
+        mat3 Rt = row_Rt(0, y);
+        vec3 C = row_C(0, y);
+        float guess[kMaxSources];
+        for (int s = 0; s < kMaxSources; ++s) guess[s] = float(y);
+        word = 0u;
+        for (int j = 0; j < 2; ++j) {
+            int d = 2 * k + j;
+            uint val = kInvalidCost;
+            if (d < pc.D) {
+                float z = 1.0 / label_inv_depth(float(d));
+                vec3 pc_ = vec3((float(x) - pc.cx) / pc.fx * z, (float(y) - pc.cy) / pc.fy * z, z);
+                vec3 X = C + pc_ * Rt;  // R p
+                int sum = 0, n = 0;
+                for (int s = 0; s < pc.ns && s < kMaxSources; ++s) {
+                    float u, v;
+                    if (!project_rs(s + 1, X, guess[s], u, v)) continue;
+                    guess[s] = v;
+                    int ui = round_half_up(u), vi = round_half_up(v);
+                    if (ui < 2 || vi < 2 || ui >= pc.w - 2 || vi >= pc.h - 2) continue;
+                    sum += bitCount(c0 ^ cen.c[(s + 1) * pc.w * pc.h + vi * pc.w + ui]);
+                    ++n;
+                }
+                if (n > 0) val = uint((sum * 8 + n / 2) / n) | (uint(min(n, 255)) << 8);
+            }
+            word |= val << (16 * j);
+        }
+    }
+    cv.v[(y * pc.w + x) * pc.D2 + k] = word;
+}

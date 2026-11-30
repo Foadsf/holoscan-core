@@ -348,7 +348,8 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         elif action == "selftest":
             self.report(run_id, {"action": "selftest", "status": "ok", "errors": [],
                                  "native": {"census": "not run (twin has no NDK runtime)"},
-                                 "vulkan": {"available": False, "parity": "skipped", "error": "twin has no GPU"}})
+                                 "vulkan_sweep": [{"available": False, "parity": "skipped",
+                                                   "error": "twin has no GPU"}]})
         elif action == "scan":
             self.scan(run_id, p)
         elif action == "reconstruct":
