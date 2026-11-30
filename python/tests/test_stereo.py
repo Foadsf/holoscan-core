@@ -229,12 +229,47 @@ def test_detector_corners_are_unbiased():
         img = render(WIDE_H, Rw, tw, rng)
         K, d = stereo.K_of(WIDE_H)
         for med in errs:
-            ids, p = stereo.detect(det, BOARD, img, 12, median=med)
+            ids, p = stereo.detect(det, BOARD, img, 12, median=med, refine=bool(med))
             pr, _ = cv2.projectPoints(obj[ids], cv2.Rodrigues(Rw)[0], tw, K, d)
             errs[med].append(p - pr.reshape(-1, 2))
     good, raw = np.vstack(errs[5]), np.vstack(errs[0])
     assert np.abs(good.mean(0)).max() < 0.03 and np.sqrt((good ** 2).sum(1).mean()) < 0.15
     assert raw.mean(0).min() > 0.3  # the unrefined path carries the half-pixel offset
+
+
+def test_joint_refine_recovers_tele_and_rig(scan):
+    """The joint fit, with the wide lens held, must recover the tele lens and the rig from a start 1.5 % off in
+    tele focal length and 3 mm / 0.5 deg off in the rig (the real scan's mono fits started further off)."""
+    path, _ = scan
+    cap = load_capture(path, camera_id="2")
+    det = stereo.make_detector(BOARD)
+    wv, tv = [], []
+    for f in cap.frames[4:]:
+        h = stereo.decode_pair_header(f.image[0])
+        w, t = stereo.split_halves(f.image, h)
+        wv.append(stereo.detect(det, BOARD, w, 12))
+        tv.append(stereo.detect(det, BOARD, t, 12))
+    tele0 = dict(TELE_H, fx=TELE_H["fx"] * 0.985, fy=TELE_H["fy"] * 0.985, cx=TELE_H["cx"] + 5)
+    R0 = Rotation.from_rotvec([0.0, 0.0087, 0.0]).as_matrix() @ R_TW
+    j = stereo.joint_refine(BOARD, wv, tv, WIDE_H, tele0, R0, T_TW + [0.0, 0.0, 0.003], method="lm",
+                            max_nfev=5000, fix_wide=True)
+    assert j["status"] > 0
+    assert np.linalg.norm((j["t"] - T_TW)[:2]) < 5e-5 and abs(j["t"][2] - T_TW[2]) < 5e-4, j["t"]
+    assert abs(j["tele"]["fx"] / TELE_H["fx"] - 1) < 1e-3, j["tele"]["fx"]
+    assert j["wide"]["fx"] == WIDE_H["fx"]  # held
+    # the rotation trades against the tele principal point (see test_calibration_recovers_the_rig): each is held
+    # to its own standard error, and the rig as a whole by the board size triangulated from each pair
+    for p in ("cx", "cy"):
+        assert abs(j["tele"][p] - TELE_H[p]) < 4 * j["tele"]["std"][p], (p, j["tele"][p], j["tele"]["std"][p])
+    obj = BOARD.getChessboardCorners().astype(np.float64)
+    errs = []
+    for a, b in zip(wv, tv):
+        if a is None or b is None:
+            continue
+        c, ia, ib = np.intersect1d(a[0], b[0], return_indices=True)
+        X = stereo.triangulate(WIDE_H, j["tele"], j["R"], j["t"], a[1][ia], b[1][ib])
+        errs.append(100 * (similarity_scale(obj[c], X)[0] - 1))
+    assert abs(np.median(errs)) < 0.4 and max(abs(e) for e in errs) < 1.0, errs
 
 
 def test_offset_gate_matters(scan):

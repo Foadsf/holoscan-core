@@ -35,6 +35,20 @@
 - Live view while recording a camera with no preview stream. The camera-2 stereo bridge configures a single stream, so headless and camera-2 scans used to record blind: the first hand-held calibration attempt had the board in view for only 5 of 45 s. The app now shows the frames it records, downscaled and upright, at about 5 fps. For the stereo stream that is wide on top and tele below. Checked on the SM-N950F with a screenshot during a camera-2 scan.
 - Stereo needs a camera-service restart before each session (rooted SM-N950F, android-instruments' shim). Only the first camera-2 session after `setprop ctl.restart vendor.camera-provider-2-5; setprop ctl.restart cameraserver` gets pairs. In later sessions the HAL rejects the dual-mode zoom (`zoom=301 -22`), Samsung's fusion gets the wide image only, and the scan records zero frames. Reproduced twice. The fix belongs in the shim (android-instruments).
 
+- First wide–tele calibration on the SM-N950F (hand-held 45 s scan stcal4 of the ChArUco sheet, 1357 frames, 1317 synchronous pairs). Provisional, so no profile is shipped yet:
+  - **Joint fit:** `stereo.joint_refine`, a bundle adjustment of both lens models, the rig and one board pose per frame. The wide lens is held at the measured camera-0 model, cropped to the half. On its own, the wide fit agrees with that model (fx 1133.6 ± 3.6 against 1136.7). Holding it removes a shared focal-length scale that trades against the board distance.
+  - **Frame selection:** only frames where the gyro shows the phone nearly still are used. Rolling shutter over the ~30 ms readout makes a moving frame no single snapshot.
+  - **Rig, fitted on 41 frames below 0.05 rad/s:** the tele sits 0.84, 11.31, +4.5 mm from the wide, rotated 0.4°. Tele fx is 2162, magnification 1.90; android-instruments' image-matching estimate is 1.88.
+  - **Rig, fitted on the 15 frames below 0.03 rad/s:** 1.05, 11.39, −0.18 mm, tele fx 2144. The across-axis offset (11.3–11.4 mm) agrees between the subsets; the along-axis offset and the tele focal length do not yet (4.7 mm, 0.8 %).
+  - **Metric check:** board corners triangulated from single pairs the fit did not use (n 64, at about 0.7 m) give the board size +0.25 % median, IQR −1.4..+2.1 %. The 15-frame fit gives +0.5 to +2.0 %. A single pair has about 40 px of disparity, so 1 px of noise is 2.4 %.
+- Calibration fixes found on the real scans:
+  - The marker search also runs without the median filter and keeps the better result. At 0.7 m the wide half's markers are a few pixels across, and the median erased them (177 frames with the board found, up from 83).
+  - Corner refinement windows follow the corner spacing.
+  - OpenCV's fits cost roughly the cube of the view count: 10 views 0.18 s, 20 views 1.4 s, and 177 views did not finish in 24 min. Each fit now uses at most 40 views, spread in time.
+  - The joint fit uses dense Levenberg–Marquardt. The sparse trust-region solver had not converged after 3000 evaluations; LM converges in 7–10.
+  - `calib` prints step timings, and `--bootstrap N` sets the interval refits (200 refits on 40 pairs take about 24 min).
+  - `test_stereo` adds a joint-fit test: tele focal length within 0.1 %, offset within 0.05 mm across and 0.5 mm along the axis, and single-pair board size within 0.4 %, starting 1.5 % and 3 mm off.
+
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
 Not yet (cameras): no wide–tele calibration from the phone (it needs a hand-held scan around the board); `charuco_truth` still uses the unrefined detector (a uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run); reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 

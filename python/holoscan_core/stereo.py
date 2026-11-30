@@ -171,21 +171,35 @@ def make_detector(board):
     return cv2.aruco.CharucoDetector(board, cp, dp)
 
 
-def detect(det, board, img: np.ndarray, min_corners: int, median: int = 5) -> tuple[np.ndarray, np.ndarray] | None:
+def detect(det, board, img: np.ndarray, min_corners: int, median: int = 5,
+           refine: bool = True) -> tuple[np.ndarray, np.ndarray] | None:
     """Charuco corner ids and image points (N, 2) float64, or None with fewer than min_corners.
 
-    Markers are found on a median-filtered copy, which closes thin printer streaks (on the SM-N950F's wide
-    half of the user's sheet: 63 of 63 corners against 23 without it), and the corners are then refined on
-    the original image so the filter cannot shift them.
+    Markers are searched on a median-filtered copy and on the original, and the search with more corners wins.
+    The median closes thin printer streaks: on the SM-N950F's wide half of the user's sheet it finds 63 of 63
+    corners against 23 without it. It also erases markers only a few pixels across, which is when the board is
+    far away, and then the original wins. Corners are refined on the original image (OpenCV 4.13's
+    CharucoDetector alone is about +0.5 px off), with a window kept inside a quarter of the corner spacing.
+    refine=False returns the detector's own corners (the negative control in the tests).
     """
     import cv2
-    cc, ci, _, _ = det.detectBoard(cv2.medianBlur(img, median) if median else img)
+    best = (None, None)
+    for m in ((median, 0) if median else (0,)):
+        cc, ci, _, _ = det.detectBoard(cv2.medianBlur(img, m) if m else img)
+        if ci is not None and (best[1] is None or len(ci) > len(best[1])):
+            best = (cc, ci)
+    cc, ci = best
     if ci is None or len(ci) < min_corners:
         return None
-    if median:
-        cc = cv2.cornerSubPix(img, cc.astype(np.float32), (5, 5), (-1, -1),
-                              (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 40, 1e-3))
-    return ci.ravel().astype(int), cc.reshape(-1, 2).astype(np.float64)
+    pts = cc.reshape(-1, 2).astype(np.float32)
+    if refine:
+        d = np.linalg.norm(pts[:, None] - pts[None], axis=2)
+        np.fill_diagonal(d, np.inf)
+        spacing = float(np.median(d.min(1)))
+        win = int(np.clip(spacing / 4, 2, 5))
+        pts = cv2.cornerSubPix(img, pts.reshape(-1, 1, 2), (win, win), (-1, -1),
+                               (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 40, 1e-3)).reshape(-1, 2)
+    return ci.ravel().astype(int), pts.astype(np.float64)
 
 
 def _mono(board, views, size, prior: dict | None, fix_k3: bool = True):
@@ -239,6 +253,132 @@ def _per_pair_extrinsics(board, pairs, Kw, dw, Kt, dt):
     return out
 
 
+def _project(X, rv, tv, k):
+    """OpenCV pinhole + radial-tangential (k1, k2, p1, p2) projection of board points X (N, 3), vectorised."""
+    from scipy.spatial.transform import Rotation
+    Xc = Rotation.from_rotvec(rv).apply(X) + tv
+    x, y = Xc[:, 0] / Xc[:, 2], Xc[:, 1] / Xc[:, 2]
+    fx, fy, cx, cy, k1, k2, p1, p2 = k
+    r2 = x * x + y * y
+    rad = 1 + k1 * r2 + k2 * r2 * r2
+    xd = x * rad + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+    yd = y * rad + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    return np.c_[fx * xd + cx, fy * yd + cy]
+
+
+def joint_refine(board, wide_views, tele_views, wide: dict, tele: dict, R, t, loss_px: float = 1.0,
+                 max_nfev: int = 200, method: str = "trf", fix_wide: bool = False) -> dict:
+    """Sparse bundle adjustment of both lens models, the rig and one board pose per frame.
+
+    A pair constrains both cameras through one board pose plus the fixed rig, so the tele's focal length cannot
+    trade off against the board distance (it must agree with the wide's distance at every pose, and the poses
+    span a range of distances). Frames seen by one camera only still add their corners. Huber loss at loss_px.
+    wide_views / tele_views: aligned per-frame detections (ids, pts) or None.
+    """
+    import cv2
+    from scipy.optimize import least_squares
+    from scipy.sparse import lil_matrix
+    from scipy.spatial.transform import Rotation
+    obj = board.getChessboardCorners().astype(np.float64)
+    Kw, dw = K_of(wide)
+    Kt, dt = K_of(tele)
+    R = np.asarray(R, float)
+    t = np.asarray(t, float).ravel()
+    frames = [(a, b) for a, b in zip(wide_views, tele_views) if a is not None or b is not None]
+    poses = []
+    for a, b in frames:  # initial board-to-wide pose, from whichever camera saw the board
+        if a is not None:
+            ok, rv, tv = cv2.solvePnP(obj[a[0]], a[1], Kw, dw)
+            poses.append(np.r_[rv.ravel(), tv.ravel()])
+        else:
+            ok, rv, tv = cv2.solvePnP(obj[b[0]], b[1], Kt, dt)
+            Rt = cv2.Rodrigues(rv)[0]
+            Rw = R.T @ Rt
+            poses.append(np.r_[cv2.Rodrigues(Rw)[0].ravel(), R.T @ (tv.ravel() - t)])
+    kw = np.r_[Kw[0, 0], Kw[1, 1], Kw[0, 2], Kw[1, 2], dw[:4]]
+    kt = np.r_[Kt[0, 0], Kt[1, 1], Kt[0, 2], Kt[1, 2], dt[:4]]
+    x0 = np.r_[kw, kt, Rotation.from_matrix(R).as_rotvec(), t, np.concatenate(poses)]
+    nf = len(frames)
+    obs = []  # (frame, camera, ids, pts)
+    for f, (a, b) in enumerate(frames):
+        if a is not None:
+            obs.append((f, 0, a[0], a[1]))
+        if b is not None:
+            obs.append((f, 1, b[0], b[1]))
+    nres = sum(2 * len(o[2]) for o in obs)
+    S = lil_matrix((nres, len(x0)), dtype=np.int8)
+    row = 0
+    for f, cam, ids, _ in obs:
+        n = 2 * len(ids)
+        S[row:row + n, (0 if cam == 0 else 8) + np.arange(8)] = 1
+        if cam == 1:
+            S[row:row + n, 16 + np.arange(6)] = 1
+        S[row:row + n, 22 + 6 * f + np.arange(6)] = 1
+        row += n
+
+    def resid(x):
+        rr = Rotation.from_rotvec(x[16:19])
+        out = []
+        for f, cam, ids, pts in obs:
+            p = x[22 + 6 * f: 28 + 6 * f]
+            if cam == 0:
+                pr = _project(obj[ids], p[:3], p[3:], x[0:8])
+            else:  # board -> wide -> tele
+                Rb = rr * Rotation.from_rotvec(p[:3])
+                pr = _project(obj[ids], Rb.as_rotvec(), rr.apply(p[3:]) + x[19:22], x[8:16])
+            out.append((pr - pts).ravel())
+        return np.concatenate(out)
+
+    # fix_wide: hold the wide lens model (an independent, better-conditioned calibration). A shared scale of both
+    # focal lengths trades against the board distances when the board tilts are modest; holding the wide removes it.
+    free = np.ones(len(x0), bool)
+    if fix_wide:
+        free[0:8] = False
+    fi = np.nonzero(free)[0]
+
+    def resid_free(z):
+        x = x0.copy()
+        x[fi] = z
+        return resid(x)
+
+    if method == "lm":  # dense Levenberg-Marquardt: converges far faster on the f / distance coupling (small sets)
+        sol = least_squares(resid_free, x0[fi], method="lm", x_scale="jac", max_nfev=max_nfev)
+    else:
+        sol = least_squares(resid_free, x0[fi], jac_sparsity=S.tocsr()[:, fi], loss="huber", f_scale=loss_px,
+                            x_scale="jac", method="trf", max_nfev=max_nfev)
+    x = x0.copy()
+    x[fi] = sol.x
+    r = resid(x).reshape(-1, 2)
+    e = np.linalg.norm(r, axis=1)
+    # standard errors of the lens and rig parameters from the Gauss-Newton covariance (residual-scaled)
+    dof = max(1, r.size - len(fi))
+    s2 = float(np.sum(r ** 2) / dof)
+    std = np.zeros(22)
+    try:
+        Jf = sol.jac.toarray() if hasattr(sol.jac, "toarray") else sol.jac
+        cov = np.linalg.pinv(Jf.T @ Jf) * s2
+        lens = fi < 22
+        std[fi[lens]] = np.sqrt(np.clip(np.diag(cov)[lens], 0, None))
+    except (np.linalg.LinAlgError, MemoryError):
+        std = np.full(22, np.nan)
+
+    def cam(k, sd, size):
+        return {"width": size[0], "height": size[1], "fx": float(k[0]), "fy": float(k[1]), "cx": float(k[2]),
+                "cy": float(k[3]), "dist": [float(v) for v in k[4:8]] + [0.0],
+                "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
+                "std": {"fx": float(sd[0]), "fy": float(sd[1]), "cx": float(sd[2]), "cy": float(sd[3])},
+                "convention": "OpenCV (pixel centres at integer coordinates)"}
+
+    size = (wide["width"], wide["height"])
+    Rj = Rotation.from_rotvec(x[16:19]).as_matrix()
+    cams = np.array([o[1] for o in obs for _ in range(len(o[2]))])
+    return {"wide": cam(x[0:8], std[0:8], size) | {"fit_rms_px": float(np.sqrt(np.mean(e[cams == 0] ** 2)))},
+            "tele": cam(x[8:16], std[8:16], size) | {"fit_rms_px": float(np.sqrt(np.mean(e[cams == 1] ** 2)))},
+            "R": Rj, "t": x[19:22], "t_std_m": std[19:22].tolist(), "rot_std_deg": float(np.degrees(np.linalg.norm(std[16:19]))),
+            "frames": nf, "pairs": sum(1 for a, b in frames if a is not None and b is not None),
+            "residual_p95_px": float(np.percentile(e, 95)), "nfev": int(sol.nfev), "status": int(sol.status)}
+
+
 def triangulate(wide: dict, tele: dict, R, t, pw: np.ndarray, pt: np.ndarray) -> np.ndarray:
     """3-D points (N, 3) in the wide camera's frame, metres, from matched wide / tele pixels and the rig."""
     import cv2
@@ -257,24 +397,43 @@ def _rot_deg(R: np.ndarray) -> float:
 
 
 def calibrate(wide_views, tele_views, size, wide_prior: dict | None = None, tele_prior: dict | None = None,
-              min_common: int = 8, bootstrap: int = 200, board=None) -> dict:
+              min_common: int = 8, bootstrap: int = 200, board=None, max_views: int = 40) -> dict:
     """Intrinsics of both halves and the wide-to-tele extrinsics from synchronous charuco views.
 
     wide_views / tele_views: per accepted pair, the detection (ids, pts) or None. size: (half_w, half_h).
     Returns the result dict; result["ok"] is False with result["why"] when it cannot judge.
     """
     board = board or make_board()
-    wv = [v for v in wide_views if v is not None]
-    tv = [v for v in tele_views if v is not None]
-    pairs = [(a, b) for a, b in zip(wide_views, tele_views)
-             if a is not None and b is not None and len(np.intersect1d(a[0], b[0])) >= min_common]
+
+    def spread(items):  # evenly spaced in time: neighbouring frames of a scan add little but cost a lot
+        if len(items) <= max_views:
+            return items
+        return [items[int(i)] for i in np.linspace(0, len(items) - 1, max_views)]
+
+    wv = spread([v for v in wide_views if v is not None])
+    tv = spread([v for v in tele_views if v is not None])
+    pairs = spread([(a, b) for a, b in zip(wide_views, tele_views)
+                    if a is not None and b is not None and len(np.intersect1d(a[0], b[0])) >= min_common])
     res: dict = {"views": {"wide": len(wv), "tele": len(tv), "pairs": len(pairs)}}
     if len(wv) < 4 or len(tv) < 4 or len(pairs) < 3:
         res.update(ok=False, why="too few views: need >= 4 per camera and >= 3 common pairs")
         return res
+    import time
+    timing = {}
+    t0 = time.perf_counter()
+
+    def lap(name):
+        nonlocal t0
+        timing[name] = round(time.perf_counter() - t0, 2)
+        t0 = time.perf_counter()
+        print(f"[calib] {name}: {timing[name]:.1f} s", file=sys.stderr, flush=True)
+
     mw = _mono(board, wv, size, wide_prior)
+    lap(f"wide intrinsics ({len(wv)} views)")
     mt = _mono(board, tv, size, tele_prior)
+    lap(f"tele intrinsics ({len(tv)} views)")
     rms, R, T = _stereo(board, pairs, mw["K"], mw["dist"], mt["K"], mt["dist"], size)
+    lap(f"extrinsics ({len(pairs)} pairs)")
     pp = _per_pair_extrinsics(board, pairs, mw["K"], mw["dist"], mt["K"], mt["dist"])
     pp_base = np.array([np.linalg.norm(t) for _, t in pp])
     pp_rot = np.array([_rot_deg(Ri @ R.T) for Ri, _ in pp])
@@ -283,6 +442,9 @@ def calibrate(wide_views, tele_views, size, wide_prior: dict | None = None, tele
     for _ in range(bootstrap if len(pairs) >= 5 else 0):
         sel = [pairs[i] for i in rng.integers(0, len(pairs), len(pairs))]
         boot.append(np.linalg.norm(_stereo(board, sel, mw["K"], mw["dist"], mt["K"], mt["dist"], size)[2]))
+    if boot:
+        lap(f"bootstrap ({len(boot)} refits)")
+    res["timing_s"] = timing
 
     def cam(m):
         K, d = m["K"], m["dist"]
@@ -350,6 +512,8 @@ def _calib(a) -> int:
         w, t = split_halves(cap.frames[i].image, hdrs[i])
         wide_views.append(detect(det, board, w, a.min_corners))
         tele_views.append(detect(det, board, t, a.min_corners))
+    print(f"[calib] detected: wide {sum(v is not None for v in wide_views)}, tele "
+          f"{sum(v is not None for v in tele_views)} of {len(wide_views)} pairs", file=sys.stderr, flush=True)
 
     def prior(p, key, x, y):
         if not p:
@@ -359,7 +523,7 @@ def _calib(a) -> int:
 
     res = calibrate(wide_views, tele_views, (h0.half_w, h0.half_h),
                     prior(a.wide_prior, a.wide_key, h0.wide_x, h0.wide_y),
-                    prior(a.tele_prior, a.tele_key, h0.tele_x, h0.tele_y), board=board)
+                    prior(a.tele_prior, a.tele_key, h0.tele_x, h0.tele_y), board=board, bootstrap=a.bootstrap)
     res["selection"] = {k: v for k, v in asdict(sel).items() if k not in ("accepted", "offsets_us")}
     res["selection"]["accepted"] = len(sel.accepted)
     res["crop"] = {k: getattr(h0, k) for k in ("wide_w", "wide_h", "tele_w", "tele_h", "wide_x", "wide_y",
@@ -396,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dict", default="5x5_100", choices=sorted(DICTS))
     p.add_argument("--min-corners", type=int, default=12)
     p.add_argument("--step", type=int, default=1, help="use every n-th accepted pair")
+    p.add_argument("--bootstrap", type=int, default=200, help="refits for the baseline interval (0 = none)")
     p.add_argument("--wide-prior", help="profile whose camera --wide-key is the wide camera's full stream")
     p.add_argument("--wide-key", default="0")
     p.add_argument("--tele-prior", help="profile whose camera --tele-key is the tele camera's full stream")
