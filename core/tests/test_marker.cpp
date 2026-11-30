@@ -51,7 +51,7 @@ uint32_t lcg(uint32_t* s) {
 
 // Background: smooth mid-grey texture plus blobs (dark squares without a code) to tempt the detector.
 std::vector<uint8_t> render(int w, int h, const std::vector<Marker>& ms, bool mirror, double blur, double noise,
-                            uint32_t seed) {
+                            uint32_t seed, double motion_px = 0, double motion_deg = 0) {
     std::vector<double> f(static_cast<size_t>(w) * h);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
@@ -125,6 +125,30 @@ std::vector<uint8_t> render(int w, int h, const std::vector<Marker>& ms, bool mi
                 for (int i = -r; i <= r; ++i) s += k[i + r] * t[static_cast<size_t>(std::min(h - 1, std::max(0, y + i))) * w + x];
                 f[static_cast<size_t>(y) * w + x] = s;
             }
+    }
+    if (motion_px > 0) {  // linear motion blur: the mean along a segment of motion_px through each pixel (bilinear)
+        const double a = motion_deg * 3.14159265358979323846 / 180, ca = std::cos(a), sa = std::sin(a);
+        const int ns = std::max(2, static_cast<int>(std::ceil(motion_px * 8)));
+        std::vector<double> t(f.size());
+        auto at = [&](double x, double y) {
+            x = std::fmin(w - 1.001, std::fmax(0, x));
+            y = std::fmin(h - 1.001, std::fmax(0, y));
+            const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+            const double fx = x - x0, fy = y - y0;
+            const double* r0 = &f[static_cast<size_t>(y0) * w + x0];
+            const double* r1 = r0 + w;
+            return (1 - fy) * ((1 - fx) * r0[0] + fx * r0[1]) + fy * ((1 - fx) * r1[0] + fx * r1[1]);
+        };
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                double s = 0;
+                for (int i = 0; i < ns; ++i) {
+                    const double u = motion_px * ((i + 0.5) / ns - 0.5);
+                    s += at(x + u * ca, y + u * sa);
+                }
+                t[static_cast<size_t>(y) * w + x] = s / ns;
+            }
+        f.swap(t);
     }
     std::vector<uint8_t> img(f.size());
     uint32_t s = seed;
@@ -200,6 +224,86 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("markers found %d of %d, worst corner error %.3f px\n", found, expected, worst);
+
+    // Small markers (30-36 px, cells of 4-5 px, as the 14 mm ChArUco markers at 0.46 m) under motion blur. A
+    // corner pulled inwards along the blur shrinks the marker along the motion, by an amount that changes from view
+    // to view, which triangulation turns into a sheared square. The mean signed radial error (detected minus drawn,
+    // along the outward direction from the centre) must stay within 0.1 px; up to 3 px of blur every corner within
+    // 0.35 px and the shear (symmetric off-diagonal of the drawn -> detected map) within 0.005, 0.01 at 5 px.
+    // All 15 must be found: the 30 px one was lost to the shape gate before it moved to the refined quad.
+    {
+        struct Motion {
+            double px, deg;
+        };
+        const Motion motions[] = {{0, 0}, {2.0, 0}, {3.0, 0}, {3.0, 90}, {5.0, 90}, {3.0, 30}};
+        double worst_m = 0;
+        for (const Motion& mo : motions) {
+            for (int dict = 0; dict < 2; ++dict) {
+                const int bits = dict == 0 ? 4 : 5;
+                std::vector<Marker> ms;
+                int id = 1;
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 5; ++c, ++id)
+                        ms.push_back(make(bits, id, 70 + 120 * c, 90 + 150 * r, 30 + 1.5 * c, -8 + 4.0 * r + 3 * c,
+                                          0.05 * r));
+                const std::vector<uint8_t> img =
+                    render(W, H, ms, mirror, 0.7, 2.0, 4321u + 3 * dict, mo.px, mo.deg);
+                const auto dets =
+                    detect_markers(img.data(), W, H, W, bits == 4 ? MarkerDict::k4x4_50 : MarkerDict::k5x5_100);
+                double rad = 0, emax = 0, shear_max = 0;
+                int nc = 0, nf = 0;
+                for (const Marker& m : ms) {
+                    const MarkerDetection* hit = nullptr;
+                    for (const auto& dt : dets)
+                        if (dt.id == m.id) hit = &dt;
+                    if (!hit) {
+                        std::printf("    missed id %d (side %.1f px)\n", m.id, std::hypot(m.q[1][0] - m.q[0][0], m.q[1][1] - m.q[0][1]));
+                        continue;
+                    }
+                    ++nf;
+                    double cx = 0, cy = 0;
+                    for (const auto& q : m.q) {
+                        cx += q[0] / 4;
+                        cy += q[1] / 4;
+                    }
+                    // shear: the symmetric off-diagonal part of the 2x2 map drawn offsets -> detected offsets
+                    // (least squares over the four corners about the drawn centre); it lengthens one diagonal
+                    double sxx = 0, sxy = 0, syy = 0, bxx = 0, bxy = 0, byx = 0, byy = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        const double ox = m.q[k][0] - cx, oy = m.q[k][1] - cy, on = std::hypot(ox, oy);
+                        const double ex = hit->corners[k][0] - m.q[k][0], ey = hit->corners[k][1] - m.q[k][1];
+                        rad += (ex * ox + ey * oy) / on;
+                        emax = std::fmax(emax, std::hypot(ex, ey));
+                        ++nc;
+                        sxx += ox * ox;
+                        sxy += ox * oy;
+                        syy += oy * oy;
+                        bxx += ex * ox;
+                        bxy += ex * oy;
+                        byx += ey * ox;
+                        byy += ey * oy;
+                    }
+                    const double det = sxx * syy - sxy * sxy;
+                    const double a01 = (bxy * sxx - bxx * sxy) / det, a10 = (byx * syy - byy * sxy) / det;
+                    shear_max = std::fmax(shear_max, std::fabs(0.5 * (a01 + a10)));
+                }
+                rad /= std::max(1, nc);
+                worst_m = std::fmax(worst_m, emax);
+                std::printf("  small markers, motion %.1f px at %.0f deg, dict %d: found %d of %zu, mean radial %+.3f px, "
+                            "max corner error %.3f px, max shear %.4f\n",
+                            mo.px, mo.deg, bits, nf, ms.size(), rad, emax, shear_max);
+                CHECK(nf == static_cast<int>(ms.size()));
+                CHECK(std::fabs(rad) <= 0.1);
+                if (mo.px <= 3.0) {  // the marker-scale stage keeps frames blurred <= 2 px
+                    CHECK(emax <= 0.35);
+                    CHECK(shear_max <= 0.005);
+                } else {  // blur wider than a cell: single corners scatter, the systematic part must stay small
+                    CHECK(shear_max <= 0.01);
+                }
+            }
+        }
+        std::printf("small markers under motion blur: worst corner error %.3f px\n", worst_m);
+    }
 
     // A bare background with dark squares and frames: nothing to find.
     const std::vector<uint8_t> bg = render(W, H, {}, false, 0.8, 3.0, 99u);

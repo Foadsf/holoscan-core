@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Marker corners no longer shear the triangulated markers. On scan 123348 with the measured lens profile, 22 of 40 markers now pass the shape checks, up from 6. The resulting scale is +0.57 % against the board's own chessboard geometry. Two detector changes:
+  - The edge position is the centroid of the dark-to-light gradient over a window that holds the whole blurred ramp. It was the midpoint of the window's min and max, which on a ramp wider than the window stayed wherever the threshold had put the edge.
+  - The quad shape gate now runs on the refined corners. On the coarse hull quad, blur-rounded corners cost a 30 px marker about 10 % of its area, and it was rejected.
+- How it was found, using scan 123348. Ideal marker corners give 89.9° corners and a diagonal ratio of 0.991 through the same poses, row times and triangulation. These are predicted in each frame from a homography to the nearby chessboard X-corners, which is local, so a wavy sheet doesn't matter. The pose path is therefore clean, and the shear came from the corners. The residual is a 0.15–0.2 px inward bias on horizontal edges only. It follows the camera's anisotropic blur (σ 0.78 px vertical, 0.57 px horizontal on the chessboard edges). Every edge estimator tried shows it, and triangulation turns an image-fixed bias into a view-dependent shear (91.5° at worst now).
+- Test: `test_marker` renders 30–36 px markers under up to 5 px of motion blur in three directions. All must be found, with a mean radial error within 0.1 px. Up to 3 px of blur, every corner must be within 0.35 px and the shear within 0.005; at 5 px the shear must be within 0.01.
+- Known: the board-frame PnP trajectory truth reads −1.8 % on the same run, while the structure truth reads +0.57 %. The sheet is flat to 0.37 mm RMS, so curvature does not explain the gap. A global-shutter PnP on a 106 mm camera path is the suspect; not yet tested. The printed board is itself 0.9 % longer in y than in x.
+
 ## 0.4.0 (2026-11-30)
 
 - Exposure cap: hand-held scans blurred at the ~20 ms indoor exposure AE picks. After AE converges, a longer exposure is replaced by a manual one at 4 ms (`--es exposure_cap_us N`, 0 = off) with ISO raised by the same factor, up to the sensor's maximum. Needs MANUAL_SENSOR; otherwise AE is locked as before. The session's `controls.exposure` records the mode, the AE values, the manual values and any brightness shortfall. On the SM-N950F, a static desk scene: AE chose 20 ms at ISO 125, the cap gave 4 ms at ISO 625 with no shortfall. Mean luma was 129.6 vs 128.5, and temporal noise 1.6 vs 3.2 DN (SNR 87 vs 43). Blur per unit rotation is 5x lower.

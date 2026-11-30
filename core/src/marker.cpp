@@ -135,9 +135,14 @@ bool intersect(const Line& a, const Line& b, Pt* out) {
     return true;
 }
 
-// Sub-pixel edges: along each side, the dark-to-light crossing of profiles across the edge; a total-least-squares
-// line through them; corners where neighbouring lines meet. reach: how far across the edge to look (px).
-bool refine_corners(const Img& im, Pt q[4], double reach) {
+// Sub-pixel edges: along each side, profiles across the edge from reach_in inside to reach_out outside; the edge is
+// the centroid of the dark-to-light gradient, which a symmetric blur of the step leaves in place however wide the
+// blur is, as long as the window holds the whole ramp. (The midpoint between the window's own min and max does not:
+// on a ramp wider than the window it sits at the window centre, so a blurred edge stayed where the threshold put it,
+// and motion blur sheared the corners.) Only the positive gradient counts, which ignores the code bits inside the
+// border and dark squares beyond the quiet zone. A total-least-squares line through the edge points; corners where
+// neighbouring lines meet.
+bool refine_corners(const Img& im, Pt q[4], double reach_in, double reach_out) {
     Pt cen{0, 0};
     for (int i = 0; i < 4; ++i) cen = cen + 0.25 * q[i];
     Line lines[4];
@@ -151,32 +156,34 @@ bool refine_corners(const Img& im, Pt q[4], double reach) {
         if (nrm.x * (cen.x - mid.x) + nrm.y * (cen.y - mid.y) > 0) nrm = -1.0 * nrm;  // outwards
         std::vector<Pt> pts;
         const int ns = std::max(6, std::min(40, static_cast<int>(L / 2)));
-        const int nk = std::max(4, static_cast<int>(std::ceil(reach / 0.25)));
-        std::vector<double> prof(2 * nk + 1);
+        const double step = 0.25;
+        const int n_in = std::max(4, static_cast<int>(std::ceil(reach_in / step)));
+        const int n_out = std::max(4, static_cast<int>(std::ceil(reach_out / step)));
+        std::vector<double> prof(static_cast<size_t>(n_in + n_out + 1)), g(static_cast<size_t>(n_in + n_out));
         for (int k = 0; k < ns; ++k) {
             const double t = 0.15 + 0.7 * (k + 0.5) / ns;
             const Pt p = a + t * (b - a);
             double lo = 1e9, hi = -1e9;
-            for (int j = -nk; j <= nk; ++j) {
-                const Pt s = p + (reach * j / nk) * nrm;
-                prof[j + nk] = im.at(s.x, s.y);
-                lo = std::min(lo, prof[j + nk]);
-                hi = std::max(hi, prof[j + nk]);
+            for (int j = -n_in; j <= n_out; ++j) {
+                const Pt s = p + (step * j) * nrm;
+                const double v = im.at(s.x, s.y);
+                prof[static_cast<size_t>(j + n_in)] = v;
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
             }
             if (hi - lo < 20) continue;
-            const double mid_v = 0.5 * (lo + hi);
-            double best = 1e9, pos = 0;  // the crossing nearest to the rough edge
-            for (int j = 0; j < 2 * nk; ++j) {
-                const double v0 = prof[j] - mid_v, v1 = prof[j + 1] - mid_v;
-                if (v0 <= 0 && v1 > 0) {
-                    const double s = reach * ((j - nk) + v0 / (v0 - v1)) / nk;
-                    if (std::fabs(s) < best) {
-                        best = std::fabs(s);
-                        pos = s;
-                    }
+            double gmax = 0;
+            for (size_t j = 0; j < g.size(); ++j) gmax = std::max(gmax, g[j] = prof[j + 1] - prof[j]);
+            if (gmax <= 0) continue;
+            const double floor_g = 0.2 * gmax;  // ignore noise on the flats
+            double sw = 0, sx = 0;
+            for (size_t j = 0; j < g.size(); ++j)
+                if (g[j] > floor_g) {
+                    const double w = g[j] - floor_g;
+                    sw += w;
+                    sx += w * step * (static_cast<double>(j) - n_in + 0.5);
                 }
-            }
-            if (best < 1e8) pts.push_back(p + pos * nrm);
+            if (sw > 0) pts.push_back(p + (sx / sw) * nrm);
         }
         if (pts.size() < 4) return false;
         Pt m{0, 0};
@@ -194,7 +201,7 @@ bool refine_corners(const Img& im, Pt q[4], double reach) {
     Pt r[4];
     for (int i = 0; i < 4; ++i) {
         if (!intersect(lines[(i + 3) % 4], lines[i], &r[i])) return false;
-        if (len(r[i] - q[i]) > reach + 1.5) return false;
+        if (len(r[i] - q[i]) > reach_out + 1.5) return false;
     }
     std::copy(r, r + 4, q);
     return true;
@@ -367,7 +374,9 @@ std::vector<MarkerDetection> detect_markers(const uint8_t* img, int w, int h, in
                 Pt q[4];
                 if (!quad_from_hull(hull, q)) continue;
                 const double qa = shoelace(q, 4), ha = std::fabs(shoelace(hull.data(), static_cast<int>(hull.size())));
-                if (qa < 0.92 * ha) continue;
+                // a loose gate here, the strict one on the refined quad below: blur rounds the blob's corners, and
+                // the hull-vertex quad cuts them off, ~10 % of the area of a 30 px marker, which lost small markers
+                if (qa < 0.80 * ha) continue;
                 double smin = 1e9, smax = 0;
                 for (int i = 0; i < 4; ++i) {
                     const double s = len(q[(i + 1) % 4] - q[i]);
@@ -376,8 +385,12 @@ std::vector<MarkerDetection> detect_markers(const uint8_t* img, int w, int h, in
                 }
                 if (smin < min_side_px || smin < 0.25 * smax) continue;
                 const double cell = smin / (dv.n + 2);
-                const double reach = std::min(6.0, std::max(1.5, 0.45 * cell));
-                if (!refine_corners(im, q, reach) || !refine_corners(im, q, std::max(1.0, 0.6 * reach))) continue;
+                // inside: up to 0.8 of the black border; outside: 1.2 cells of quiet zone, enough for the whole ramp
+                // of a few px of blur on the 4-5 px cells of small markers
+                const double r_in = std::min(8.0, std::max(1.5, 0.8 * cell));
+                const double r_out = std::min(10.0, std::max(2.0, 1.2 * cell));
+                if (!refine_corners(im, q, r_in, r_out) || !refine_corners(im, q, r_in, r_out)) continue;
+                if (std::fabs(shoelace(q, 4)) < 0.92 * ha) continue;  // the refined corners are sharp again
                 int best_h = 99, best_k = 0, best_id = -1;
                 for (int k = 0; k < 4; ++k) {
                     const Pt r[4] = {q[k], q[(k + 1) % 4], q[(k + 2) % 4], q[(k + 3) % 4]};
