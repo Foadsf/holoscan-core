@@ -1,0 +1,3 @@
+- Fixes on-device reconstruction of UI scans (16:9 stream vs 4:3 rig profile), found on a physical SM-N950F
+- Correct rolling-shutter timing for cropped streams
+- A failed reconstruction now says why

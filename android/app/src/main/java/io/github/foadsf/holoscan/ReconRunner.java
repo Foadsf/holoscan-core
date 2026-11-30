@@ -129,7 +129,19 @@ final class ReconRunner implements NativeCapture.ReconListener {
         Report.put(done, "seconds", seconds);
         Report.put(done, "warnings", warnings);
         Report.put(done, "stages", stages());
+        writeStatus(outDir, done);
         return done;
+    }
+
+    /** recon_<run>/status.json: the outcome on disk for every run, so a failed UI reconstruction is not silent. */
+    private static void writeStatus(File outDir, JSONObject done) {
+        if (!outDir.isDirectory() && !outDir.mkdirs()) return;
+        try (java.io.Writer w = new java.io.OutputStreamWriter(
+                new java.io.FileOutputStream(new File(outDir, "status.json")), java.nio.charset.StandardCharsets.UTF_8)) {
+            w.write(done.toString(2));
+        } catch (Exception e) {
+            android.util.Log.w("HoloScan", "status.json not written", e);
+        }
     }
 
     private static JSONObject metrics(JSONObject r, double seconds) {

@@ -86,6 +86,18 @@ M3 camera_rotation(const Json& device, const std::string& camera_id, const Json&
     return device_from_camera(facing, so);
 }
 
+void center_crop(double W0, double H0, double w, double h, double* ox, double* oy, double* s) {
+    // largest centred w:h window of a W0 x H0 frame, then scaled to w x h: offset (ox, oy) in W0-frame units, scale s
+    double cw = W0, ch = W0 * h / w;
+    if (ch > H0) {
+        ch = H0;
+        cw = H0 * w / h;
+    }
+    *ox = (W0 - cw) / 2;
+    *oy = (H0 - ch) / 2;
+    *s = w / cw;
+}
+
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
                         const Json& profile, Intrinsics* K, std::string* error) {
     const int w = h.width, hh = h.height;
@@ -99,22 +111,26 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
         K->cy = h.cy;
         K->source = "frame header";
     } else if (cam.is_object() && cam.size()) {
-        const double s = w / cam["width"].num();
-        if (std::fabs(hh / cam["height"].num() - s) > 1e-3) {
-            *error = fmt("profile aspect %gx%g differs from capture %dx%d", cam["width"].num(), cam["height"].num(), w, hh);
-            return false;
-        }
+        // Camera2 centre-crops a stream whose aspect differs from the profile's frame (SCALER_CROP_REGION rule)
+        const double W0 = cam["width"].num(), H0 = cam["height"].num();
+        double ox, oy, s;
+        center_crop(W0, H0, w, hh, &ox, &oy, &s);
         K->fx = cam["fx"].num() * s;
         K->fy = cam["fy"].num() * s;
-        K->cx = (cam["cx"].num() + 0.5) * s - 0.5;
-        K->cy = (cam["cy"].num() + 0.5) * s - 0.5;
+        K->cx = (cam["cx"].num() - ox + 0.5) * s - 0.5;
+        K->cy = (cam["cy"].num() - oy + 0.5) * s - 0.5;
         K->source = "profile " + pname;
+        if (ox > 0.25 || oy > 0.25) K->source += fmt(" (centre crop of %gx%g)", W0, H0);
     } else {
         const Json& fl = dev["focal_lengths_mm"];
         const double f_mm = (fl.is_array() && fl.size()) ? fl[0].num() : h.focal_length_mm;
         const Json& size = dev["physical_size_mm"];
         if (f_mm > 0 && size.is_array() && size.size() && size[0].num() > 0) {
-            K->fx = K->fy = f_mm / size[0].num() * w;
+            // the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
+            double ox, oy, s;
+            const double sw = size[0].num(), sh = size.size() > 1 && size[1].num() > 0 ? size[1].num() : sw * hh / w;
+            center_crop(sw, sh, w, hh, &ox, &oy, &s);
+            K->fx = K->fy = f_mm * s;
             K->cx = w / 2.0 - 0.5;
             K->cy = hh / 2.0 - 0.5;
             K->source = "spec-sheet estimate (focal length / sensor width)";
@@ -289,7 +305,36 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                                "treating the shutter as global (skew 0)",
                                zero, n));
     }
-    const std::string rs_json = "{\"rolling_shutter_source\": " + json_quote(rs_src) + ", \"rolling_shutter_ms\": " + rs_ms + "}";
+    // Camera2 SENSOR_TIMESTAMP / ROLLING_SHUTTER_SKEW refer to the active array's first and last rows, but a stream
+    // of another aspect is a centre crop of it (the SM-N950F reports 32.0 ms skew for 1440x1080 and 1280x720
+    // alike): move each timestamp to the first stream row and shrink the skew to the band (pipeline.apply_crop_timing)
+    std::string crop_json = "null";
+    {
+        const Json& aa = cap->device["cameras"][cam]["active_array"];
+        const Json& pc = profile_camera(opt.profile, cam);
+        double W0 = 0, H0 = 0;
+        if (aa.is_array() && aa.size() == 4 && aa[2].num() > aa[0].num() && aa[3].num() > aa[1].num()) {
+            W0 = aa[2].num() - aa[0].num();
+            H0 = aa[3].num() - aa[1].num();
+        } else if (pc.is_object() && pc["width"].num(0) > 0 && pc["height"].num(0) > 0) {
+            W0 = pc["width"].num();
+            H0 = pc["height"].num();
+        }
+        for (auto& f : frames) {
+            if (W0 <= 0 || f.header.rolling_shutter_skew_ns <= 0 || f.header.height < 2) continue;
+            double ox, oy, s;
+            center_crop(W0, H0, f.header.width, f.header.height, &ox, &oy, &s);
+            if (oy < 0.25) continue;
+            const double skew = static_cast<double>(f.header.rolling_shutter_skew_ns), first = oy + 0.5 / s - 0.5;
+            f.header.t_sensor_ns += std::llround(skew * first / (H0 - 1));
+            f.header.rolling_shutter_skew_ns = std::llround(skew * (f.header.height - 1) / s / (H0 - 1));
+            crop_json = "{\"active_rows\": " + json_num(H0) + ", \"first_row\": " + json_num(first) +
+                        ", \"offset_ms\": " + json_num(skew * first / (H0 - 1) * 1e-6) +
+                        ", \"stream_skew_ms\": " + json_num(f.header.rolling_shutter_skew_ns * 1e-6) + "}";
+        }
+    }
+    const std::string rs_json = "{\"rolling_shutter_source\": " + json_quote(rs_src) + ", \"rolling_shutter_ms\": " +
+                                rs_ms + ", \"crop_timing\": " + crop_json + "}";
     for (const auto& w : warnings) emit(log, "warning: " + w);
 
     Intrinsics& K = out->K;

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (2026-11-30)
+
+First test on the physical SM-N950F. Every UI scan failed to reconstruct on the phone, silently: the UI records 1280×720 (16:9), the bundled profile is 1440×1080 (4:3), and the core refused the aspect mismatch. The twin and CI only ever used 4:3 captures.
+
+- Intrinsics: a stream whose aspect differs from the profile's frame is the profile's centre band (Camera2 crop rule), in the C++ core and the Python reference; the spec-sheet fallback uses the cropped sensor side too. Measured on the phone: the ChArUco corners of a 1280×720 stream map onto a 1440×1080 stream of the same static pose by this rule with 0.24 px RMS (two 1440×1080 captures agree to 0.19 px; a full-frame stretch is 63 px off).
+- Rolling-shutter timing: Camera2 reports timestamp and skew for the whole sensor active array, so the phone reports 32.0 ms skew for 1440×1080 and 1280×720 alike. For a cropped stream the timestamp now moves to the band's first row and the skew shrinks to the band (`recon.json` `rolling_shutter.crop_timing`). On a twin capture cropped the way the HAL crops it, the t_d error was 1.27 ms (gate 0.5 ms) with the intrinsics fix alone and is 0.018 ms with this (native) / 0.013 ms (Python); all six gates pass. On a real 16:9 phone scan it lowers the reprojection RMS (0.128 → 0.123 px) and the inertial χ², and moves t_d by 3.99 ms (predicted 4.01 ms).
+- The twin writes the same full-array timing for non-4:3 streams, so it models the phone.
+- A reconstruction always leaves `recon_<run>/status.json`, and the HUD's failure toast includes the reason.
+- 4:3 captures are unchanged (bit-identical trajectory and mesh on the s7 twin capture).
+- Also checked: the phone's raw gyro bias (25.6 mrad/s, ten times the twin's) does not hurt. Injected into the twin capture, the bundle adjustment recovers it to within 1.3 mrad/s and all gates still pass.
+
 ## 0.3.0 (2026-11-29)
 
 The phone now reconstructs on its own: the pose stage, plane sweep, TSDF mesh and exports run in the C++ core, and the app runs them right after a scan.

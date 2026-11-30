@@ -34,6 +34,7 @@ import numpy as np
 from . import PACKAGE, __version__
 from .capture import (FLAG_AE_LOCKED, FLAG_AF_LOCKED, TS_REALTIME, TS_UNKNOWN, TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED,
                       CaptureWriter, FrameHeader, SensorEvent)
+from .geom import center_crop
 
 try:  # sim3d is only present where the twin runs; importing this module elsewhere must still work
     from sim3d.twin.device import Intent, VirtualApp
@@ -249,6 +250,16 @@ def camera_clock_offset_ns(p: dict[str, Any]) -> int:
 def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, run_id: str, cam, frames, imu,
                   to_boot) -> dict[str, Any]:
     exp_ns, ro_ns = int(p["exposure_s"] * 1e9), int(p["rolling_shutter_s"] * 1e9)
+    # The twin renders row r of the stream at t + r / (h - 1) * rolling_shutter_s. Like the phone (Camera2), the header
+    # reports timestamp and skew for the active array's first and last rows; a stream of another aspect is its centre
+    # band (pipeline.apply_crop_timing undoes this). No-op for a 4:3 stream on the 4:3 array.
+    aa = dev["cameras"][p["camera"]].get("active_array") or [0, 0, cam.width, cam.height]
+    H0 = float(aa[3] - aa[1])
+    _, oy, s = center_crop(float(aa[2] - aa[0]), H0, cam.width, cam.height)
+    first = oy + 0.5 / s - 0.5 if oy >= 0.25 else 0.0
+    if first:
+        ro_ns = int(round(p["rolling_shutter_s"] * 1e9 * (H0 - 1) * s / (cam.height - 1)))
+    lead_s = ro_ns * 1e-9 * first / (H0 - 1)
     create_ns = int(to_boot(np.array([frames[0][0] - 0.2]))[0])
     w = CaptureWriter(path_host, f"holoscan-core-twin/{__version__}", json.dumps(dev), json.dumps(session), create_ns,
                       {"run_id": run_id})
@@ -256,7 +267,7 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
     t_ns = to_boot(imu["t_ns"] * 1e-9)
     gyro_d, acc_d = imu["gyro"] @ R_DC_BACK_90.T, imu["accel"] @ R_DC_BACK_90.T
     ts_known = dev["cameras"][p["camera"]].get("timestamp_source") == "REALTIME"
-    t_sens = to_boot(np.array([f[0] for f in frames]) - p["exposure_s"] / 2 - p["t_d_s"])
+    t_sens = to_boot(np.array([f[0] for f in frames]) - p["exposure_s"] / 2 - p["t_d_s"] - lead_s)
     # the twin's uncalibrated gyro reports a zero bias estimate (values[3:6]), so the correction is zero
     gnorm = header_gyro_norms(t_sens, exp_ns + ro_ns, t_ns, gyro_d, np.zeros(3))
     for i, (t_true, gray, _d) in enumerate(frames):

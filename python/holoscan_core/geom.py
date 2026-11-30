@@ -172,6 +172,14 @@ def load_profile(path: str | Path | None) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def center_crop(W0: float, H0: float, w: float, h: float) -> tuple[float, float, float]:
+    """Largest centred w:h window of a W0 x H0 frame, scaled to w x h: (offset x, offset y) in W0-frame units, scale."""
+    cw, ch = W0, W0 * h / w
+    if ch > H0:
+        cw, ch = H0 * w / h, H0
+    return (W0 - cw) / 2, (H0 - ch) / 2, w / cw
+
+
 def resolve_intrinsics(header, device: dict, camera_id: str, profile: dict) -> Intrinsics:
     intr = _resolve_pinhole(header, device, camera_id, profile)
     intr.dist, intr.dist_source = resolve_distortion(device, camera_id, profile)
@@ -187,16 +195,19 @@ def _resolve_pinhole(header, device: dict, camera_id: str, profile: dict) -> Int
         return Intrinsics(header.fx, header.fy, header.cx, header.cy, "frame header")
     cam = profile.get("cameras", {}).get(camera_id)
     if cam:
-        s = w / float(cam["width"])
-        if abs(h / float(cam["height"]) - s) > 1e-3:
-            raise ValueError(f"profile aspect {cam['width']}x{cam['height']} differs from capture {w}x{h}")
-        return Intrinsics(cam["fx"] * s, cam["fy"] * s, (cam["cx"] + 0.5) * s - 0.5, (cam["cy"] + 0.5) * s - 0.5,
-                          f"profile {profile.get('name', '?')}")
+        # Camera2 centre-crops a stream whose aspect differs from the profile's frame (SCALER_CROP_REGION rule)
+        W0, H0 = float(cam["width"]), float(cam["height"])
+        ox, oy, s = center_crop(W0, H0, w, h)
+        src = f"profile {profile.get('name', '?')}" + (f" (centre crop of {W0:g}x{H0:g})" if ox > 0.25 or oy > 0.25 else "")
+        return Intrinsics(cam["fx"] * s, cam["fy"] * s, (cam["cx"] - ox + 0.5) * s - 0.5, (cam["cy"] - oy + 0.5) * s - 0.5,
+                          src)
     c = device.get("cameras", {}).get(camera_id, {})
     f_mm = (c.get("focal_lengths_mm") or [header.focal_length_mm or 0.0])[0]
     size = c.get("physical_size_mm")
-    if f_mm and size:
-        fx = f_mm / size[0] * w
+    if f_mm and size and size[0] > 0:
+        # the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
+        sh = size[1] if len(size) > 1 and size[1] > 0 else size[0] * h / w
+        fx = f_mm * center_crop(size[0], sh, w, h)[2]
         return Intrinsics(fx, fx, w / 2.0 - 0.5, h / 2.0 - 0.5, "spec-sheet estimate (focal length / sensor width)")
     raise ValueError("no intrinsics: capture has no calibration, no profile given, no focal length/sensor size")
 

@@ -13,7 +13,7 @@ import numpy as np
 from .blur import BLUR_THRESHOLD_PX, blur_from_header, blur_stats, frame_blur_px
 from .capture import (TS_REALTIME, TYPE_ACCELEROMETER, TYPE_ACCELEROMETER_UNCALIBRATED, TYPE_GYROSCOPE,
                       TYPE_GYROSCOPE_UNCALIBRATED, Capture, load_capture)
-from .geom import Intrinsics, camera_rotation, load_profile, resolve_intrinsics
+from .geom import Intrinsics, camera_rotation, center_crop, load_profile, resolve_intrinsics
 from .imu import GyroIntegrator
 from .scale import IntraFrameMotion, ScaleResult, estimate_scale, gravity_alignment
 from .sfm import (FrameTiming, SfmResult, bundle_adjust, interp_pos, interp_weights, linear_init,
@@ -116,7 +116,35 @@ def apply_rolling_shutter_fallback(cap: Capture, camera_id: str, profile: dict, 
     elif zero:
         warnings.append(f"{len(zero)}/{len(cap.frames)} frames report no rolling-shutter skew and the profile has "
                         "no rolling_shutter_ms: treating the shutter as global (skew 0)")
+    info.update(apply_crop_timing(cap, camera_id, profile))
     return info
+
+
+def apply_crop_timing(cap: Capture, camera_id: str, profile: dict) -> dict:
+    """Camera2 SENSOR_TIMESTAMP and SENSOR_ROLLING_SHUTTER_SKEW refer to the first and last rows of the sensor active
+    array, but a stream of another aspect is a centre crop of it (the SM-N950F reports 32.0 ms skew for 1440x1080
+    and 1280x720 alike). Move each frame's timestamp to its first stream row and shrink the skew to the band's rows,
+    so row r is exposed at t + r / (h - 1) * skew as the rest of the pipeline assumes."""
+    aa = cap.device.get("cameras", {}).get(camera_id, {}).get("active_array")
+    pc = profile.get("cameras", {}).get(camera_id, {})
+    if aa and len(aa) == 4 and aa[2] > aa[0] and aa[3] > aa[1]:
+        W0, H0 = float(aa[2] - aa[0]), float(aa[3] - aa[1])
+    elif pc.get("width") and pc.get("height"):
+        W0, H0 = float(pc["width"]), float(pc["height"])
+    else:
+        return {"crop_timing": None}
+    out = None
+    for f in cap.frames:
+        h = f.header
+        _, oy, s = center_crop(W0, H0, h.width, h.height)
+        if oy < 0.25 or h.rolling_shutter_skew_ns <= 0 or h.height < 2:
+            continue
+        skew = float(h.rolling_shutter_skew_ns)
+        h.t_sensor_ns += int(round(skew * (oy + 0.5 / s - 0.5) / (H0 - 1)))
+        h.rolling_shutter_skew_ns = int(round(skew * (h.height - 1) / s / (H0 - 1)))
+        out = {"active_rows": H0, "first_row": oy + 0.5 / s - 0.5, "offset_ms": skew * (oy + 0.5 / s - 0.5) / (H0 - 1) * 1e-6,
+               "stream_skew_ms": h.rolling_shutter_skew_ns * 1e-6}
+    return {"crop_timing": out}
 
 
 def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, max_features: int = 400,

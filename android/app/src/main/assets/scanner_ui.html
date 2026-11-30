@@ -1170,7 +1170,7 @@ html.demo #toast-container{top:34px}
     if (R.p && d.status === "ok") { R.p.fraction = 1; }
     renderRecon();
     if (d.status === "ok") { toast("Reconstruction complete"); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
-    else { toast("Reconstruction " + (d.status || "ended")); }
+    else { toast("Reconstruction " + (d.status || "ended") + (d.error && d.error !== d.status ? ": " + d.error : "")); }
   }
 
   /* =====================================================================

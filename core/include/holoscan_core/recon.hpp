@@ -87,7 +87,9 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
                const ReconProgress& progress = nullptr, const std::atomic<bool>* cancel = nullptr);
 
 // ------------------------------------------------------------------------------------------- building blocks
-// geom.resolve_intrinsics / camera_rotation.
+// geom.resolve_intrinsics / camera_rotation. A profile or sensor of another aspect than the stream is centre-cropped
+// (Camera2 SCALER_CROP_REGION rule): center_crop gives the crop offset in source units and the source-to-stream scale.
+void center_crop(double W0, double H0, double w, double h, double* ox, double* oy, double* s);
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
                         const Json& profile, Intrinsics* K, std::string* error);
 M3 camera_rotation(const Json& device, const std::string& camera_id, const Json& profile);

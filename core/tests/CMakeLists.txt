@@ -1,4 +1,4 @@
-foreach(t test_capture test_sensing test_sweep test_tsdf)
+foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
@@ -9,5 +9,7 @@ add_test(NAME test_capture_negative COMMAND test_capture ${CMAKE_CURRENT_BINARY_
 add_test(NAME test_sweep_negative COMMAND test_sweep ${CMAKE_CURRENT_BINARY_DIR} --wrong-baseline)
 add_test(NAME test_tsdf_negative COMMAND test_tsdf ${CMAKE_CURRENT_BINARY_DIR} --wrong-radius)
 add_test(NAME test_sensing_negative COMMAND test_sensing ${CMAKE_CURRENT_BINARY_DIR} --no-ambient-subtraction)
+add_test(NAME test_intrinsics_negative COMMAND test_intrinsics ${CMAKE_CURRENT_BINARY_DIR} --stretch)
 set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_sensing_negative
+                     test_intrinsics_negative
                      PROPERTIES WILL_FAIL TRUE)
