@@ -1,0 +1,102 @@
+{
+  "name": "sm-n950f-stereo",
+  "description": "PROVISIONAL. Samsung Galaxy Note8 (SM-N950F), rooted, android-instruments camera shim in stereo mode: camera 2 at 1440x1080 delivers the wide camera's centre crop (left half) and the telephoto's (right half). Lens models of both 720x1080 halves and the wide-to-tele rig, measured on the phone with the ChArUco sheet.",
+  "provenance": {
+    "captures": [
+      "stcal4 (45 s hand-held)",
+      "stcal5 (60 s stop-and-go)"
+    ],
+    "frames": "frames with mean gyro rate over exposure+readout below 0.03 rad/s (stcal4) / 0.035 rad/s (stcal5): 89 frames, 85 synchronous pairs (|tele_ts - wide_ts| <= 500 us)",
+    "method": "holoscan_core.stereo.joint_refine, dense LM, wide lens held; tele lens (fx, fy, cx, cy, k1, k2, p1, p2), rig and one board pose per frame fitted",
+    "board": {
+      "squares": "10x8",
+      "square_mm": 20.0,
+      "marker_mm": 14.0,
+      "dict": "5x5_100",
+      "note": "printed sheet, 0.9 % longer in y than x, 0.37 mm RMS out of plane: a +-0.45 % floor on any metric check against it"
+    },
+    "fit_rms_px": {
+      "wide": 0.483,
+      "tele": 0.587
+    },
+    "spread_between_fits": "three fits on different frame subsets: offset across the axis 11.0-11.4 mm, along the axis -0.2..+4.5 mm, tele fx 2144-2162 px, rotation 0.24-0.44 deg; the formal standard errors below understate this",
+    "held_out_check": "board size from corners triangulated in single pairs not used by the fit (stcal4, 86 pairs at 0.5-0.7 m): median +1.05 / +1.40 %, IQR about -0.5..+2.5 %",
+    "use": "first estimate for using the tele half in reconstruction; not yet used by any reconstruction or gate"
+  },
+  "cameras": {
+    "2.wide": {
+      "width": 720,
+      "height": 1080,
+      "fx": 1136.6829749923745,
+      "fy": 1136.939267104718,
+      "cx": 376.52265268066776,
+      "cy": 536.3653331696854,
+      "dist": [
+        0.15109694246662386,
+        -0.39118623879818754,
+        0.0006038443646216785,
+        0.0002644383510533476,
+        0.0
+      ],
+      "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
+      "convention": "OpenCV (pixel centres at integer coordinates)",
+      "note": "held at sm-n950f-measured camera 0 (1440x1080 full stream) shifted by the crop origin (360, 0); not refitted"
+    },
+    "2.tele": {
+      "width": 720,
+      "height": 1080,
+      "fx": 2153.953840384719,
+      "fy": 2151.1496934058205,
+      "cx": 390.90499790682486,
+      "cy": 519.9411469820443,
+      "dist": [
+        0.2406646216265668,
+        -0.9538488051459905,
+        -0.0032882071079173444,
+        -0.001947626674477124,
+        0.0
+      ],
+      "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
+      "std": {
+        "fx": 0.6568130234473133,
+        "fy": 0.6600285018133073,
+        "cx": 1.5062892116271016,
+        "cy": 2.0205435851531606
+      },
+      "convention": "OpenCV (pixel centres at integer coordinates)"
+    }
+  },
+  "extrinsics": {
+    "2.tele_from_2.wide": {
+      "R": [
+        [
+          0.999992796090537,
+          0.003789849250289678,
+          0.00021168299383951146
+        ],
+        [
+          -0.0037902099891324,
+          0.9999913196854303,
+          0.0017305669677762274
+        ],
+        [
+          -0.00020512256843913305,
+          -0.0017313568239262517,
+          0.9999984801629852
+        ]
+      ],
+      "t_m": [
+        0.0005179548808429891,
+        0.011019752856000983,
+        0.0013777137861946652
+      ],
+      "t_std_m_formal": [
+        2.1370659900028688e-05,
+        2.0135684134573814e-05,
+        0.00016494370531663693
+      ],
+      "rotation_deg": 0.23902770757090563,
+      "baseline_mm": 11.117613302440489
+    }
+  }
+}

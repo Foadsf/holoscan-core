@@ -49,6 +49,14 @@
   - `calib` prints step timings, and `--bootstrap N` sets the interval refits (200 refits on 40 pairs take about 24 min).
   - `test_stereo` adds a joint-fit test: tele focal length within 0.1 %, offset within 0.05 mm across and 0.5 mm along the axis, and single-pair board size within 0.4 %, starting 1.5 % and 3 mm off.
 
+- New provisional profile `profiles/sm-n950f-stereo.json`: the wide and tele halves of the camera-2 stereo stream and the rig, from the still frames of two phone scans (stcal4 hand-held, stcal5 stop-and-go: 89 frames, 85 pairs).
+  - **Rig:** the tele sits at (0.52, 11.02, +1.38) mm from the wide, an 11.1 mm baseline, rotated 0.24°.
+  - **Tele:** fx 2154; magnification 1.895.
+  - **Held-out check:** single-pair board size +1.05 / +1.40 % median on 86 stcal4 pairs the fit did not use.
+  - **Spread:** three fits on different subsets give 11.0–11.4 mm across the axis, −0.2..+4.5 mm along it, and tele fx 2144–2162. The profile records this spread next to the formal errors.
+  - Not yet used by any reconstruction.
+- Hand-held "still" is not still. In the stop-and-go scan the stillest 10 % of frames are at 0.032 rad/s, and the pauses between moves sit at 0.07–0.1 rad/s, which is 2–4 px of rolling-shutter skew over a 30 ms readout. Only the first ~8 s and the last ~5 s held below 0.035 rad/s. The scanner HUD shows |ω| live, and a calibration hold should wait for it to drop below 0.02.
+
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
 Not yet (cameras): no wide–tele calibration from the phone (it needs a hand-held scan around the board); `charuco_truth` still uses the unrefined detector (a uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run); reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
