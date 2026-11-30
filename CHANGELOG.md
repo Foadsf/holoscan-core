@@ -5,15 +5,21 @@
 - On-device reconstruction now uses the measured lens profile when one ships for the phone model (`profiles/<model>-measured.json`, else `<model>.json`). For the SM-N950F this replaces the pinhole profile. On scan 123348, reconstructed on the phone with the measured profile:
   - The ChArUco board comes out 90.00° and 0.9 % anisotropic (the print itself), against 86.1° and 7.5 % with the pinhole profile.
   - Bundle-adjustment reprojection RMS halves, 0.070 px against 0.129 px.
-  - The marker scale is the same, +0.57 % against +0.55 % (structure truth).
+  - The metric scale against the ChArUco PnP truth is −0.05 % (95 % −0.48..+0.32), against +0.84 % with the pinhole profile.
 
   `--es profile <name>` still selects a profile explicitly; the twin and the emulator CI keep the pinhole `sm-n950f`.
-- Marker corners no longer shear the triangulated markers. On scan 123348 with the measured lens profile, 22 of 40 markers now pass the shape checks, up from 6. The resulting scale is +0.57 % against the board's own chessboard geometry. Two detector changes:
+- Marker corners no longer shear the triangulated markers. On scan 123348 with the measured lens profile, 22 of 40 markers now pass the shape checks, up from 6. The resulting scale is −0.05 % against the ChArUco PnP truth (see below). Two detector changes:
   - The edge position is the centroid of the dark-to-light gradient over a window that holds the whole blurred ramp. It was the midpoint of the window's min and max, which on a ramp wider than the window stayed wherever the threshold had put the edge.
   - The quad shape gate now runs on the refined corners. On the coarse hull quad, blur-rounded corners cost a 30 px marker about 10 % of its area, and it was rejected.
 - How it was found, using scan 123348. Ideal marker corners give 89.9° corners and a diagonal ratio of 0.991 through the same poses, row times and triangulation. These are predicted in each frame from a homography to the nearby chessboard X-corners, which is local, so a wavy sheet doesn't matter. The pose path is therefore clean, and the shear came from the corners. The residual is a 0.15–0.2 px inward bias on horizontal edges only. It follows the camera's anisotropic blur (σ 0.78 px vertical, 0.57 px horizontal on the chessboard edges). Every edge estimator tried shows it, and triangulation turns an image-fixed bias into a view-dependent shear (91.5° at worst now).
 - Test: `test_marker` renders 30–36 px markers under up to 5 px of motion blur in three directions. All must be found, with a mean radial error within 0.1 px. Up to 3 px of blur, every corner must be within 0.35 px and the shear within 0.005; at 5 px the shear must be within 0.01.
-- Known: the board-frame PnP trajectory truth reads −1.8 % on the same run, while the structure truth reads +0.57 %. The sheet is flat to 0.37 mm RMS, so curvature does not explain the gap. A global-shutter PnP on a 106 mm camera path is the suspect; not yet tested. The printed board is itself 0.9 % longer in y than in x.
+- New `python -m holoscan_core.charuco_truth scan.mcap recon_dir --profile <measured profile>`: the metric truth for a real scan with a ChArUco board in view. It runs PnP with an independently measured lens model and fits a similarity to the reconstruction's camera path, with a bootstrap 95 % interval. Each pose is taken from the same frame's trajectory row, interpolated to the board's own mean row time.
+- Correction to the 0.4.0 scale numbers. The PnP truth used then matched poses by nearest `t_sensor`. The trajectory anchor sits ~20–30 ms after `t_sensor`, so every frame was scored against the previous frame's pose, and that one-frame lag biased the scale by about −1.8 %. Corrected, on scan 123348:
+  - The 0.4.0 phone run (pinhole profile) is +0.84 % (95 % +0.40..+1.22), not −0.98 %.
+  - The host run with the spec-sheet fx 975 is +4.35 %, not +2.45 %.
+  - The current phone default (measured profile, new detector) is −0.05 % (95 % −0.48..+0.32).
+
+  This closes the earlier gap to the structure check (+0.57 %). The structure check triangulates the chessboard with the reconstruction's own lens model, so it only shows that the markers and the board agree, not that the metric is right: with fx 975 it still reads +0.34 %. The printed board is itself 0.9 % longer in y than in x, and the sheet is flat to 0.37 mm RMS.
 
 ## 0.4.0 (2026-11-30)
 
