@@ -10,6 +10,11 @@
   - The calibrated and uncalibrated accelerometer streams are identical; the driver's bias estimate is 0.002 m/s². Choosing one over the other cannot explain the 9 % scale error.
   - |a| at rest reads 10.124 m/s² against a local g of about 9.812, which is 3.2 % high. It is a scale factor or a bias along gravity; a six-face tumble separates the two.
   - The gyro's driver bias is (0.025, −0.010, −0.010) rad/s, and the noise std at 500 Hz is 0.0016 rad/s.
+- `python -m holoscan_core.imucal imu_<run>.mcap --g <local g>` analyses an `imulog` capture:
+  - Allan deviation per axis, giving the noise density and the bias instability.
+  - Static-pose detection.
+  - A six-face accelerometer fit: per-axis scale factor and bias with |diag(k)(a − b)| = g.
+  - From the 20 s log: gyro about 8×10⁻⁵ rad/s/√Hz, accel about 7.5×10⁻⁴ m/s²/√Hz. The bias instability needs the hour-long log.
 
 ## 0.3.3 (2026-11-30)
 
