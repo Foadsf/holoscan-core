@@ -59,6 +59,8 @@ public class ScanActivity extends Activity {
     private final ExecutorService reconExec = Executors.newSingleThreadExecutor();
     private volatile ScanRunner running;
     private volatile ReconRunner recon;
+    /** Runs submitted to reconExec and not finished yet, in order; the first one is reconstructing. */
+    private final java.util.List<String> reconRuns = new java.util.ArrayList<>();
     private volatile String lastReport, lastReportRun, lastScanRun, lastScanCamera, lastReconDir;
     private volatile boolean discardScan, torchPref;
     /** Aiming preview while the UI is idle; null while a scan or headless action owns the camera. UI thread only. */
@@ -484,28 +486,71 @@ public class ScanActivity extends Activity {
         final File dir = filesDir();
         if (headlessRunId != null) new File(dir, "report_" + headlessRunId + ".json").delete();
         final File mcap = new File(dir, "scan_" + run + ".mcap");
-        if (recon != null || !mcap.isFile()) {
-            String err = recon != null ? "a reconstruction is already running" : "no capture " + mcap.getName();
+        if (!mcap.isFile()) {
+            String err = "no capture " + mcap.getName();
             toastJs(err);
             if (headlessRunId != null) writeReconReport(headlessRunId, run, null, err);
             return;
         }
+        // reconExec is single-threaded, so it is the queue: a scan made while another reconstructs waits its turn
+        // instead of being dropped. A UI request for a run that is already waiting or running is not queued twice.
+        final int ahead;
+        synchronized (reconRuns) {
+            if (headlessRunId == null && reconRuns.contains(run)) {
+                toastJs("reconstruction of " + run + " is already queued");
+                return;
+            }
+            ahead = reconRuns.size();
+            reconRuns.add(run);
+        }
+        if (ahead > 0) {
+            say("reconstruction " + run + " queued behind " + ahead);
+            toastJs("reconstruction queued: " + ahead + " ahead");
+            // progress events only come at stage changes; show the new queue length now
+            js("onReconQueued", "{\"run\":" + JSONObject.quote(run) + ",\"queued\":" + ahead + "}");
+        }
         final File out = new File(dir, "recon_" + run);
-        final ReconRunner rr = new ReconRunner(getApplicationContext(), new ReconRunner.Sink() {
-            @Override public void progress(JSONObject p) { js("onReconProgress", p.toString()); }
-        });
-        recon = rr;
-        say("reconstructing " + run);
         reconExec.execute(new Runnable() {
             @Override public void run() {
+                final ReconRunner rr = new ReconRunner(getApplicationContext(), new ReconRunner.Sink() {
+                    @Override public void progress(JSONObject p) {
+                        try {
+                            p.put("run", run);
+                            p.put("queued", reconQueued());
+                        } catch (org.json.JSONException ignored) {
+                            // progress still goes out without the queue fields
+                        }
+                        js("onReconProgress", p.toString());
+                    }
+                });
+                recon = rr;
+                say("reconstructing " + run);
                 JSONObject done = rr.run(mcap, out, camera, profile);
                 recon = null;
+                final int waiting;
+                synchronized (reconRuns) {
+                    reconRuns.remove(run);
+                    waiting = reconRuns.size(); // none of these has started yet
+                }
                 if ("ok".equals(done.optString("status"))) lastReconDir = out.getName();
                 say("reconstruction " + run + " " + done.optString("status") + " " + done.optString("error"));
                 if (headlessRunId != null) writeReconReport(headlessRunId, run, done, null);
+                try {
+                    done.put("run", run);
+                    done.put("queued", waiting);
+                } catch (org.json.JSONException ignored) {
+                    // the UI copes without the queue fields
+                }
                 js("onReconDone", done.toString());
             }
         });
+    }
+
+    /** Reconstructions waiting behind the running one. */
+    private int reconQueued() {
+        synchronized (reconRuns) {
+            return Math.max(0, reconRuns.size() - 1);
+        }
     }
 
     private void writeReconReport(String runId, String source, JSONObject done, String error) {

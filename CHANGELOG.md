@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3 (2026-11-30)
+
+- Every scan now gets reconstructed. A scan finished while another one was reconstructing used to get only a short "a reconstruction is already running" toast and was then dropped. This turned up in the first real desk test: three scans in a row, only the first reconstructed on the phone. The app now queues reconstructions on its single reconstruction thread and runs them in order.
+  - Headless `--es action reconstruct` requests queue the same way instead of failing.
+  - A UI request for a run that is already waiting or running is not queued twice.
+  - Cancelling the running reconstruction moves on to the next queued one.
+  - Progress and done events carry `run` and `queued`. A new `onReconQueued` event updates the count as soon as a scan joins the queue. The Reconstruct view shows "Run <id>: … | N more queued" and stays busy between queued runs. After a failed run it shows the error instead of the last progress message.
+- The first metric check on a real scan measured the scale 9 % low (12 % with the factory lens profile) against a ChArUco board, which fails the 5 % gate. It is not fixed in this release; see "Not yet" in the release notes.
+
 ## 0.3.2 (2026-11-30)
 
 - Aiming preview: the scanner UI now shows the live camera picture while idle (it used to open the camera only once a scan started, despite the class doc's "live preview"). It is a preview-only Camera2 session (`IdlePreview`), sized like the UI scan's stream so the picture does not jump at record. It hands the camera to the scan, blocking until the device is released, and reopens after the scan. It also closes when the app goes to the background. Checked on the SM-N950F: the camera releases and reopens around a UI scan and around a headless adb scan, both in the same second. The scan was 303 frames, 0 dropped, `1280x720+preview ok`, AE and AF locked. Home releases the camera and returning reopens it.

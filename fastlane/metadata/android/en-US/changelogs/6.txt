@@ -1,0 +1,1 @@
+Every scan now gets reconstructed. Scans finished while another one is reconstructing wait in a queue instead of being dropped. The Reconstruct view shows which run is in progress and how many are waiting.

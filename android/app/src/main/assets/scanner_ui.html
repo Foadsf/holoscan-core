@@ -1059,15 +1059,21 @@ html.demo #toast-container{top:34px}
     });
     var frac = p && num(p.fraction) !== null ? clamp(p.fraction, 0, 1) : 0, ob = $("recon-overall"), of = $("recon-overall-fill");
     var status = d ? d.status : null;
-    if (d && status === "ok") { frac = 1; }
+    if (d && status === "ok" && !running) { frac = 1; }
     of.style.width = (frac * 100) + "%";
-    of.className = "progress-fill" + (status === "ok" ? " emerald" : ((status === "failed") ? " coral" : (status === "cancelled" ? " amber" : "")));
+    of.className = "progress-fill" + (running ? "" : (status === "ok" ? " emerald" : ((status === "failed") ? " coral" : (status === "cancelled" ? " amber" : ""))));
     if (running) { ob.className = "badge badge-cyan mono"; setText(ob, "RUNNING " + Math.round(frac * 100) + "%"); }
     else if (status === "ok") { ob.className = "badge badge-emerald mono"; setText(ob, "COMPLETE 100%"); }
     else if (status === "failed") { ob.className = "badge badge-coral mono"; setText(ob, "FAILED"); }
     else if (status === "cancelled") { ob.className = "badge badge-amber mono"; setText(ob, "CANCELLED"); }
     else { ob.className = "badge badge-muted mono"; setText(ob, "IDLE"); }
-    setText($("recon-message"), (p && p.message) ? String(p.message) : (d && d.error ? String(d.error) : ""));
+    var qn = p && running && num(p.queued) > 0 ? p.queued : 0;
+    /* while running, never show the previous run's error (queued runs follow a finished one) */
+    var msg = running ? ((p && p.message) ? String(p.message) : "") : ((d && d.error) ? String(d.error) : ((p && p.message) ? String(p.message) : ""));
+    var parts = [];
+    if (p && p.run && running) { parts.push("Run " + p.run + (msg ? ": " + msg : "")); } else if (msg) { parts.push(msg); }
+    if (qn) { parts.push(qn + " more queued"); }
+    setText($("recon-message"), parts.join(" | "));
     setText($("recon-run-label"), running ? "Running..." : (d ? "Reconstruct again" : "Reconstruct"));
     $("btn-recon-run").disabled = running;
     $("btn-recon-cancel").className = "secondary-btn" + (running ? "" : " hide");
@@ -1165,13 +1171,21 @@ html.demo #toast-container{top:34px}
     p = parseJSON(p); if (!p) { return; }
     R.running = true; R.p = p; renderRecon();
   }
+  function onReconQueued(q) {
+    q = parseJSON(q); if (!q || num(q.queued) === null) { return; }
+    if (R.running && R.p) { R.p.queued = q.queued; renderRecon(); }
+  }
   function onReconDone(d) {
     d = parseJSON(d); if (!d) { return; }
-    R.running = false; R.done = d;
+    /* more scans queued: the app starts the next one right away, so stay in the running state */
+    var more = num(d.queued) > 0 ? d.queued : 0, tag = d.run ? " " + d.run : "";
+    R.running = more > 0; R.done = d;
     if (R.p && d.status === "ok") { R.p.fraction = 1; }
+    if (more) { R.p = { stage: "load", fraction: 0, stages: [], queued: more - 1, message: "Starting the next queued scan..." }; }
     renderRecon();
-    if (d.status === "ok") { toast("Reconstruction complete"); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
-    else { toast("Reconstruction " + (d.status || "ended") + (d.error && d.error !== d.status ? ": " + d.error : "")); }
+    var next = more ? " (" + more + " more queued)" : "";
+    if (d.status === "ok") { toast("Reconstruction" + tag + " complete" + next); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
+    else { toast("Reconstruction" + tag + " " + (d.status || "ended") + (d.error && d.error !== d.status ? ": " + d.error : "") + next); }
   }
 
   /* =====================================================================
@@ -1935,6 +1949,7 @@ html.demo #toast-container{top:34px}
     onReport: function (obj) { try { onReport(obj); } catch (e) { if (window.console) { console.error("onReport", e); } } },
     onReconProgress: function (obj) { try { onReconProgress(obj); } catch (e) { if (window.console) { console.error("onReconProgress", e); } } },
     onReconDone: function (obj) { try { onReconDone(obj); } catch (e) { if (window.console) { console.error("onReconDone", e); } } },
+    onReconQueued: function (obj) { try { onReconQueued(obj); } catch (e) { if (window.console) { console.error("onReconQueued", e); } } },
     toast: function (msg) { try { toast(String(msg)); } catch (e) { /* page not ready */ } }
   };
 
