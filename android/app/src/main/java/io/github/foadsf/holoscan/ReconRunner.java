@@ -54,9 +54,20 @@ final class ReconRunner implements NativeCapture.ReconListener {
         NativeCapture.cancelRecon();
     }
 
-    /** Bundled rig profile for this phone model (assets/<model>.json from profiles/), or "" if none. */
+    /**
+     * The bundled profile name for this phone: <model>-measured (intrinsics and lens distortion measured on a unit of
+     * this model) when one ships, else <model>. The plain <model> profile stays the twin's rendering model: on scan
+     * 123348 the SM-N950F pinhole profile reconstructs the ChArUco board 86.1 deg / 7.5 % anisotropic, the measured
+     * one 90.00 deg / 0.9 % (the print), at the same scale.
+     */
+    static String defaultProfileName(Context ctx) {
+        String model = Build.MODEL == null ? "" : Build.MODEL;
+        return bundledProfile(ctx, model + "-measured").isEmpty() ? model : model + "-measured";
+    }
+
+    /** Bundled rig profile for this phone (see defaultProfileName), or "" if none. */
     static String bundledProfile(Context ctx) {
-        return bundledProfile(ctx, Build.MODEL == null ? "" : Build.MODEL);
+        return bundledProfile(ctx, defaultProfileName(ctx));
     }
 
     /** Bundled rig profile assets/<name>.json (name lower-cased, unsafe characters replaced), or "" if none. */
@@ -85,12 +96,14 @@ final class ReconRunner implements NativeCapture.ReconListener {
                    JSONObject marker) {
         long t0 = SystemClock.elapsedRealtime();
         JSONObject done = new JSONObject();
-        String model = profileName != null ? profileName : Build.MODEL;
-        String profile = profileName != null ? bundledProfile(ctx, profileName) : bundledProfile(ctx);
+        String model = profileName != null ? profileName : defaultProfileName(ctx);
+        String profile = bundledProfile(ctx, model);
         if (profile.isEmpty() && profileName == null) {
             warnings.put("no bundled rig profile for " + Build.MODEL + ": intrinsics from the capture metadata or a spec-sheet estimate");
         } else if (!profile.isEmpty()) {
-            warnings.put("intrinsics from the bundled " + model + " profile (factory model, not a per-unit calibration)");
+            warnings.put("intrinsics from the bundled " + model + " profile" + (model.toLowerCase(Locale.US).endsWith("-measured")
+                    ? " (measured on one unit of this model, not on this phone unless it is that unit)"
+                    : " (factory model, not a per-unit calibration)"));
         }
         JSONObject opt = new JSONObject();
         if (camera != null) Report.put(opt, "camera", camera);

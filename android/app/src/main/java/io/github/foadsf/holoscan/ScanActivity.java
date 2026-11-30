@@ -458,7 +458,7 @@ public class ScanActivity extends Activity {
             return Base64.encodeToString(b, Base64.NO_WRAP);
         }
 
-        /** The bundled rig profile for this model (profiles/<model>.json), or "". */
+        /** The bundled rig profile for this phone (profiles/<model>-measured.json, else <model>.json), or "". */
         @JavascriptInterface public String rigProfile() {
             return ReconRunner.bundledProfile(ScanActivity.this);
         }

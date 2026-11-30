@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On-device reconstruction now uses the measured lens profile when one ships for the phone model (`profiles/<model>-measured.json`, else `<model>.json`). For the SM-N950F this replaces the pinhole profile. On scan 123348, reconstructed on the phone with the measured profile:
+  - The ChArUco board comes out 90.00° and 0.9 % anisotropic (the print itself), against 86.1° and 7.5 % with the pinhole profile.
+  - Bundle-adjustment reprojection RMS halves, 0.070 px against 0.129 px.
+  - The marker scale is the same, +0.57 % against +0.55 % (structure truth).
+
+  `--es profile <name>` still selects a profile explicitly; the twin and the emulator CI keep the pinhole `sm-n950f`.
 - Marker corners no longer shear the triangulated markers. On scan 123348 with the measured lens profile, 22 of 40 markers now pass the shape checks, up from 6. The resulting scale is +0.57 % against the board's own chessboard geometry. Two detector changes:
   - The edge position is the centroid of the dark-to-light gradient over a window that holds the whole blurred ramp. It was the midpoint of the window's min and max, which on a ramp wider than the window stayed wherever the threshold had put the edge.
   - The quad shape gate now runs on the refined corners. On the coarse hull quad, blur-rounded corners cost a 30 px marker about 10 % of its area, and it was rejected.
