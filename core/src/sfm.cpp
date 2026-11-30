@@ -7,6 +7,7 @@
 #include <string>
 
 #include "holoscan_core/json.hpp"
+#include "parallel.hpp"
 #include "rs_problem.hpp"
 
 namespace holoscan_core {
@@ -184,8 +185,13 @@ void RsProblem::set_offsets(const State& st) {
 
 void RsProblem::project(const State& st, const std::vector<double>& anchors, int o, double* u, double* v,
                         double* z) const {
+    project(st, st.bg, st.td, anchors, o, u, v, z);
+}
+
+void RsProblem::project(const State& st, const V3& bg, double td, const std::vector<double>& anchors, int o,
+                        double* u, double* v, double* z) const {
     const int f = tr_.frame[o];
-    const double t = tm_.row_time(g_, f, tr_.v[o], st.td);
+    const double t = tm_.row_time(g_, f, tr_.v[o], td);
     V3 p;
     if (vi_) {
         p = st.P[f] + off_[o];
@@ -194,7 +200,7 @@ void RsProblem::project(const State& st, const std::vector<double>& anchors, int
         lagrange2(anchors, k0_[o], t, &w0, &w1);
         p = w0 * st.P[k0_[o]] + w1 * st.P[k0_[o] + 1];
     }
-    const M3 R = g_.rotation_s(t, &st.bg);
+    const M3 R = g_.rotation_s(t, &bg);
     const int tk = tr_.track[o];
     const V3 X = v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]);
     const V3 pc = mtv(R, X - p);
@@ -203,9 +209,10 @@ void RsProblem::project(const State& st, const std::vector<double>& anchors, int
     *v = K_.fy * pc[1] / pc[2] + K_.cy;
 }
 
-void RsProblem::obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const {
+void RsProblem::obs_residual(const State& st, const V3& bg, double td, const std::vector<double>& anchors, int o,
+                             double* r2) const {
     double u, v, z;
-    project(st, anchors, o, &u, &v, &z);
+    project(st, bg, td, anchors, o, &u, &v, &z);
     if (z > 1e-6) {
         r2[0] = u - tr_.u[o];
         r2[1] = v - tr_.v[o];
@@ -241,7 +248,7 @@ void RsProblem::residuals(const std::vector<double>& x, std::vector<double>* r) 
     set_offsets(st);
     const std::vector<double> an = vi_ ? std::vector<double>() : anchors(st.td);
     r->resize(st_.nres());
-    for (int o = 0; o < nobs_; ++o) obs_residual(st, an, o, &(*r)[2 * o]);
+    parallel_for(nobs_, [&](int o) { obs_residual(st, an, o, &(*r)[2 * o]); }, 256);
     double* e = r->data() + 2 * nobs_;
     e[0] = 10.0 * (norm(st.P[n_ - 1]) - scale_ref_);
     for (int c = 0; c < 3; ++c) e[1 + c] = st.bg[c] / kPriorBg;
@@ -261,7 +268,8 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
     J->Jc.resize(2 * st_.obs_cols.size());
     J->Je.resize(st_.ext_cols.size());
     const double hs[4] = {1e-6, 1e-6, 1e-6, 1e-5};
-    for (int o = 0; o < nobs_; ++o) {
+    // observations write disjoint slots of J (their own rows), so they run in parallel with identical results
+    parallel_for(nobs_, [&](int o) {
         const int f = tr_.frame[o], nc = st_.ncols(o);
         double* jc = &J->Jc[2 * static_cast<size_t>(st_.obs_off[o])];
         double* JX = &J->JX[6 * static_cast<size_t>(o)];
@@ -293,10 +301,11 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
                 if (k0_[o] + j >= 1) put3(-w[j]);
         }
         for (int j = 0; j < 4; ++j) {
-            State sp = st;
-            if (j < 3) sp.bg[j] += hs[j]; else sp.td += hs[j];
+            V3 bg = st.bg;
+            double td = st.td;
+            if (j < 3) bg[j] += hs[j]; else td += hs[j];
             double rp[2];
-            obs_residual(sp, j == 3 ? an_h : an, o, rp);
+            obs_residual(st, bg, td, j == 3 ? an_h : an, o, rp);
             jc[k] = (rp[0] - r0[2 * o]) / hs[j];
             jc[nc + k] = (rp[1] - r0[2 * o + 1]) / hs[j];
             ++k;
@@ -308,7 +317,7 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
             ++k;
             put3(-dtr_[o] / st.s);
         }
-    }
+    }, 64);
     double* je = J->Je.data();
     const V3& pl = st.P[n_ - 1];
     const double nl = std::max(norm(pl), 1e-12);

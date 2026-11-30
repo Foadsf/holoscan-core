@@ -87,7 +87,15 @@ private:
     std::vector<V3> v0_;
     lm::Structure st_;
 
-    void obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const;
+    void obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const {
+        obs_residual(st, st.bg, st.td, anchors, o, r2);
+    }
+    // with the gyro bias and time offset given explicitly (the Jacobian's finite differences perturb only these,
+    // so they need not copy the state)
+    void obs_residual(const State& st, const V3& bg, double td, const std::vector<double>& anchors, int o,
+                      double* r2) const;
+    void project(const State& st, const V3& bg, double td, const std::vector<double>& anchors, int o, double* u,
+                 double* v, double* z) const;
 };
 
 }  // namespace holoscan_core

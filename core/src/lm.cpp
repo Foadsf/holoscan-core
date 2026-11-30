@@ -3,10 +3,17 @@
 #include "lm.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+
+#include "parallel.hpp"
 
 namespace holoscan_core {
 namespace lm {
+
+// Fixed, not the worker count, so the summation order (and the result) is the same on every machine. 16 copies
+// of the reduced camera matrix envelope: 43 MB for scan 123348 (910 columns, 333k entries).
+constexpr int kSchurPartitions = 16;
 
 void Structure::finalize() {
     if (perm.empty()) {
@@ -126,28 +133,53 @@ bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::v
     rhs->resize(s.na);
     for (int i = 0; i < s.na; ++i) (*rhs)[i] = -N.ga[i];
     Ci->resize(s.m);
-    std::vector<double> BC;
-    std::vector<int> ip;
-    for (int t = 0; t < s.m; ++t) {
-        M3 Cd = N.C[t];
-        for (int k = 0; k < 3; ++k) Cd[4 * k] += lam * std::max(N.C[t][4 * k], 1e-9) + 1e-12 * N.dc_max;
-        if (!inv3(Cd, &(*Ci)[t])) return false;
-        const M3& Q = (*Ci)[t];
-        const auto& cols = s.track_cols[t];
-        const int L = static_cast<int>(cols.size());
-        const std::vector<double>& B = N.B[t];
-        BC.resize(3 * static_cast<size_t>(L));
-        ip.resize(L);
-        for (int a = 0; a < L; ++a) {
-            ip[a] = s.perm[cols[a]];
-            for (int j = 0; j < 3; ++j)
-                BC[3 * a + j] = B[3 * a] * Q[j] + B[3 * a + 1] * Q[3 + j] + B[3 * a + 2] * Q[6 + j];
-            (*rhs)[ip[a]] += BC[3 * a] * N.gx[t][0] + BC[3 * a + 1] * N.gx[t][1] + BC[3 * a + 2] * N.gx[t][2];
+    // Point elimination, the bulk of an LM step (sum over tracks of L^2 updates, L = camera columns a track
+    // touches). Tracks go into a FIXED number of contiguous partitions, each accumulating into its own copy of the
+    // envelope, summed in partition order afterwards: the result does not depend on the worker count.
+    const int P = std::max(1, std::min(kSchurPartitions, s.m));
+    std::vector<Skyline> Sp(static_cast<size_t>(P));
+    std::vector<std::vector<double>> rp(static_cast<size_t>(P));
+    std::atomic<bool> ok{true};
+    parallel_for(P, [&](int p) {
+        Skyline& Sl = Sp[static_cast<size_t>(p)];
+        Sl.init(S->first_vector());
+        std::vector<double>& rl = rp[static_cast<size_t>(p)];
+        rl.assign(s.na, 0.0);
+        std::vector<double> BC;
+        std::vector<int> ip;
+        const int t0 = static_cast<int>(static_cast<long long>(s.m) * p / P);
+        const int t1 = static_cast<int>(static_cast<long long>(s.m) * (p + 1) / P);
+        for (int t = t0; t < t1 && ok.load(std::memory_order_relaxed); ++t) {
+            M3 Cd = N.C[t];
+            for (int k = 0; k < 3; ++k) Cd[4 * k] += lam * std::max(N.C[t][4 * k], 1e-9) + 1e-12 * N.dc_max;
+            if (!inv3(Cd, &(*Ci)[t])) {
+                ok = false;
+                return;
+            }
+            const M3& Q = (*Ci)[t];
+            const auto& cols = s.track_cols[t];
+            const int L = static_cast<int>(cols.size());
+            const std::vector<double>& B = N.B[t];
+            BC.resize(3 * static_cast<size_t>(L));
+            ip.resize(L);
+            for (int a = 0; a < L; ++a) {
+                ip[a] = s.perm[cols[a]];
+                for (int j = 0; j < 3; ++j)
+                    BC[3 * a + j] = B[3 * a] * Q[j] + B[3 * a + 1] * Q[3 + j] + B[3 * a + 2] * Q[6 + j];
+                rl[ip[a]] += BC[3 * a] * N.gx[t][0] + BC[3 * a + 1] * N.gx[t][1] + BC[3 * a + 2] * N.gx[t][2];
+            }
+            for (int a = 0; a < L; ++a)
+                for (int b = 0; b < L; ++b)
+                    if (ip[b] <= ip[a])
+                        Sl.add(ip[a], ip[b],
+                               -(BC[3 * a] * B[3 * b] + BC[3 * a + 1] * B[3 * b + 1] + BC[3 * a + 2] * B[3 * b + 2]));
         }
-        for (int a = 0; a < L; ++a)
-            for (int b = 0; b < L; ++b)
-                if (ip[b] <= ip[a])
-                    S->add(ip[a], ip[b], -(BC[3 * a] * B[3 * b] + BC[3 * a + 1] * B[3 * b + 1] + BC[3 * a + 2] * B[3 * b + 2]));
+    });
+    if (!ok) return false;
+    for (int p = 0; p < P; ++p) {
+        S->accumulate(Sp[static_cast<size_t>(p)]);
+        const std::vector<double>& rl = rp[static_cast<size_t>(p)];
+        for (int i = 0; i < s.na; ++i) (*rhs)[i] += rl[i];
     }
     return S->factor();
 }

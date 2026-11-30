@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "holoscan_core/marker.hpp"
+#include "parallel.hpp"
 
 namespace holoscan_core {
 
@@ -56,7 +57,33 @@ void emit(const ReconLog& log, const std::string& s) {
     if (log) log(s);
 }
 
+// Wall time per stage: when each stage name is first reported. run_recon resets it and writes stage_ms; one
+// reconstruction runs on one thread, so a thread_local is enough.
+struct StageClock {
+    std::vector<std::pair<std::string, std::chrono::steady_clock::time_point>> starts;
+    void mark(const char* stage) {
+        if (starts.empty() || starts.back().first != stage) {
+            for (const auto& s : starts)
+                if (s.first == stage) return;  // a stage reported again later (e.g. "export" 1.0) keeps its start
+            starts.emplace_back(stage, std::chrono::steady_clock::now());
+        }
+    }
+    std::string json() const {
+        std::string s = "{";
+        const auto end = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < starts.size(); ++i) {
+            const auto t1 = i + 1 < starts.size() ? starts[i + 1].second : end;
+            if (i) s += ", ";
+            s += json_quote(starts[i].first) + ": " +
+                 json_num(std::chrono::duration<double, std::milli>(t1 - starts[i].second).count());
+        }
+        return s + "}";
+    }
+};
+thread_local StageClock g_stage_clock;
+
 void report(const ReconProgress& p, const char* stage, double frac) {
+    g_stage_clock.mark(stage);
     if (p) p(stage, frac);
 }
 
@@ -931,6 +958,8 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
 bool run_recon(const std::string& capture_path, const std::string& out_dir, const ReconOptions& opt,
                ReconOutput* out, std::string* error, const ReconLog& log, const ReconProgress& progress,
                const std::atomic<bool>* cancel) {
+    g_stage_clock = StageClock{};
+    const BigCoreScope big_cores_only;  // see parallel.hpp: the little cores slowed the pose stages
     report(progress, "load", 0.0);
     {
         std::error_code ec;
@@ -988,6 +1017,8 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
         const Json d = Json::parse(dj);
         if (out) out->n_points = static_cast<size_t>(d["n_points"].num());
     }
+    s += ",\n  \"stage_ms\": " + g_stage_clock.json() + ",\n  \"threads\": " + std::to_string(worker_count()) +
+         ",\n  \"big_cores_pinned\": " + std::string(big_cores_only.active() ? "true" : "false");
     s += "\n}\n";
     FILE* f = std::fopen(join(out_dir, "recon.json").c_str(), "w");
     if (!f) {

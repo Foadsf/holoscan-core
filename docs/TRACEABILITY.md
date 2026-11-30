@@ -67,16 +67,16 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | CAP-11 | DOC:17-66 | Camera and IMU clock alignment | done | `python/holoscan_core/pipeline.py:73` `apply_camera_clock` (offset to BOOTTIME when source UNKNOWN) | `test_host_gaps.py` (offset only for unknown source) | Residual `t_d` is estimated later (FUS-07). |
 | CAP-12 | DOC:3770-3775 | Non-blocking buffered writer; camera callback never waits on storage | done | `android/app/src/main/cpp/native_capture.cpp:38` (writer thread, bounded queues, drops counted into `stats.json`) | none for the overflow path | `core/tests/test_capture.cpp` covers the writer, not queue overflow. |
 | CAP-13 | DOC:1479-1496, 3770 | Concurrent wide + ultra-wide on logical ID 20, skew <= 1.5 ms | missing | `DeviceInfo.java` only lists `physical_ids`; `CameraCapture.java` opens one camera | none | SD "open". Biggest hole against DOC Gate 2. See sister lessons: dual physical streams were never proven on third-party apps. |
-| CAP-14 | DOC:17-66, 3775 | Alternating ambient/strobe flash for photometric stereo | missing | none (no torch or flash call anywhere in the app; header flag bits exist) | none | MVP used continuous torch; this repo has dropped even that. |
+| CAP-14 | DOC:17-66, 3775 | Alternating ambient/strobe flash for photometric stereo | partial | continuous torch on/off (`CameraCapture.java:247`, `IdlePreview.java:103`, UI torch toggle); header flag bits exist | none | No strobe sequencer: frames are not alternated ambient/flash, so no photometric normals yet. |
 | CAP-15 | DOC:3770-3775 | RAW10 / dual-pixel / PDAF capture | missing | none (Y plane only, `pixel_format` 1) | none | |
 | CAP-16 | DOC:3770 | Full-resolution keyframes (MVP wrote 4x downsampled) | done | `FramePairer.java`, `docs/FORMAT.md` (compact Y8 rows at stream size) | `test_capture_io.py` | Twin runs at 640x480 only. |
 | CAP-17 | DOC:3745-3792 Gate 1 | Device probe: camera IDs, intrinsics, distortion, OIS, timestamp source, capabilities | done | `DeviceInfo.java`, `ScanRunner.java` probe action | emulator job (`android/ci/emulator_test.sh`) runs probe | Reports camera facts; no IMU rate or Vulkan flags (see FUS-01, CMP-01). |
 | CAP-18 | DOC:3745-3792 Gate 1 | On-phone self-test | done | `ScanRunner.java` selftest action (writes `report_<run>.json` atomically) | emulator job | Selftest runs the CPU vs Vulkan sweep parity at two sizes and reports `vulkan_sweep` (device, parity, timings, or the error). |
 | CAP-19 | DOC:1403-1475 | Zero-copy AHardwareBuffer frame path | deviation | `FramePairer.java` copies the Y plane | none | Needed for API 21 reach; SD documents it. |
 | CAP-20 | UI Capture view | Front camera scanning | partial | camera choice code in `ScanRunner.java` (default first back camera) | none | SD: front cameras unverified on hardware. |
-| CAP-21 | DOC:17-66, MVP config (42 C cap) | Thermal governor: throttle or stop at 42 C | partial | `ScanRunner.java:153,219-222,278` records `PowerManager` thermal status (API 29+) | none | Recorded, never used as a control. No `/sys` polling. |
-| CAP-22 | MVP config (512/2400 MB budgets) | Memory budgets chosen from device RAM | missing | none | none | Parallax and android-multicam both size buffers from RAM. |
-| CAP-23 | DOC:1403-1475 | CPU affinity, SCHED_FIFO, mlockall for the capture threads | missing | none | none | Mostly not available to an unrooted app; treat as aspirational. |
+| CAP-21 | DOC:17-66, MVP config (42 C cap) | Thermal governor: throttle or stop at 42 C | partial | `ScanRunner.java` records `PowerManager` thermal status (API 29+); `ReconRunner.java:30,223` pauses the on-phone reconstruction at THERMAL_STATUS_SEVERE | none | The scan itself only records it. No `/sys` die-temperature polling, no 42 C rule. |
+| CAP-22 | MVP config (512/2400 MB budgets) | Memory budgets chosen from device RAM | partial | `ReconRunner.java:121,203-208`: the depth sweep's memory budget is a share of `ActivityManager` available memory (`mem_budget_mb`) | none | Only the depth stage is budgeted. |
+| CAP-23 | DOC:1403-1475 | CPU affinity, SCHED_FIFO, mlockall for the capture threads | partial | reconstruction, not capture: `core/src/parallel.hpp` `BigCoreScope` pins the reconstruction thread (and the workers it starts) to all but the slowest core tier of a big.LITTLE CPU; `recon.json` records `threads` and `big_cores_pinned` | `core/tests/test_parallel.cpp` (core choice on Note8, tri-cluster, homogeneous, 2+6 layouts) | SM-N950F scan 123348, pose stages: 152 s on all 8 cores vs 117 s on the 4 big ones (CLI); in the app 105 vs 97 s. Capture threads are not pinned; SCHED_FIFO and mlockall stay aspirational for an unrooted app. |
 
 ## 2. Sensor fusion and timing (FUS)
 
@@ -85,7 +85,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | FUS-01 | DOC:1403-1475 | IMU at the sensor's maximum rate | done | `android/app/src/main/cpp/imu_reader.cpp:99-142` (`ASensorEventQueue`, min delay, 200 Hz fallback) | none (the emulator has synthetic sensors; no rate assertion) | `gyro_hz` is reported by `GyroTap::stats` (:35) but no test gates it. |
 | FUS-02 | DOC:1403-1475, 3770 | Zero-IPC `AHardwareBuffer` DirectChannel for IMU | missing | none (MVP has `imu_direct_channel.cpp`; this repo dropped it) | none | SD "open". Needs API 26+, so also a reach trade-off. |
 | FUS-03 | DOC:17-66 | Prefer uncalibrated gyro and accel with bias fields | partial | `imu_reader.cpp:105` gyro type 16 preferred, type 4 fallback; `:106` accel type 1 (calibrated) preferred, type 35 fallback | none | Gyro matches the spec; accel prefers the opposite of the design. |
-| FUS-04 | DOC:1403-1475 | Magnetometer and barometer capture/fusion | missing | `python/holoscan_core/capture.py` maps sensor names, nothing records or uses them | none | The reader enables only gyro and accel. |
+| FUS-04 | DOC:1403-1475 | Magnetometer and barometer capture/fusion | partial | capture only: `android/app/src/main/cpp/imu_reader.cpp` `kExtraTypes` records magnetometer (2, 14), barometer (6) and the rotation vectors (11, 15) at their fastest rates | none | Recorded since 0.4.0, not used by the reconstruction. |
 | FUS-05 | DOC:17-66 | Gyro attitude integration | done | `python/holoscan_core/imu.py:13` `GyroIntegrator` (midpoint rule per fa85aa6) | `python/tests/test_imu.py` (no lag) | |
 | FUS-06 | DOC:17-66, Lean `Imu.lean` | Accelerometer preintegration between keyframes | done | `imu.py:63` `preintegrate` | `test_ba.py::test_vi_jacobian`, `test_scale.py` | |
 | FUS-07 | DOC:17-66 | Estimate camera-IMU time offset `t_d` | done | `python/holoscan_core/viba.py:125` `vi_bundle_adjust` | `test_ba.py::test_vi_ba_recovers_scale_and_offset`; twin gate t_d | Gate t_d: s23 0.038 ms pass, s7 0.453 pass, s11 0.609 FAIL. Not stable across seeds. |
@@ -159,7 +159,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | CMP-03 | DOC:88-377 | Capability fallbacks (subgroup, float atomics, cooperative matrix) | missing | none (grep for subgroup/atomic/cooperative found nothing) | none | |
 | CMP-04 | DOC:1403-1475 | AHardwareBuffer / dma-buf import into Vulkan | missing | none | none | |
 | CMP-05 | DOC:1479-1496 | NPU via cooperative matrix / IREE | missing | none | none | Android-hpc lesson: NNAPI deprecated since Android 15 and mobile GPUs lack fp64. Treat as aspirational. |
-| CMP-06 | DOC:1479-1496 | Heterogeneous scheduler across CPU, GPU, NPU | missing | none | none | |
+| CMP-06 | DOC:1479-1496 | Heterogeneous scheduler across CPU, GPU, NPU | partial | depth on Vulkan when the on-phone parity self-test passes (`depth_backend`); pose stages on the big CPU cores (`parallel.hpp`), parallel and deterministic (Schur elimination, skyline Cholesky, Jacobian, tracker image passes) | `core/tests/test_parallel.cpp` (blocked Cholesky equals the row loop bit for bit; negative control `--reorder` must fail) | No GPU pose stages, no NPU path (the SM-N950F has none). |
 | CMP-07 | DOC:88-130 | Portable CPU core building on several OS and arches | done | `core/` CMake; `.github/workflows/ci.yml:16` (Linux x86_64 and arm64, Windows, macOS) | ci.yml ctest | Python lint plus pytest run on 3 OSes (ci.yml:33). |
 
 ## 7. Hardware access rings (HAA)
@@ -276,7 +276,7 @@ Source: READMEs, `docs/plan.md`, `docs/handoff-2026-11-15.md` and unit docs of t
 | android-hpc | OpenCL must be dlopen-ed; needs `<uses-native-library>` on Android 12+ | CMP-06 | missing | none |
 | android-hpc | NNAPI deprecated since Android 15; "nnapi-reference" is a CPU | CMP-05 | missing, treat as deviation | none |
 | android-hpc | Sign CI builds with one public debug key so updates install over each other | PKG-03 | done | `a07159c` |
-| android-hpc | Pin workers only on big.LITTLE; GPU timestamp queries | CAP-23 | missing | none |
+| android-hpc | Pin workers only on big.LITTLE; GPU timestamp queries | CAP-23 | adopted differently | Pinning is in `parallel.hpp`. android-hpc's rule (cores at >= 70 % of the best frequency are big) counts the SM-N950F's A53s (73 % of the clock, 3.5x slower) as big, so the rule here drops the slowest tier. No GPU timestamp queries (on Mali they are unreliable per android-hpc). |
 | android-multicam | Pick stereo pair as two physical sub-cameras sharing a YUV size | CAP-13 | missing | none |
 | android-multicam | If camera clock is not REALTIME, estimate the gyro/camera offset once per run | CAP-11 | done | `pipeline.py:73` |
 | android-multicam | Size the output region from device RAM | CAP-22 | missing | none |

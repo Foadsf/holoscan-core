@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "parallel.hpp"
+
 namespace holoscan_core {
 
 M3 so3_exp(const V3& w) {
@@ -174,6 +176,7 @@ static void orthonormalize(Mat* W) {
 bool smallest_eigs(const Mat& S, int k, std::vector<double>* ev, Mat* Vout, int max_iter) {
     const int n = S.rows;
     const int p = std::min(n, std::max(k + 4, 2 * k));  // guard vectors speed up convergence
+    if (p > 64) return false;  // the S W product below keeps a row of W in a fixed 64-wide accumulator
     double dmax = 0;
     for (int i = 0; i < n; ++i) dmax = std::max(dmax, S(i, i));
     Mat L = S;
@@ -192,25 +195,46 @@ bool smallest_eigs(const Mat& S, int k, std::vector<double>* ev, Mat* Vout, int 
         x = static_cast<double>(st % 2000003) / 1000001.5 - 1.0;
     }
     orthonormalize(&W);
-    std::vector<double> prev(k, 0.0), col(n);
+    std::vector<double> prev(k, 0.0);
     std::vector<double> theta;
     Mat Y;
     for (int it = 0; it < max_iter; ++it) {
-        for (int j = 0; j < p; ++j) {
-            for (int i = 0; i < n; ++i) col[i] = W(i, j);
-            cholesky_solve(L, col.data());
-            for (int i = 0; i < n; ++i) W(i, j) = col[i];
+        // W <- (L L^T)^-1 W for all p columns at once, touching L by rows only (W is row-major n x p). The
+        // per-column solve read L down its columns in the backward pass, a cache miss per element: ~6 s per call
+        // at n = 909 (linear_init on a 303-frame scan).
+        for (int i = 0; i < n; ++i) {
+            const double* li = &L.a[static_cast<size_t>(i) * n];
+            double* wi = &W.a[static_cast<size_t>(i) * p];
+            for (int q = 0; q < i; ++q) {
+                const double l = li[q];
+                const double* wq = &W.a[static_cast<size_t>(q) * p];
+                for (int j = 0; j < p; ++j) wi[j] -= l * wq[j];
+            }
+            for (int j = 0; j < p; ++j) wi[j] /= li[i];
+        }
+        for (int i = n - 1; i >= 0; --i) {
+            const double* li = &L.a[static_cast<size_t>(i) * n];
+            double* wi = &W.a[static_cast<size_t>(i) * p];
+            for (int j = 0; j < p; ++j) wi[j] /= li[i];
+            for (int q = 0; q < i; ++q) {
+                const double l = li[q];
+                double* wq = &W.a[static_cast<size_t>(q) * p];
+                for (int j = 0; j < p; ++j) wq[j] -= l * wi[j];
+            }
         }
         orthonormalize(&W);
-        // Rayleigh-Ritz: H = W^T S W
+        // Rayleigh-Ritz: H = W^T S W (rows of S W are independent)
         Mat SW(n, p);
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < p; ++j) {
-                double s = 0;
-                const double* si = &S.a[static_cast<size_t>(i) * n];
-                for (int q = 0; q < n; ++q) s += si[q] * W(q, j);
-                SW(i, j) = s;
+        parallel_for(n, [&](int i) {
+            const double* si = &S.a[static_cast<size_t>(i) * n];
+            double acc[64] = {0};
+            for (int q = 0; q < n; ++q) {
+                const double sv = si[q];
+                const double* wq = &W.a[static_cast<size_t>(q) * p];
+                for (int j = 0; j < p; ++j) acc[j] += sv * wq[j];
             }
+            for (int j = 0; j < p; ++j) SW(i, j) = acc[j];
+        }, 16);
         Mat H(p, p), Q;
         for (int a = 0; a < p; ++a)
             for (int b = 0; b < p; ++b) {
@@ -262,12 +286,23 @@ void Skyline::zero() {
     dropped_ = 0;
 }
 
+// Row-oriented Cholesky: L(i, j) for j = first(i)..i, each from row i's earlier entries and row j. Rows go in
+// blocks of kRowBlock: within a block, the entries left of the block (j < i0) need only finished rows and the
+// row's own earlier entries, so the block's rows compute them concurrently; the triangle inside the block follows
+// row by row. Every entry comes from the same operands in the same order as the plain row loop, so the factor is
+// bit-identical at any thread count. (The VI-BA system of a 303-frame scan is 1826 wide and near dense: ~1 s per
+// factor single-threaded.)
+namespace {
+constexpr int kRowBlock = 32;
+}
+
 bool Skyline::factor() {
     const int n = size();
-    for (int i = 0; i < n; ++i) {
+    // entries j in [jb, je) of row i (je <= i + 1); false when the diagonal is not positive
+    auto row_part = [&](int i, int jb, int je) {
         const int fi = first_[i];
         double* Li = &a_[off_[i]];
-        for (int j = fi; j <= i; ++j) {
+        for (int j = std::max(jb, fi); j < je; ++j) {
             const int fj = first_[j];
             const double* Lj = &a_[off_[j]];
             const int k0 = std::max(fi, fj);
@@ -282,6 +317,13 @@ bool Skyline::factor() {
                 Li[i - fi] = std::sqrt(s);
             }
         }
+        return true;
+    };
+    for (int i0 = 0; i0 < n; i0 += kRowBlock) {
+        const int i1 = std::min(n, i0 + kRowBlock);
+        parallel_for(i1 - i0, [&](int r) { row_part(i0 + r, 0, i0); });
+        for (int i = i0; i < i1; ++i)
+            if (!row_part(i, i0, i + 1)) return false;
     }
     return true;
 }

@@ -69,19 +69,21 @@ FImg pyr_down(const FImg& s) {
     tmp.w = d.w;
     tmp.h = s.h;
     tmp.p.resize(static_cast<size_t>(tmp.w) * tmp.h);
-    for (int y = 0; y < s.h; ++y)
+    parallel_for(s.h, [&](int y) {
         for (int x = 0; x < d.w; ++x) {
             float a = 0;
             for (int i = 0; i < 5; ++i) a += k[i] * s.at(2 * x + i - 2, y);
             tmp.p[static_cast<size_t>(y) * tmp.w + x] = a;
         }
+    }, 8);
     d.p.resize(static_cast<size_t>(d.w) * d.h);
-    for (int y = 0; y < d.h; ++y)
+    parallel_for(d.h, [&](int y) {
         for (int x = 0; x < d.w; ++x) {
             float a = 0;
             for (int i = 0; i < 5; ++i) a += k[i] * tmp.at(x, 2 * y + i - 2);
             d.p[static_cast<size_t>(y) * d.w + x] = a;
         }
+    }, 8);
     return d;
 }
 
@@ -91,7 +93,7 @@ void scharr(const FImg& s, FImg* dx, FImg* dy) {
     dx->h = dy->h = s.h;
     dx->p.resize(s.p.size());
     dy->p.resize(s.p.size());
-    for (int y = 0; y < s.h; ++y)
+    parallel_for(s.h, [&](int y) {
         for (int x = 0; x < s.w; ++x) {
             const float a = s.at(x - 1, y - 1), b = s.at(x, y - 1), c = s.at(x + 1, y - 1);
             const float d = s.at(x - 1, y), f = s.at(x + 1, y);
@@ -99,6 +101,7 @@ void scharr(const FImg& s, FImg* dx, FImg* dy) {
             dx->p[static_cast<size_t>(y) * s.w + x] = (3 * (c - a) + 10 * (f - d) + 3 * (i - g)) / 32.f;
             dy->p[static_cast<size_t>(y) * s.w + x] = (3 * (g - a) + 10 * (h - b) + 3 * (i - c)) / 32.f;
         }
+    }, 8);
 }
 
 struct Pyramid {
@@ -227,7 +230,7 @@ std::vector<std::array<float, 2>> good_features(const GrayImage& g, const std::v
     const FImg I = from_gray(g);
     // Sobel 3x3 derivatives, then box sums of the structure tensor over block x block (reflect-101).
     std::vector<float> xx(static_cast<size_t>(w) * h), xy(xx.size()), yy(xx.size());
-    for (int y = 0; y < h; ++y)
+    parallel_for(h, [&](int y) {
         for (int x = 0; x < w; ++x) {
             const float a = I.at(x - 1, y - 1), b = I.at(x, y - 1), c = I.at(x + 1, y - 1);
             const float d = I.at(x - 1, y), f = I.at(x + 1, y);
@@ -238,29 +241,34 @@ std::vector<std::array<float, 2>> good_features(const GrayImage& g, const std::v
             xy[k] = dx * dy;
             yy[k] = dy * dy;
         }
+    }, 8);
     auto box = [&](const std::vector<float>& s) {
         const int r = block / 2;
         std::vector<float> t(s.size()), o(s.size());
-        for (int y = 0; y < h; ++y)
+        parallel_for(h, [&](int y) {
             for (int x = 0; x < w; ++x) {
                 float a = 0;
                 for (int i = -r; i <= r; ++i) a += s[static_cast<size_t>(y) * w + reflect101(x + i, w)];
                 t[static_cast<size_t>(y) * w + x] = a;
             }
-        for (int y = 0; y < h; ++y)
+        }, 8);
+        parallel_for(h, [&](int y) {
             for (int x = 0; x < w; ++x) {
                 float a = 0;
                 for (int i = -r; i <= r; ++i) a += t[static_cast<size_t>(reflect101(y + i, h)) * w + x];
                 o[static_cast<size_t>(y) * w + x] = a;
             }
+        }, 8);
         return o;
     };
     const auto sxx = box(xx), sxy = box(xy), syy = box(yy);
     std::vector<float> eig(xx.size());
-    for (size_t k = 0; k < eig.size(); ++k) {
-        const float a = sxx[k] * 0.5f, b = sxy[k], c = syy[k] * 0.5f;
-        eig[k] = (a + c) - std::sqrt((a - c) * (a - c) + b * b);
-    }
+    parallel_for(h, [&](int y) {
+        for (size_t k = static_cast<size_t>(y) * w; k < static_cast<size_t>(y + 1) * w; ++k) {
+            const float a = sxx[k] * 0.5f, b = sxy[k], c = syy[k] * 0.5f;
+            eig[k] = (a + c) - std::sqrt((a - c) * (a - c) + b * b);
+        }
+    }, 8);
     // mask: 4 px border and discs of radius min_dist around existing points
     std::vector<uint8_t> mask(eig.size(), 1);
     const int bd = 4;

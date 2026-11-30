@@ -90,6 +90,7 @@ public:
     void init(const std::vector<int>& first);
     int size() const { return static_cast<int>(first_.size()); }
     int first(int i) const { return first_[i]; }
+    const std::vector<int>& first_vector() const { return first_; }
     void zero();
     // A(i, j) += v for i >= j (the caller passes the lower-triangle element). Out-of-envelope writes are dropped
     // and counted (they indicate a structure bug).
@@ -108,6 +109,11 @@ public:
     void solve(double* b) const;     // after factor()
     size_t dropped() const { return dropped_; }
     size_t storage() const { return a_.size(); }
+    // this += o, elementwise; o must share this envelope (init from the same first)
+    void accumulate(const Skyline& o) {
+        for (size_t k = 0; k < a_.size(); ++k) a_[k] += o.a_[k];
+        dropped_ += o.dropped_;
+    }
 
 private:
     std::vector<int> first_;

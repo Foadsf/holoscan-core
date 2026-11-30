@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- The pose stages run in parallel and on the fast cores. On the SM-N950F, the on-phone reconstruction of scan 123348 (measured profile, GPU depth) takes 140 s, down from 283 s in 0.4.1; the pose stages take 97 s (tracks 21.5, init 25.0, BA 26.0, VI-BA 22.5). The output is the same: the result does not depend on the thread count, and host outputs are byte-identical between 1 and 8 threads.
+  - Schur elimination: 16 fixed track partitions, each with its own reduced matrix, summed in partition order.
+  - Skyline Cholesky: blocks of 32 rows, the rows inside a block against earlier blocks in parallel. Bit-identical to the plain row loop.
+  - Jacobian and residuals: one task per observation. The finite-difference Jacobian no longer copies the whole state per perturbation; it perturbs the gyro bias and time offset in place.
+  - Initialisation: the smallest-eigenvector solve back-substitutes all columns at once, row by row, instead of one column at a time down the skyline (which missed the cache on every row). Before this, the eigen solve was 29.9 s of the host's init stage.
+  - Tracker: image pyramid, Scharr gradients and the corner score run row-parallel.
+- Big-core pinning. On a big.LITTLE CPU the reconstruction pins itself (and the workers it starts) to all but the slowest core tier, read from `cpu_capacity`, else `cpuinfo_max_freq`, and restores the old mask afterwards. Only applied when at least 4 cores remain; `HOLOSCAN_CORE_AFFINITY=0` turns it off. Frequency understates the gap: the SM-N950F's Cortex-A53s run at 73 % of the big cores' clock but were 3.5x slower here. Pose stages on the SM-N950F, CLI on scan 123348: 152 s on all 8 cores, 117 s on the 4 big ones, 414 s on the 4 little ones. In the app, 105 s unpinned and 97 s pinned.
+- `recon.json` gains `stage_ms` (wall time per stage), `threads` and `big_cores_pinned`.
+- Test: `test_parallel` checks the blocked Cholesky against the row loop entry for entry, and the core choice on Note8, tri-cluster, homogeneous and 2-big layouts. Its negative control (`--reorder`, a reference that sums in reverse) must fail, which shows the check can see a summation-order change. Twin seeds 7, 11 and 23 pass all six gates.
+
+Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
+
 ## 0.4.1 (2026-11-30)
 
 - On-device reconstruction now uses the measured lens profile when one ships for the phone model (`profiles/<model>-measured.json`, else `<model>.json`). For the SM-N950F this replaces the pinhole profile. On scan 123348, reconstructed on the phone with the measured profile:
