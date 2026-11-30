@@ -55,6 +55,7 @@ public class ScanActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status, hud;
     private TextureView previewView;
+    private android.widget.ImageView mirrorView;
     private WebView web;
     private final ExecutorService reconExec = Executors.newSingleThreadExecutor();
     private volatile ScanRunner running;
@@ -290,6 +291,7 @@ public class ScanActivity extends Activity {
 
     private final Runnable hudTick = new Runnable() {
         @Override public void run() {
+            updateMirror();
             if (web != null) {
                 web.evaluateJavascript("window.holoscan_core&&window.holoscan_core.onTelemetry(" + telemetry() + ")", null);
             } else {
@@ -298,6 +300,21 @@ public class ScanActivity extends Activity {
             ui.postDelayed(this, HUD_PERIOD_MS);
         }
     };
+
+    /** Shows the recorded frames while a scan runs on a camera that gives no preview stream (FramePairer.thumb). */
+    private void updateMirror() {
+        ScanRunner r = running;
+        CameraCapture cam = r == null ? null : r.live;
+        FramePairer fp = cam == null ? null : cam.pairer();
+        android.graphics.Bitmap b = fp == null || cam.previewActive() ? null : fp.thumb;
+        if (b != null) {
+            mirrorView.setImageBitmap(b);
+            mirrorView.setVisibility(View.VISIBLE);
+        } else if (r == null && mirrorView.getVisibility() != View.GONE) {
+            mirrorView.setImageBitmap(null);
+            mirrorView.setVisibility(View.GONE);
+        }
+    }
 
     /** The JSON the web UI's holoscan_core.onTelemetry() consumes (see assets/scanner_ui.html). */
     private String telemetry() {
@@ -676,6 +693,11 @@ public class ScanActivity extends Activity {
             @Override public void onSurfaceTextureUpdated(SurfaceTexture st) { }
         });
         frame.addView(previewView,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        mirrorView = new android.widget.ImageView(this);
+        mirrorView.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        mirrorView.setVisibility(View.GONE);
+        frame.addView(mirrorView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         web = createWebUi();
         if (web != null) {

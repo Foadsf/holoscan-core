@@ -32,6 +32,9 @@
   - `test_stereo` gains a test with the unrefined path as its negative control. With unbiased corners, the held-out single-pair board size is within −0.23..+0.02 %.
   - The tele's principal point is now held to 4× its reported standard error. A fixed 2 px failed at 3 px off with a std of 1.4 px: a narrow camera's principal point trades off against the rig rotation.
 
+- Live view while recording a camera with no preview stream. The camera-2 stereo bridge configures a single stream, so headless and camera-2 scans used to record blind: the first hand-held calibration attempt had the board in view for only 5 of 45 s. The app now shows the frames it records, downscaled and upright, at about 5 fps. For the stereo stream that is wide on top and tele below. Checked on the SM-N950F with a screenshot during a camera-2 scan.
+- Stereo needs a camera-service restart before each session (rooted SM-N950F, android-instruments' shim). Only the first camera-2 session after `setprop ctl.restart vendor.camera-provider-2-5; setprop ctl.restart cameraserver` gets pairs. In later sessions the HAL rejects the dual-mode zoom (`zoom=301 -22`), Samsung's fusion gets the wide image only, and the scan records zero frames. Reproduced twice. The fix belongs in the shim (android-instruments).
+
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
 Not yet (cameras): no wide–tele calibration from the phone (it needs a hand-held scan around the board); `charuco_truth` still uses the unrefined detector (a uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run); reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 

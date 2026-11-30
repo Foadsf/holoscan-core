@@ -46,10 +46,22 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
      * the host's keyframe threshold (python/holoscan_core/blur.py BLUR_THRESHOLD_PX) so phone and host agree on "blurry".
      */
     static final float BLUR_PX_LIMIT = 1.0f;
+    /**
+     * On-screen mirror for sessions without a preview stream (the camera-2 stereo bridge configures one stream
+     * only): a ~360 px grey copy of the latest frame, turned upright, about 5 per second. Camera thread writes,
+     * UI thread reads.
+     */
+    volatile boolean mirror;
+    volatile android.graphics.Bitmap thumb;
+    private static final long THUMB_PERIOD_NS = 180_000_000L;
+    private long lastThumbNs;
+    private final int sensorDeg;
 
     FramePairer(CameraCharacteristics chars, int width, int height) {
         this.width = width;
         this.height = height;
+        Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        sensorDeg = so == null ? 90 : so;
         Integer ts = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
         timestampSource = ts != null && ts == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME ? 1 : 0;
         Rect pre = Build.VERSION.SDK_INT >= 23
@@ -180,6 +192,14 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
 
     private void emit(Image img, TotalCaptureResult r) {
         try {
+            if (mirror) {
+                long now = System.nanoTime();
+                if (now - lastThumbNs > THUMB_PERIOD_NS) {
+                    lastThumbNs = now;
+                    Image.Plane p = img.getPlanes()[0];
+                    thumb = thumbnail(p.getBuffer(), p.getRowStride(), p.getPixelStride());
+                }
+            }
             if (!recording) return;
             Image.Plane y = img.getPlanes()[0];
             FrameHeader h = header(r, img.getTimestamp());
@@ -189,6 +209,30 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         } finally {
             img.close();
         }
+    }
+
+    /** Every step-th luma pixel (absolute reads, the buffer position is untouched), rotated by the sensor orientation. */
+    private android.graphics.Bitmap thumbnail(java.nio.ByteBuffer buf, int rowStride, int pixelStride) {
+        int step = Math.max(1, width / 360);
+        int tw = width / step, th = height / step;
+        boolean swap = sensorDeg % 180 != 0;
+        int ow = swap ? th : tw, oh = swap ? tw : th;
+        int[] px = new int[ow * oh];
+        for (int j = 0; j < th; j++) {
+            int row = j * step * rowStride;
+            for (int i = 0; i < tw; i++) {
+                int v = buf.get(row + i * step * pixelStride) & 0xff;
+                int x, yy;
+                switch (sensorDeg) {
+                    case 90: x = th - 1 - j; yy = i; break;
+                    case 180: x = tw - 1 - i; yy = th - 1 - j; break;
+                    case 270: x = j; yy = tw - 1 - i; break;
+                    default: x = i; yy = j;
+                }
+                px[yy * ow + x] = 0xff000000 | (v << 16) | (v << 8) | v;
+            }
+        }
+        return android.graphics.Bitmap.createBitmap(px, ow, oh, android.graphics.Bitmap.Config.ARGB_8888);
     }
 
     private FrameHeader header(TotalCaptureResult r, long imageTs) {

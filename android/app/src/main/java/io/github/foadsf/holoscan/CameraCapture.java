@@ -169,6 +169,7 @@ final class CameraCapture {
         if (ok) {
             size = s;
             previewActive = withPreview;
+            pairer.mirror = !withPreview; // no preview stream: show the recorded frames instead
         }
         return ok;
     }
