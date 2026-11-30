@@ -46,6 +46,15 @@ struct ReconOptions {
     double marker_size_m = 0.060;     // black edge
     bool marker_apply = true;         // rescale poses, points and mesh; false: only report the IMU/marker ratio
     int marker_max_frames = 60;       // frames searched, spread over the scan (sharp ones only)
+    // Wide | tele stereo captures (camera 2 with the android-instruments stereo shim, stereo.hpp). "auto": a capture
+    // whose frames carry the pair header is reconstructed on the wide half with the profile's "2.wide" lens, and the
+    // metric scale is measured from the tele half and the rig (profile "2.tele", "2.tele_from_2.wide"); "off": not.
+    std::string stereo = "auto";
+    bool stereo_apply = true;         // rescale poses, points and mesh; false: only report the IMU/stereo ratio
+    int stereo_max_frames = 40;       // synchronous, sharp pairs searched, spread over the scan
+    double stereo_max_offset_us = 500;  // |tele_ts - wide_ts| of a usable pair
+    double stereo_depth_min_m = 0.15;  // absolute depth searched along each wide ray (not relative to the IMU scale)
+    double stereo_depth_max_m = 3.0;
 };
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
@@ -76,6 +85,8 @@ struct PoseEstimate {
     std::string info_json = "{}";    // linear_init ... warnings (recon_summary's **pr.info)
     double scale_fix = 1.0;          // applied marker factor: also scales intra (accelerometer) displacements
     std::string marker_json;         // "marker_scale" object; empty when the marker stage did not run
+    std::string stereo_json;         // "stereo_scale" object; empty when the capture is not a stereo stream
+    std::string scale_source = "imu";  // which scale the outputs are in: imu, stereo or marker
 
     // Camera-to-world rotation (row-major) and centre for rows [0, height) of a frame (rolling shutter).
     void pose_at_rows(int frame, std::vector<double>* R9, std::vector<double>* C3) const;
@@ -90,6 +101,18 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
 // Marker scale stage (opt.marker_*): searches frames for the markers, triangulates them and, with marker_apply,
 // rescales pr (p_wc, points_w, scale_fix). Sets pr->marker_json. Returns true when a marker gave a scale.
 bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const ReconLog& log = nullptr);
+
+// Stereo preparation (opt->stereo): when the capture's frames carry the wide | tele pair header, narrows them in
+// place to the wide half (row 0 replaced by row 1), records the tele half and pair sync per frame, and points the
+// profile's camera entry at "2.wide". *json is empty for a non-stereo capture. Fails for a stereo capture without
+// a stereo profile.
+bool prepare_stereo(CaptureFile* cap, ReconOptions* opt, std::string* json, std::string* error,
+                    const ReconLog& log = nullptr);
+
+// Stereo scale stage: on synchronous, sharp pairs, each reconstructed point is searched along the tele's epipolar
+// line (stereo_point_scales); factor = median. With stereo_apply, rescales pr. Sets pr->stereo_json.
+bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const std::string& prep_json,
+                  const ReconLog& log = nullptr);
 
 // Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object.
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,

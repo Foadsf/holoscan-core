@@ -4,6 +4,9 @@
 //                       [--marker-ids 0,3] [--marker-report-only]] [--quiet]
 // --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
 // --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
+// A wide | tele stereo capture (camera 2 with the stereo shim) needs a stereo profile (profiles/sm-n950f-stereo.json):
+// it is reconstructed on the wide half and scaled by the tele pairs; --stereo off skips that, --stereo-report-only
+// keeps the IMU scale and reports the stereo/IMU ratio.
 // --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
@@ -28,7 +31,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
                      "[--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
-                     "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--quiet]\n");
+                     "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
+                     "[--stereo-report-only] [--stereo-frames N] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -65,6 +69,12 @@ int main(int argc, char** argv) {
             for (std::string tok; std::getline(ids, tok, ',');) opt.marker_ids.push_back(std::atoi(tok.c_str()));
         } else if (a == "--marker-report-only") {
             opt.marker_apply = false;
+        } else if (a == "--stereo" && i + 1 < argc) {
+            opt.stereo = argv[++i];
+        } else if (a == "--stereo-report-only") {
+            opt.stereo_apply = false;
+        } else if (a == "--stereo-frames" && i + 1 < argc) {
+            opt.stereo_max_frames = std::atoi(argv[++i]);
         } else if (a == "--quiet") {
             quiet = true;
         } else {

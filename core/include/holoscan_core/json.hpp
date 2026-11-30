@@ -31,6 +31,8 @@ public:
     bool has(const std::string& key) const { return type_ == Object && obj_.count(key) != 0; }
     const std::map<std::string, Json>& items() const { return obj_; }
     std::vector<double> numbers() const;  // array of numbers
+    // A copy of this object (an empty object when this is not one) with key set to value.
+    Json with(const std::string& key, const Json& value) const;
 
 private:
     Type type_ = Null;

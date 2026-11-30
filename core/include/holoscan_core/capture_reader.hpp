@@ -18,6 +18,11 @@ struct CaptureFrame {
     std::string camera_id;
     FrameHeaderV1 header;
     const uint8_t* pixels = nullptr;  // row_stride * height bytes (Y8), inside CaptureFile::bytes
+    // Wide | tele stereo frames (recon's stereo preparation): pixels/width/height then describe the wide half and
+    // tele the tele half (same size and stride); stereo_pair_ok marks a synchronous pair with both images fresh.
+    const uint8_t* tele = nullptr;
+    double stereo_offset_us = 0;
+    bool stereo_pair_ok = false;
 };
 
 struct SensorSample {

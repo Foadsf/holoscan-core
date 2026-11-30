@@ -14,7 +14,10 @@
 #include <system_error>
 #include <thread>
 
+#include <cstring>
+
 #include "holoscan_core/marker.hpp"
+#include "holoscan_core/stereo.hpp"
 #include "parallel.hpp"
 
 namespace holoscan_core {
@@ -676,8 +679,10 @@ bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
                     std::to_string(factors.size()) + ", \"stage_ms\": " + json_num(ms);
     if (factor > 0) {
         // the IMU scale's error against the marker; the 5 % gate is the project's scale gate
+        // the error of the scale the reconstruction was in (relative_to: imu, or stereo when that was applied)
         const double imu_err = 1.0 / factor - 1.0;
-        j += ", \"factor\": " + json_num(factor) + ", \"imu_scale_error_pct\": " + json_num(100 * imu_err) +
+        j += ", \"factor\": " + json_num(factor) + ", \"relative_to\": " + json_quote(pr->scale_source) +
+             ", \"imu_scale_error_pct\": " + json_num(100 * imu_err) +
              ", \"imu_within_5pct\": " + jbool(std::fabs(imu_err) < 0.05);
         if (factors.size() > 1) {
             std::vector<double> dev;
@@ -692,10 +697,204 @@ bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
                   frames_with, static_cast<int>(frames.size()), opt.marker_dict.c_str(), n_det,
                   static_cast<int>(factors.size()), static_cast<int>(est.size()), factor,
                   apply ? " applied" : "", ms));
-    if (!apply) return factor > 0;
+    if (!apply) return factor != 0;
     for (V3& p : pr->p_wc) p = factor * p;
     for (V3& X : pr->points_w) X = factor * X;
     pr->scale_fix *= factor;
+    pr->scale_source = "marker";
+    return true;
+}
+
+bool prepare_stereo(CaptureFile* cap, ReconOptions* o, std::string* json, std::string* error, const ReconLog& log) {
+    json->clear();
+    if (o->stereo == "off" || cap->frames.empty()) return true;
+    const std::string cam = o->camera_id.empty() ? cap->frames[0].camera_id : o->camera_id;
+    const CaptureFrame* first = nullptr;
+    for (const auto& f : cap->frames)
+        if (f.camera_id == cam) {
+            first = &f;
+            break;
+        }
+    StereoPairHeader h;
+    if (!first || !first->pixels || first->header.pixel_format != kPixY8 ||
+        !decode_stereo_header(first->pixels, first->header.row_stride, &h))
+        return true;  // not a stereo stream
+    const Json& wide = o->profile["cameras"]["2.wide"];
+    if (!wide.is_object() || !o->profile["cameras"]["2.tele"].is_object() ||
+        !o->profile["extrinsics"]["2.tele_from_2.wide"].is_object()) {
+        *error = "this capture is a wide | tele stereo stream (camera 2 with the stereo shim): reconstruct it with a "
+                 "stereo profile (cameras 2.wide, 2.tele, extrinsics 2.tele_from_2.wide), e.g. "
+                 "profiles/sm-n950f-stereo.json";
+        return false;
+    }
+    if (h.half_w == 0 || h.half_h == 0 || 2u * h.half_w > first->header.width || h.half_h > first->header.height) {
+        *error = fmt("stereo header: halves %dx%d do not fit the %ux%u frame", h.half_w, h.half_h, first->header.width,
+                     first->header.height);
+        return false;
+    }
+    int n = 0, bad = 0, synced = 0;
+    std::vector<double> offs;
+    const uint32_t full_w = first->header.width;  // first is narrowed in the loop
+    for (auto& f : cap->frames) {
+        if (f.camera_id != cam || !f.pixels) continue;
+        ++n;
+        StereoPairHeader fh;
+        const bool ok = decode_stereo_header(f.pixels, f.header.row_stride, &fh) && fh.half_w == h.half_w &&
+                        fh.half_h == h.half_h && f.header.width == full_w;
+        if (ok) {
+            // the header occupies row 0 of the wide half: replace that row by row 1
+            uint8_t* px = cap->bytes.data() + (f.pixels - cap->bytes.data());
+            std::memcpy(px, px + f.header.row_stride, h.half_w);
+            offs.push_back(fh.offset_us());
+        } else {
+            ++bad;
+        }
+        f.tele = f.pixels + h.half_w;
+        f.header.width = h.half_w;
+        f.header.height = h.half_h;
+        f.header.flags &= ~kFlagIntrinsicsFromCalibration;  // per-frame intrinsics describe the whole frame
+        f.header.fx = f.header.fy = f.header.cx = f.header.cy = 0;
+        f.stereo_offset_us = ok ? fh.offset_us() : NAN;
+        f.stereo_pair_ok = ok && fh.both_fresh() && std::fabs(fh.offset_us()) <= o->stereo_max_offset_us;
+        synced += f.stereo_pair_ok;
+    }
+    // the stream's camera id resolves to the wide half's lens; the camera-2 device metadata (distortion) is the
+    // logical camera's, not the wide half's, so it is dropped
+    o->profile = o->profile.with("cameras", o->profile["cameras"].with(cam, wide));
+    const Json& devcam = cap->device["cameras"][cam];
+    if (devcam.has("lens_distortion"))
+        cap->device = cap->device.with("cameras", cap->device["cameras"].with(cam, devcam.with("lens_distortion", Json())));
+    std::sort(offs.begin(), offs.end());
+    *json = "{\"half\": [" + std::to_string(h.half_w) + ", " + std::to_string(h.half_h) + "], \"wide_crop_origin\": [" +
+            std::to_string(h.wide_x) + ", " + std::to_string(h.wide_y) + "], \"tele_crop_origin\": [" +
+            std::to_string(h.tele_x) + ", " + std::to_string(h.tele_y) + "], \"frames\": " + std::to_string(n) +
+            ", \"bad_header\": " + std::to_string(bad) + ", \"synchronous_pairs\": " + std::to_string(synced) +
+            ", \"max_offset_us\": " + json_num(o->stereo_max_offset_us) + ", \"offset_us_median\": " +
+            json_num(offs.empty() ? NAN : offs[offs.size() / 2]) + "}";
+    emit(log, fmt("stereo: wide | tele stream, reconstructing on the %dx%d wide half; %d of %d pairs synchronous "
+                  "(|offset| <= %.0f us), %d bad headers",
+                  h.half_w, h.half_h, synced, n, o->stereo_max_offset_us, bad));
+    return true;
+}
+
+bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const std::string& prep_json,
+                  const ReconLog& log) {
+    pr->stereo_json.clear();
+    if (prep_json.empty()) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    StereoRig rig;
+    std::string err;
+    if (!stereo_rig_from_profile(opt.profile, &rig, &err)) {
+        pr->stereo_json = "{\"stream\": " + prep_json + ", \"error\": " + json_quote(err) + "}";
+        emit(log, "stereo scale: " + err);
+        return false;
+    }
+    const int n = static_cast<int>(pr->p_wc.size());
+    std::vector<int> cand;
+    for (int i = 0; i < n && i < static_cast<int>(cap.frames.size()); ++i)
+        if (cap.frames[i].stereo_pair_ok && cap.frames[i].tele &&
+            (pr->blur_px.empty() || pr->blur_px[i] <= kBlurThresholdPx))
+            cand.push_back(i);
+    std::vector<int> frames;
+    const int want = std::max(1, opt.stereo_max_frames);
+    if (static_cast<int>(cand.size()) <= want) {
+        frames = cand;
+    } else {
+        for (int k = 0; k < want; ++k) frames.push_back(cand[static_cast<size_t>(k) * cand.size() / want]);
+    }
+    // Absolute depth search along each wide ray, independent of the IMU scale (which can be off by tens of percent,
+    // or have the wrong sign on a scan with little translation): point factor = stereo depth / current depth.
+    const double s_lo = opt.stereo_depth_min_m, s_hi = opt.stereo_depth_max_m;
+    const Intrinsics& K = pr->K;
+    std::vector<double> all, per_frame;
+    int tried = 0;
+    std::vector<double> R9, C3;
+    for (int i : frames) {
+        const CaptureFrame& f = cap.frames[i];
+        const int w = static_cast<int>(f.header.width), hh = static_cast<int>(f.header.height);
+        const int stride = static_cast<int>(f.header.row_stride);
+        pr->pose_at_rows(i, &R9, &C3);
+        const int rows = static_cast<int>(C3.size() / 3);
+        const M3 Rt = transpose(pr->R_wc[i]);
+        std::vector<V3> Xc;
+        for (const V3& X : pr->points_w) {
+            V3 x = Rt * (X - pr->p_wc[i]);
+            if (std::fabs(x[2]) <= 1e-9) continue;
+            int row = static_cast<int>(std::lround(K.fy * x[1] / x[2] + K.cy));
+            if (row < 0 || row >= rows) continue;
+            // the point's own row rotation (rolling shutter) about the frame's anchor centre: the row centres add
+            // metric accelerometer displacements, which do not match positions in a wrong IMU scale; the centre's
+            // motion within a frame (~1 mm at 0.5 m) is random noise on the factor, the rotation is not
+            const M3 Rr{{R9[9 * row], R9[9 * row + 3], R9[9 * row + 6], R9[9 * row + 1], R9[9 * row + 4],
+                         R9[9 * row + 7], R9[9 * row + 2], R9[9 * row + 5], R9[9 * row + 8]}};
+            x = Rr * (X - pr->p_wc[i]);
+            if (std::fabs(x[2]) <= 1e-9) continue;
+            const double u = K.fx * x[0] / x[2] + K.cx, v = K.fy * x[1] / x[2] + K.cy;
+            if (u < 16 || v < 16 || u > w - 17 || v > hh - 17) continue;
+            Xc.push_back(x);
+        }
+        // a negative scale puts every point behind the camera: the ray is the same, the factor negative
+        int behind = 0;
+        for (const V3& x : Xc) behind += x[2] < 0;
+        const double sg = 2 * behind > static_cast<int>(Xc.size()) ? -1.0 : 1.0;
+        std::vector<V3> Xn;
+        std::vector<double> z;
+        for (const V3& x : Xc)
+            if (sg * x[2] > 0) {
+                Xn.push_back((1.0 / x[2]) * x);  // unit depth: the searched "scale" is the depth in metres
+                z.push_back(x[2]);
+            }
+        if (Xn.size() > 600) {  // spread, deterministic
+            std::vector<V3> sub;
+            std::vector<double> zs;
+            for (size_t k = 0; k < 600; ++k) {
+                sub.push_back(Xn[k * Xn.size() / 600]);
+                zs.push_back(z[k * z.size() / 600]);
+            }
+            Xn.swap(sub);
+            z.swap(zs);
+        }
+        tried += static_cast<int>(Xn.size());
+        const GrayImage gw{f.pixels, w, hh, stride}, gt{f.tele, w, hh, stride};
+        std::vector<double> s;
+        const std::vector<StereoPointScale> res = stereo_point_scales(gw, K, gt, rig, Xn, s_lo, s_hi);
+        for (size_t k = 0; k < res.size(); ++k)
+            if (res[k].ok) s.push_back(res[k].s / z[k]);
+        all.insert(all.end(), s.begin(), s.end());
+        if (s.size() >= 10) per_frame.push_back(median(s));
+    }
+    const bool enough = all.size() >= 30 && per_frame.size() >= 3;
+    const double factor = enough ? median(all) : 0.0;
+    double mad = NAN;
+    if (per_frame.size() > 1 && factor != 0) {
+        std::vector<double> dev;
+        for (double v : per_frame) dev.push_back(std::fabs(v - factor));
+        mad = median(dev);
+    }
+    const bool apply = opt.stereo_apply && factor != 0;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::string j = "{\"stream\": " + prep_json + ", \"rig\": " + json_quote(rig.source) + ", \"baseline_mm\": " +
+                    json_num(1000 * norm(rig.t)) + ", \"frames_searched\": " + std::to_string(frames.size()) +
+                    ", \"frames_with_10_matches\": " + std::to_string(per_frame.size()) + ", \"points_tried\": " +
+                    std::to_string(tried) + ", \"points_matched\": " + std::to_string(all.size()) +
+                    ", \"search\": [" + json_num(s_lo) + ", " + json_num(s_hi) + "], \"stage_ms\": " + json_num(ms);
+    if (factor != 0) {
+        const double imu_err = 1.0 / factor - 1.0;
+        j += ", \"factor\": " + json_num(factor) + ", \"factor_frame_mad\": " + json_num(mad) +
+             ", \"imu_scale_error_pct\": " + json_num(100 * imu_err) + ", \"imu_within_5pct\": " +
+             jbool(std::fabs(imu_err) < 0.05);
+    } else {
+        j += ", \"error\": " + json_quote("too few matched points (need 30 over 3 frames)");
+    }
+    j += ", \"applied\": " + jbool(apply) + "}";
+    pr->stereo_json = j;
+    emit(log, fmt("stereo scale: %zu frames, %zu of %d points matched, factor %.4f (frame MAD %.4f)%s (%.0f ms)",
+                  frames.size(), all.size(), tried, factor, mad, apply ? " applied" : "", ms));
+    if (!apply) return factor != 0;
+    for (V3& p : pr->p_wc) p = factor * p;
+    for (V3& X : pr->points_w) X = factor * X;
+    pr->scale_fix *= factor;
+    pr->scale_source = "stereo";
     return true;
 }
 
@@ -976,11 +1175,20 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
         return false;
     }
     report(progress, "load", 1.0);
+    // a wide | tele stereo stream reconstructs on the wide half; o carries the profile view for it
+    ReconOptions o = opt;
+    std::string stereo_prep;
+    if (!prepare_stereo(&cap, &o, &stereo_prep, error, log)) return false;
     PoseEstimate pr;
-    if (!estimate_poses(&cap, opt, &pr, error, log, progress, cancel)) return false;
-    if (!opt.marker_dict.empty()) {
+    if (!estimate_poses(&cap, o, &pr, error, log, progress, cancel)) return false;
+    if (!stereo_prep.empty()) {
+        report(progress, "stereo", 0.0);
+        stereo_scale(cap, &pr, o, stereo_prep, log);
+        report(progress, "stereo", 1.0);
+    }
+    if (!o.marker_dict.empty()) {
         report(progress, "marker", 0.0);
-        marker_scale(cap, &pr, opt, log);
+        marker_scale(cap, &pr, o, log);
         report(progress, "marker", 1.0);
     }
     if (!write_tum(join(out_dir, "trajectory.tum"), pr.anchor_ns, pr.R_wc, pr.p_wc)) {
@@ -1007,11 +1215,12 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
                     json_num(pr.scale.residual_rms_m) + ",\n  \"path_length_m\": " + json_num(path) + ",\n  " +
                     strip_braces(pr.info_json) + ",\n  \"engine\": \"holoscan_core native (C++)\"";
     // "scale" stays the IMU estimate; scale_source says which one the outputs are in
+    if (!pr.stereo_json.empty()) s += ",\n  \"stereo_scale\": " + pr.stereo_json;
     if (!pr.marker_json.empty()) s += ",\n  \"marker_scale\": " + pr.marker_json;
-    s += ",\n  \"scale_source\": " + json_quote(pr.scale_fix != 1.0 ? "marker" : "imu");
-    if (opt.dense) {
+    s += ",\n  \"scale_source\": " + json_quote(pr.scale_source);
+    if (o.dense) {
         std::string dj;
-        if (!reconstruct_dense(cap, pr, out_dir, opt, &dj, out ? &out->mesh : nullptr, error, log, progress, cancel))
+        if (!reconstruct_dense(cap, pr, out_dir, o, &dj, out ? &out->mesh : nullptr, error, log, progress, cancel))
             return false;
         s += ",\n  \"dense\": " + dj;
         const Json d = Json::parse(dj);

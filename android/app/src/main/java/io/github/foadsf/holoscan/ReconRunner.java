@@ -22,7 +22,7 @@ import java.util.Locale;
  * share of the RAM the system reports as available.
  */
 final class ReconRunner implements NativeCapture.ReconListener {
-    /** UI stage ids (assets/scanner_ui.html STAGES); the core's "scale" step is folded into "viba". */
+    /** UI stage ids (assets/scanner_ui.html STAGES); the core's "scale", "stereo" and "marker" steps fold into "viba". */
     static final String[] STAGES = {"load", "gyro", "tracks", "init", "ba", "viba", "depth", "fusion", "mesh", "export"};
     /** Rough share of the wall time per stage (twin captures on a laptop), for one overall progress bar. */
     private static final double[] WEIGHTS = {2, 1, 14, 10, 18, 9, 43, 1, 1, 1};
@@ -65,6 +65,33 @@ final class ReconRunner implements NativeCapture.ReconListener {
         return bundledProfile(ctx, model + "-measured").isEmpty() ? model : model + "-measured";
     }
 
+    /**
+     * Adds the bundled <model>-stereo profile's cameras ("2.wide", "2.tele") and extrinsics to a profile, so a wide |
+     * tele stereo capture (camera 2 with the android-instruments stereo shim) gets the half-image lenses and the rig
+     * while every other camera keeps the profile's own entries. Unchanged when there is no stereo profile.
+     */
+    String withStereo(String profile, String model) {
+        String st = bundledProfile(ctx, model + "-stereo");
+        if (st.isEmpty()) return profile;
+        try {
+            JSONObject p = new JSONObject(profile), s = new JSONObject(st);
+            for (String sec : new String[] {"cameras", "extrinsics"}) {
+                JSONObject from = s.optJSONObject(sec);
+                if (from == null) continue;
+                JSONObject to = p.optJSONObject(sec);
+                if (to == null) p.put(sec, to = new JSONObject());
+                for (java.util.Iterator<String> it = from.keys(); it.hasNext();) {
+                    String k = it.next();
+                    if (!to.has(k)) to.put(k, from.get(k));
+                }
+            }
+            return p.toString();
+        } catch (org.json.JSONException e) {
+            warnings.put("stereo profile ignored: " + e);
+            return profile;
+        }
+    }
+
     /** Bundled rig profile for this phone (see defaultProfileName), or "" if none. */
     static String bundledProfile(Context ctx) {
         return bundledProfile(ctx, defaultProfileName(ctx));
@@ -98,6 +125,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
         JSONObject done = new JSONObject();
         String model = profileName != null ? profileName : defaultProfileName(ctx);
         String profile = bundledProfile(ctx, model);
+        if (profileName == null && !profile.isEmpty()) profile = withStereo(profile, Build.MODEL == null ? "" : Build.MODEL);
         if (profile.isEmpty() && profileName == null) {
             warnings.put("no bundled rig profile for " + Build.MODEL + ": intrinsics from the capture metadata or a spec-sheet estimate");
         } else if (!profile.isEmpty()) {
@@ -229,7 +257,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
     // ---- NativeCapture.ReconListener (called on the reconstruct() thread; blocking here pauses the pipeline)
 
     @Override public void onProgress(String stage, double f) {
-        int i = indexOf("scale".equals(stage) || "marker".equals(stage) ? "viba" : stage);
+        int i = indexOf("scale".equals(stage) || "marker".equals(stage) || "stereo".equals(stage) ? "viba" : stage);
         if (i < 0) return;
         long now = SystemClock.elapsedRealtime();
         if (i != current) {

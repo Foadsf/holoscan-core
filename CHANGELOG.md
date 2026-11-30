@@ -54,11 +54,31 @@
   - **Tele:** fx 2154; magnification 1.895.
   - **Held-out check:** single-pair board size +1.05 / +1.40 % median on 86 stcal4 pairs the fit did not use.
   - **Spread:** three fits on different subsets give 11.0–11.4 mm across the axis, −0.2..+4.5 mm along it, and tele fx 2144–2162. The profile records this spread next to the formal errors.
-  - Not yet used by any reconstruction.
+  - Used by the reconstruction's stereo scale stage (below). The app merges its `2.wide`, `2.tele` and rig entries into the phone's measured profile, so camera-0 and camera-2 scans run with the same profile.
+- Reconstruction uses the tele half. A capture whose frames carry the stereo pair header is reconstructed on the 720×1080 wide half with the `2.wide` lens. A new stereo scale stage runs after the pose stage, on up to 40 sharp, synchronous pairs (|tele − wide| ≤ 500 µs) spread over the scan:
+  - Each reconstructed point is searched along its tele epipolar line over absolute depths of 0.15–3 m. The wide 9×9 patch is mapped fronto-parallel into the tele and scored by NCC. A match needs NCC ≥ 0.8, a single peak lobe at most 4 tele px wide, and nothing else along the line within 0.05 of the peak.
+  - Point factor = stereo depth / reconstructed depth; the factor is the median over all matched points. The search does not depend on the IMU scale, so a scan whose IMU scale collapsed (or flipped sign) still gets a factor.
+  - It replaces the IMU scale unless `--stereo-report-only` is given. A printed marker, when present, still has the last word. `recon.json` gains `stereo_scale` (points matched, factor, per-frame MAD, the IMU scale error it implies) and `scale_source` (imu, stereo or marker). New `holoscan_recon` options are `--stereo auto|off`, `--stereo-report-only` and `--stereo-frames N`.
+  - `test_stereo` (C++) renders a textured, tilted plane through both lens models and the rig: 113 of 117 points match, median factor 1.06999 for a true 1.07. A flat tele matches nothing. A 2 % wrong baseline fails the check (`test_stereo_negative`).
+- New `holoscan_stereo_depth` (raw stereo depths of a capture on a pixel grid, no reconstruction) and `python -m holoscan_core.stereo_depth_truth`. The latter compares those depths with the depth of the ChArUco board plane from PnP along the same rays, so the stereo is checked apart from the pose stage. Tested on a synthetic capture with a +3 % depth bias and with none.
+- **Stereo depths on the phone are metric to about 2 %:**
+  - st3, 13 pairs at 370 mm, 3615 depths on the board: −1.84 % (frame medians 95 % −2.09..−1.57).
+  - stcal4, 34 pairs at 502–763 mm, 7895 depths: −1.11 % (95 % −1.81..−0.21).
+  - Both are inside the 5 % gate. Both read slightly short, while the held-out triangulated board size of the profile fit read +1.05/+1.40 %. The rig is still provisional.
+- **The scale applied to a whole reconstruction is only as good as the pose stage:**
+  - st3: the camera barely moved (2 mm span). The IMU scale is 57.5 % low by stereo, with frames agreeing within 0.6 % MAD. The weak path truth says 63 % low (95 % 55–69 %).
+  - stcal4: the IMU scale collapsed to about 0 (the camera mostly held still at the board). Stereo matched 5801 points, but the per-frame factors scatter by 17 % MAD. With the factor applied, ChArUco path truth reads +24.5 % with a 29 mm RMS residual over a 363 mm span: the pose stage's own geometry is distorted there, and one factor cannot fix that.
+- Fixed: the native capture reader read the file size with `ftell` (32-bit `long` on Windows), so captures above 2 GiB (a 60 s 1440×1080 stereo scan is 2.8 GB) failed to load on the host. Android arm64 was not affected.
+- `charuco_truth` handles stereo captures: it splits the frames and uses the `2.wide` lens, and takes the readout from the profile when the stream reports no skew.
 - Hand-held "still" is not still. In the stop-and-go scan the stillest 10 % of frames are at 0.032 rad/s, and the pauses between moves sit at 0.07–0.1 rad/s, which is 2–4 px of rolling-shutter skew over a 30 ms readout. Only the first ~8 s and the last ~5 s held below 0.035 rad/s. The scanner HUD shows |ω| live, and a calibration hold should wait for it to drop below 0.02.
 
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
-Not yet (cameras): no wide–tele calibration from the phone (it needs a hand-held scan around the board); `charuco_truth` still uses the unrefined detector (a uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run); reconstruction does not use the tele half; stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
+Not yet (cameras):
+- The rig is provisional: the along-axis offset and the tele focal length are not pinned.
+- `charuco_truth` still uses the unrefined detector. A uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run.
+- The tele enters the reconstruction only as one scale factor, not as stereo constraints in the bundle adjustment or as dense stereo depth. Where the pose stage is distorted (stcal4), the factor cannot fix it.
+- The stereo stage is not yet run on the phone.
+- Stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
 ## 0.4.1 (2026-11-30)
 

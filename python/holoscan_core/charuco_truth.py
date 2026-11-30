@@ -67,10 +67,23 @@ def main(argv: list[str] | None = None) -> int:
     if len(tum) != len(cap.frames):
         print(f"trajectory has {len(tum)} rows for {len(cap.frames)} frames: rows must be one per frame", file=sys.stderr)
         return 2
+    prof = json.loads(a.profile.read_text())["cameras"]
+    key = a.camera
+    from .stereo import decode_pair_header, split_halves
+    if decode_pair_header(cap.frames[0].image[0]) is not None:
+        # a wide | tele stereo stream: the reconstruction ran on the wide half with the profile's "2.wide" lens
+        key = "2.wide"
+        for f in cap.frames:
+            h = decode_pair_header(f.image[0])
+            if h is not None:
+                f.image = split_halves(f.image, h)[0]
+            else:
+                f.image = f.image[:, : f.image.shape[1] // 2]
     H, W = cap.frames[0].image.shape[:2]
     rs = rec.get("rolling_shutter") or {}
-    skew_ms = (rs.get("crop_timing") or {}).get("stream_skew_ms") or cap.frames[0].header.rolling_shutter_skew_ns * 1e-6
-    K, dist = crop_intrinsics(json.loads(a.profile.read_text())["cameras"][a.camera], W, H)
+    skew_ms = ((rs.get("crop_timing") or {}).get("stream_skew_ms") or cap.frames[0].header.rolling_shutter_skew_ns * 1e-6
+               or prof[key].get("rolling_shutter_ms") or 0.0)
+    K, dist = crop_intrinsics(prof[key], W, H)
     nx, ny = (int(v) for v in a.squares.split("x"))
     board = cv2.aruco.CharucoBoard((nx, ny), a.square_mm / 1000, a.marker_mm / 1000,
                                    cv2.aruco.getPredefinedDictionary(DICTS[a.dict]))

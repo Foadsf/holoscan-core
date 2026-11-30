@@ -193,6 +193,13 @@ const Json& Json::operator[](const std::string& key) const {
     return it == obj_.end() ? null_json() : it->second;
 }
 
+Json Json::with(const std::string& key, const Json& value) const {
+    Json out = type_ == Object ? *this : Json();
+    out.type_ = Object;
+    out.obj_[key] = value;
+    return out;
+}
+
 std::vector<double> Json::numbers() const {
     std::vector<double> v;
     if (type_ == Array)

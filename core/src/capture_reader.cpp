@@ -88,9 +88,16 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
     };
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return fail("cannot open " + path);
-    std::fseek(f, 0, SEEK_END);
-    const long sz = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    // 64-bit size: long is 32 bits on Windows, and a 60 s 1440x1080 stereo scan is 2.8 GB
+#if defined(_WIN32)
+    _fseeki64(f, 0, SEEK_END);
+    const int64_t sz = _ftelli64(f);
+    _fseeki64(f, 0, SEEK_SET);
+#else
+    fseeko(f, 0, SEEK_END);
+    const int64_t sz = static_cast<int64_t>(ftello(f));
+    fseeko(f, 0, SEEK_SET);
+#endif
     if (sz <= 0) {
         std::fclose(f);
         return fail("empty file " + path);

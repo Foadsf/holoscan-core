@@ -1,4 +1,4 @@
-foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics test_marker test_parallel)
+foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics test_marker test_parallel test_stereo)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
@@ -13,6 +13,7 @@ add_test(NAME test_intrinsics_negative COMMAND test_intrinsics ${CMAKE_CURRENT_B
 add_test(NAME test_marker_negative COMMAND test_marker ${CMAKE_CURRENT_BINARY_DIR} --mirror)
 add_test(NAME test_marker_bias_negative COMMAND test_marker ${CMAKE_CURRENT_BINARY_DIR} --corner-bias)
 add_test(NAME test_parallel_negative COMMAND test_parallel ${CMAKE_CURRENT_BINARY_DIR} --reorder)
+add_test(NAME test_stereo_negative COMMAND test_stereo ${CMAKE_CURRENT_BINARY_DIR} --long-baseline)
 set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_sensing_negative
-                     test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative
+                     test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative test_stereo_negative
                      PROPERTIES WILL_FAIL TRUE)

@@ -21,7 +21,7 @@
     },
     "spread_between_fits": "three fits on different frame subsets: offset across the axis 11.0-11.4 mm, along the axis -0.2..+4.5 mm, tele fx 2144-2162 px, rotation 0.24-0.44 deg; the formal standard errors below understate this",
     "held_out_check": "board size from corners triangulated in single pairs not used by the fit (stcal4, 86 pairs at 0.5-0.7 m): median +1.05 / +1.40 %, IQR about -0.5..+2.5 %",
-    "use": "first estimate for using the tele half in reconstruction; not yet used by any reconstruction or gate"
+    "use": "the reconstruction's stereo scale stage (metric scale from the tele half); raw stereo depths against the ChArUco plane read -1.84 % (st3) and -1.11 % (stcal4)"
   },
   "cameras": {
     "2.wide": {
@@ -40,7 +40,8 @@
       ],
       "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
       "convention": "OpenCV (pixel centres at integer coordinates)",
-      "note": "held at sm-n950f-measured camera 0 (1440x1080 full stream) shifted by the crop origin (360, 0); not refitted"
+      "rolling_shutter_ms": 32.0,
+      "note": "held at sm-n950f-measured camera 0 (1440x1080 full stream) shifted by the crop origin (360, 0); not refitted. rolling_shutter_ms is camera 0's readout over its 1080 rows (the half keeps every row); the camera-2 stream reports no skew"
     },
     "2.tele": {
       "width": 720,

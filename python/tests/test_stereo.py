@@ -129,6 +129,30 @@ def scan(tmp_path_factory):
     return path, prof
 
 
+@pytest.mark.parametrize("bias", [1.03, 1.0])
+def test_stereo_depth_truth_measures_a_depth_bias(scan, tmp_path, capsys, bias):
+    """stereo_depth_truth recovers a known depth scale on board pixels (and 0 with none: the negative control)."""
+    from holoscan_core import stereo_depth_truth
+    path, _ = scan
+    poses = board_poses(20, np.random.default_rng(3))
+    d = _rays(WIDE_H, (HALF, H))
+    rows = []
+    for i in range(4, 20):
+        R, t = poses[i]
+        z = (R[:, 2] @ t) / (d @ R[:, 2])
+        for v in range(24, H - 24, 24):
+            for u in range(24, HALF - 24, 24):
+                rows.append((i, u, v, bias * z[v * HALF + u], 0.95))
+    csv = tmp_path / "d.csv"
+    np.savetxt(csv, np.array(rows), delimiter=",", header="frame,u,v,depth_m,ncc", comments="", fmt="%.6f")
+    prof = tmp_path / "p.json"
+    prof.write_text(json.dumps({"cameras": {"2.wide": dict(WIDE_H, width=HALF, height=H)}}))
+    assert stereo_depth_truth.main([str(path), str(csv), "--profile", str(prof), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["frames"] >= 12
+    assert abs(out["depth_scale_error_pct"] - 100 * (bias - 1)) < 0.3, out["depth_scale_error_pct"]
+
+
 def test_header_roundtrip_and_rejection():
     h = header(7, 123_456_789_000, 55_000)
     b = h.encode()
