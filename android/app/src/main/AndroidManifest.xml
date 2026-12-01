@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- API 31+: sensor rates above 200 Hz (normal permission, granted at install). -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <!-- ReconService: keeps a reconstruction in the foreground cpuset, CPU awake, when the phone locks. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -27,6 +33,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- mediaProcessing on API 35+, dataSync on API 34 (mediaProcessing does not exist there). -->
+        <service
+            android:name=".ReconService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
         <!-- Share sheet export of the app's own scan outputs: not exported, read access only via a granted URI. -->
         <provider
             android:name=".ExportProvider"

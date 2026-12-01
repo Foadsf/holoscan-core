@@ -150,7 +150,11 @@ public class ScanActivity extends Activity {
         if ("ui".equals(p.action)) {
             uiMode = true;
             if (Build.VERSION.SDK_INT >= 23 && !hasCamera()) {
-                requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA);
+                // API 33+: the reconstruction progress notification needs POST_NOTIFICATIONS to be visible (the
+                // foreground service runs either way); asked once, with the camera.
+                requestPermissions(Build.VERSION.SDK_INT >= 33
+                        ? new String[] {Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS}
+                        : new String[] {Manifest.permission.CAMERA}, REQ_CAMERA);
             }
             say("ready: hold the phone still at the start, then move slowly around the object");
         } else if ("reconstruct".equals(p.action)) {
@@ -520,6 +524,10 @@ public class ScanActivity extends Activity {
             }
             ahead = reconRuns.size();
             reconRuns.add(run);
+            // Held while the queue is non-empty, so a locked phone keeps the big cores (see ReconService). Started
+            // here, while the activity is in front, because API 31+ refuses foreground-service starts from the
+            // background. Inside the lock so a start cannot overtake the stop of the previous queue.
+            ReconService.begin(getApplicationContext(), ahead > 0 ? run + ": queued" : run + ": starting");
         }
         if (ahead > 0) {
             say("reconstruction " + run + " queued behind " + ahead);
@@ -539,6 +547,9 @@ public class ScanActivity extends Activity {
                             // progress still goes out without the queue fields
                         }
                         js("onReconProgress", p.toString());
+                        String msg = p.optString("message");
+                        ReconService.progress(getApplicationContext(), run + ": " + p.optString("stage")
+                                + (msg.isEmpty() ? "" : " (" + msg + ")"), p.optDouble("fraction", 0));
                     }
                 });
                 recon = rr;
@@ -549,6 +560,7 @@ public class ScanActivity extends Activity {
                 synchronized (reconRuns) {
                     reconRuns.remove(run);
                     waiting = reconRuns.size(); // none of these has started yet
+                    if (waiting == 0) ReconService.end(getApplicationContext());
                 }
                 if ("ok".equals(done.optString("status"))) lastReconDir = out.getName();
                 say("reconstruction " + run + " " + done.optString("status") + " " + done.optString("error"));
