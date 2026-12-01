@@ -51,10 +51,10 @@ def test_stl_matches_ply(tmp_path):
 
 
 def _tool():
-    if os.environ.get("HOLOSCAN_MESH_PRINT"):
-        return Path(os.environ["HOLOSCAN_MESH_PRINT"])
-    for d in (ROOT / "build" / "core", ROOT / "build" / "core" / "Release"):
-        for name in ("holoscan_mesh_print", "holoscan_mesh_print.exe"):
+    if os.environ.get("HOLOSCAN_STL_FROM_PLY"):
+        return Path(os.environ["HOLOSCAN_STL_FROM_PLY"])
+    for d in (ROOT / "build" / "core" / "tests", ROOT / "build" / "core" / "tests" / "Release"):
+        for name in ("stl_from_ply", "stl_from_ply.exe"):
             if (d / name).is_file():
                 return d / name
     return None
@@ -63,22 +63,19 @@ def _tool():
 def test_stl_same_bytes_as_core(tmp_path):
     exe = _tool()
     if exe is None:
-        pytest.skip("holoscan_mesh_print not built (cmake core) and HOLOSCAN_MESH_PRINT unset")
+        pytest.skip("core test helper stl_from_ply not built (cmake core) and HOLOSCAN_STL_FROM_PLY unset")
     rng = np.random.default_rng(3)
     V = rng.normal(scale=0.2, size=(200, 3)).astype(np.float32)
     F = rng.integers(0, 200, size=(500, 3)).astype(np.int32)
     F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
     write_ply(tmp_path / "r.ply", V, F)
     write_stl(tmp_path / "py.stl", V, F)
-    subprocess.run([str(exe), str(tmp_path / "r.ply"), str(tmp_path / "cpp.stl"), "--raw"], check=True,
-                   capture_output=True)
+    subprocess.run([str(exe), str(tmp_path / "r.ply"), str(tmp_path / "cpp.stl")], check=True, capture_output=True)
     assert (tmp_path / "cpp.stl").read_bytes() == (tmp_path / "py.stl").read_bytes()
 
 
 def test_twin_report_links_stl():
     from holoscan_core.twin_app import recon_done
     d = recon_done({"dense": {"mesh_faces": 10}}, "recon_x", 1.0, None, [])
-    assert d["stl_url"] == "bridge:recon_x/mesh.stl" and "print_stl_url" not in d
-    d = recon_done({"dense": {"mesh_faces": 10, "print": {"stl": True}}}, "recon_x", 1.0, None, [])
-    assert d["print_stl_url"] == "bridge:recon_x/mesh_print.stl"
+    assert d["stl_url"] == "bridge:recon_x/mesh.stl" and d["ply_url"] == "bridge:recon_x/mesh.ply"
     assert "stl_url" not in recon_done({}, "recon_x", 1.0, "boom", [])

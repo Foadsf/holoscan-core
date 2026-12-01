@@ -20,7 +20,7 @@ set(HSC_CORE_SOURCES
 )
 foreach(extra src/geometry.cpp src/sgm.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
               src/linalg.cpp src/json.cpp src/capture_reader.cpp src/imu.cpp src/tracker.cpp src/lm.cpp
-              src/sfm.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp src/mesh_print.cpp src/marker.cpp src/stereo.cpp)
+              src/sfm.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp src/marker.cpp src/stereo.cpp)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${extra})
     list(APPEND HSC_CORE_SOURCES ${extra})
   endif()
@@ -46,8 +46,6 @@ if(HOLOSCAN_CORE_BUILD_TOOLS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/holosc
   target_link_libraries(holoscan_recon PRIVATE holoscan_core_static)
   add_executable(holoscan_stereo_depth tools/holoscan_stereo_depth.cpp)
   target_link_libraries(holoscan_stereo_depth PRIVATE holoscan_core_static)
-  add_executable(holoscan_mesh_print tools/holoscan_mesh_print.cpp)
-  target_link_libraries(holoscan_mesh_print PRIVATE holoscan_core_static)
 endif()
 
 if(HOLOSCAN_CORE_BUILD_CAPI AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/c_api.cpp)

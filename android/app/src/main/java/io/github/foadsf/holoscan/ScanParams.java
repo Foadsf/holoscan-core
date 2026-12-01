@@ -27,12 +27,10 @@ final class ScanParams {
     // reconstruct: marker scale options (extras "marker" off|4x4_50|5x5_100, "marker_size_mm", "marker_ids" "0,3",
     // "marker_apply" true|false) as the native options keys; null = ReconRunner.DEFAULT_MARKER
     final org.json.JSONObject marker;
-    // reconstruct: extra "printable" true also writes mesh_print.stl (closed solid on a flat base); default false
-    final boolean printable;
 
     ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
                String source, String profile, int exposureCapUs, String accel,
-               String depth, org.json.JSONObject marker, boolean printable) {
+               String depth, org.json.JSONObject marker) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -46,7 +44,6 @@ final class ScanParams {
         this.accel = accel;
         this.depth = depth;
         this.marker = marker;
-        this.printable = printable;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -62,7 +59,7 @@ final class ScanParams {
                 sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)),
                 clamp(ex, "exposure_cap_us", 0, 1000000, DEFAULT_EXPOSURE_CAP_US),
                 sanitizeOrNull(str(ex, "accel", null)), sanitizeOrNull(str(ex, "depth_backend", null)),
-                marker(ex), "true".equalsIgnoreCase(str(ex, "printable", "false").trim()));
+                marker(ex));
     }
 
     /** Marker extras as native options, or null when none was given. Bad numbers are dropped, not guessed. */

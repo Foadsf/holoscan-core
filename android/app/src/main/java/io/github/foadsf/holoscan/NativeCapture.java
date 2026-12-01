@@ -53,8 +53,7 @@ final class NativeCapture {
 
     /**
      * Full on-device reconstruction of an MCAP capture into outDir (trajectory.tum, recon.json, mesh.ply,
-     * mesh.glb, mesh.stl, points.ply, points.step; mesh_print.stl with the "printable" option). Blocks for the whole
-     * run. Returns recon.json, or
+     * mesh.glb, mesh.stl, points.ply, points.step). Blocks for the whole run. Returns recon.json, or
      * {"error", "cancelled"}.
      */
     static native String reconstruct(String capturePath, String outDir, String profileJson, String optionsJson,

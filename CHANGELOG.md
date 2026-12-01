@@ -3,27 +3,7 @@
 ## Unreleased
 
 - STL export. The reconstruction writes `mesh.stl` next to `mesh.ply` and `mesh.glb`: binary STL, one facet per PLY face, unit normals from the winding, coordinates in millimetres (slicers read a unitless STL as mm), z up. The C++ core and Python write the same bytes. The app links it as `stl_url` in `onReconDone`, `status.json` and the report, and `exportFile("stl")` shares it as `model/stl`. The button in the web UI is not part of this change.
-- Printable solid, off by default. `holoscan_recon --printable` (app: `--es printable true`, twin: the same extra) also writes `mesh_print.stl` and records its checks in `recon.json` `dense.print`; the app links it as `print_stl_url` and shares it with `exportFile("print_stl")`. New `holoscan_mesh_print mesh.ply out.stl` does the same to an exported mesh. Steps:
-  - Cleanup: drops zero-area faces and components below max(100 faces, 0.2 % of the mesh), and closes boundary loops of up to 60 edges.
-  - Solid: the highest surface point above each node of a horizontal grid. Unseen nodes inside the footprint are filled by harmonic interpolation. Walls go down to a flat base 3 mm under the lowest point.
-  - Why a height field rather than a closed TSDF volume or an offset shell: a hand-held scan sees the scene from one side only, so the gravity-up height field is the surface it actually measured. It is closed and 2-manifold by construction, whatever the noise; it fills holes of any size inside the footprint; it needs only the mesh, so it also works on meshes already exported; and it runs in time linear in faces plus grid cells. The cost: overhangs are lost, and a tall vertical surface becomes a solid wall. That is why it stays off by default.
-  - Results:
-
-    | | Phone mesh `recon_221002`, processed on the host | Host reconstruction of `scan_c0test` (camera 0) |
-    |---|---|---|
-    | Raw surface | 640 456 faces, 4 071 components, 85 454 boundary edges, 329 pinched vertices | 388 804 faces, 2 640 components, 64 614 boundary edges |
-    | Cleanup | dropped 3 844 fragments (63 210 faces), filled 1 066 holes | dropped 2 420 fragments, filled 1 120 holes |
-    | Solid | 71 224 faces; 0 boundary, 0 non-manifold and 0 misoriented edges; 0 pinched vertices; one shell, Euler characteristic 2 | 39 052 faces, the same checks |
-    | Time | 1.8 s, CLI | 1.4 s inside the recon |
-
-    VTK's edge extraction on the written STL agrees (0 boundary and 0 non-manifold edges). Both scenes are a sheet on a table next to a near-vertical surface, which the solid turns into a wall.
-- Test: `test_mesh_print` (ctest) covers four things:
-  - STL bytes against the PLY: facet count, header, unit outward normals and mm coordinates.
-  - The checks on a closed sphere: Euler characteristic 2, volume within 3 %.
-  - Cleanup of a sphere with a 32-edge hole and two floating fragments: both fragments dropped, the hole closed, and a hole longer than the limit left open.
-  - The solid of a height-field disc with two holes: closed, manifold, genus 0, heights kept to 1e-9 m, the 3 mm base, deterministic.
-
-  Its negative control (`--drop-face`, one face removed from the solid) must fail. `test_stl_export.py` checks the Python writer the same way, checks that the C++ and Python writers give byte-identical files, and checks the twin's `stl_url`.
+- Test: `test_stl` (ctest) writes a closed sphere as PLY and STL and checks the size (84 + 50 bytes per facet), the header (never `solid`), facet count = PLY face count, unit outward normals, a zero normal for a zero-area facet, vertices = PLY vertices × 1000 exactly, and the 84-byte empty file. Its negative control (`--metres`, vertices compared in metres) must fail. `test_stl_export.py` checks the Python writer the same way, checks that the C++ writer (core test helper `stl_from_ply`) and the Python writer give byte-identical files, and checks the twin's `stl_url`.
 
 - The pose stages run in parallel and on the fast cores. On the SM-N950F, the on-phone reconstruction of scan 123348 (measured profile, GPU depth) takes 140 s, down from 283 s in 0.4.1; the pose stages take 97 s (tracks 21.5, init 25.0, BA 26.0, VI-BA 22.5). The output is the same: the result does not depend on the thread count, and host outputs are byte-identical between 1 and 8 threads.
   - Schur elimination: 16 fixed track partitions, each with its own reduced matrix, summed in partition order.

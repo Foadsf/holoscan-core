@@ -31,9 +31,6 @@ struct ReconOptions {
     double mem_budget_bytes = 0;
     double voxel_m = 0.0;           // 0: clip(2 depth_med / fx, 1.5 mm, 10 mm)
     int min_agree = 2;
-    // Also write mesh_print.stl: the mesh cleaned (small components, small holes) and closed into a solid on a flat
-    // base (mesh_print.hpp solid_plinth), with topology checks in dense.print. Off by default.
-    bool printable = false;
     // Accelerometer stream: "" = calibrated (1) if recorded, else uncalibrated (35); "uncal" = 35 first, using
     // its raw values (v[0..2]; the driver's bias estimate in v[3..5] is ignored, the scale stage estimates b_a).
     std::string accel;
@@ -126,8 +123,8 @@ bool prepare_stereo(CaptureFile* cap, ReconOptions* opt, std::string* json, std:
 bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const std::string& prep_json,
                   const ReconLog& log = nullptr);
 
-// Dense stage; writes mesh.ply, mesh.glb, mesh.stl, points.ply, points.step (and mesh_print.stl with
-// opt.printable) into out_dir and returns the "dense" JSON object.
+// Dense stage; writes mesh.ply, mesh.glb, mesh.stl, points.ply, points.step into out_dir and returns the "dense"
+// JSON object.
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
                        const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
                        const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,

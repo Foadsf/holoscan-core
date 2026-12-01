@@ -38,9 +38,7 @@ holoscan-core inspect scan_demo.mcap
 holoscan-core recon scan_demo.mcap -o out            # add --profile profiles/<phone>.json if the phone has no intrinsics
 ```
 
-`out/` then holds `trajectory.tum`, `recon.json`, `points.ply`, `mesh.ply`, `mesh.glb` and `mesh.stl` (binary STL in millimetres, for slicers and CAD).
-
-For 3D printing, `holoscan_recon ... --printable` (app: `--es printable true`) also writes `mesh_print.stl`: the mesh with small fragments removed and small holes closed, made into a closed solid on a flat base. `holoscan_mesh_print mesh.ply out.stl` does the same to a mesh already exported. The solid follows the scene seen from above, so it suits objects and reliefs scanned from above; a tall vertical surface becomes a solid wall. [docs/FORMAT.md](docs/FORMAT.md) has the details.
+`out/` then holds `trajectory.tum`, `recon.json`, `points.ply`, `mesh.ply`, `mesh.glb` and `mesh.stl` (binary STL in millimetres, for slicers and CAD; [docs/FORMAT.md](docs/FORMAT.md)).
 
 In the app, the scanner HUD (a WebView over the camera preview) shows live gyro rate, predicted motion blur, exposure, ISO and frame count, waits for the phone to be held steady before recording, and shows a result card (gates, blurry frames, thermal state) when the scan ends. On devices whose WebView is missing or older than Chromium 49 the app falls back to a plain native screen.
 
