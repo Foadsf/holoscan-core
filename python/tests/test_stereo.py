@@ -17,6 +17,7 @@ from scipy.spatial.transform import Rotation
 from holoscan_core import stereo
 from holoscan_core.capture import CaptureWriter, FrameHeader, load_capture
 from holoscan_core.charuco_truth import similarity_scale
+from holoscan_core.geom import undistort_normalized
 
 W, H, HALF = 1440, 1080, 720
 CROP = (360, 0)
@@ -41,7 +42,9 @@ def _rays(cam, size):
     K, d = stereo.K_of(cam)
     u, v = np.meshgrid(np.arange(size[0], dtype=np.float64), np.arange(size[1], dtype=np.float64))
     px = np.stack([u.ravel(), v.ravel()], 1).reshape(-1, 1, 2)
-    n = cv2.undistortPointsIter(px, K, d, None, None, (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 60, 1e-12))
+    # pure-NumPy Newton inverse: cv2.undistortPointsIter is gone in OpenCV 5 (the CI's opencv-python-headless)
+    xu, yu = undistort_normalized((u.ravel() - K[0, 2]) / K[0, 0], (v.ravel() - K[1, 2]) / K[1, 1], d, iters=60)
+    n = np.stack([xu, yu], 1)
     back, _ = cv2.projectPoints(np.c_[n.reshape(-1, 2), np.ones(len(px))], np.zeros(3), np.zeros(3), K, d)
     assert np.abs(back.reshape(-1, 2) - px.reshape(-1, 2)).max() < 1e-3
     return np.c_[n.reshape(-1, 2), np.ones(len(px))]
@@ -258,7 +261,11 @@ def test_detector_corners_are_unbiased():
             errs[med].append(p - pr.reshape(-1, 2))
     good, raw = np.vstack(errs[5]), np.vstack(errs[0])
     assert np.abs(good.mean(0)).max() < 0.03 and np.sqrt((good ** 2).sum(1).mean()) < 0.15
-    assert raw.mean(0).min() > 0.3  # the unrefined path carries the half-pixel offset
+    # Negative control where the installed OpenCV has the offset (4.13: about +0.5 px): the unrefined path shows it.
+    # Other builds have none (5.1: -0.007 px, and an OpenCV 4 build on Kaggle: -0.005 px), so the version number
+    # does not decide it; there the unrefined path must be unbiased too.
+    off = raw.mean(0)
+    assert off.min() > 0.3 or np.abs(off).max() < 0.1, off
 
 
 def test_joint_refine_recovers_tele_and_rig(scan):
