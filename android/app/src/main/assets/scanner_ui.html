@@ -2,10 +2,10 @@
 <html lang="en" data-theme="dark" data-hand="right">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>holoscan_core</title>
 <style>
-/* ===== 1. Tokens + themes (dark-field metrology / outdoor daylight), from the UX prototype ===== */
+/* ===== 1. Tokens + themes (dark / outdoor daylight) ===== */
 :root{
   --bg-void:#0A0E14;--bg-surface:#121822;--bg-elevated:#1A2230;
   --bg-glass:rgba(10,14,20,.76);--bg-glass-strong:rgba(18,24,34,.9);
@@ -36,13 +36,14 @@ html[data-theme="daylight"]{
 
 /* ===== 2. Reset. The page itself stays transparent: the native camera preview is behind the WebView ===== */
 *,*:before,*:after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:14px;line-height:1.4}
+html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:15px;line-height:1.4}
 .mono{font-family:var(--font-mono)}
 button,input,select{font-family:inherit;color:inherit}
 button{cursor:pointer;border:none;background:none;padding:0;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:transform 150ms,background-color 150ms,border-color 150ms,color 150ms,opacity 150ms}
 button:active{transform:scale(.96)}
 button[disabled]{opacity:.45;cursor:default}
 button:focus,input:focus{outline:2px solid var(--accent-cyan);outline-offset:2px}
+button:focus:not(:focus-visible){outline:none}
 pre{margin:0}
 .hide{display:none!important}
 .dim{opacity:.5}
@@ -50,32 +51,28 @@ pre{margin:0}
 #demo-banner{display:none;position:fixed;top:0;left:0;right:0;height:20px;z-index:80;text-align:center;font-size:11px;font-weight:800;letter-spacing:.06em;line-height:20px;background:var(--status-amber);color:#1a1000;pointer-events:none}
 html.demo #demo-backdrop,html.demo #demo-banner{display:block}
 
-/* ===== 3. Shell + navigation (flexbox: no grid / container queries, for old WebViews). JS sets .wide / .short ===== */
+/* ===== 3. Shell + navigation (flexbox only, for old WebViews). JS sets .wide / .short ===== */
 #app-shell{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;overflow:hidden}
 html.demo #app-shell{top:20px}
 #app-main{position:relative;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden}
 #app-nav{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:space-around;padding:6px 8px;z-index:25}
-.nav-btn{flex:1 1 0;min-height:52px;min-width:56px;border-radius:var(--radius-md);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--text-muted);font-size:11px;font-weight:600;position:relative;padding:4px 6px;margin:0 2px}
-.nav-btn svg{width:22px;height:22px;stroke-width:1.85;margin-bottom:3px}
+.nav-btn{flex:1 1 0;min-height:58px;min-width:64px;border-radius:var(--radius-md);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--text-secondary);font-size:13px;font-weight:700;position:relative;padding:4px 6px;margin:0 3px}
+.nav-btn svg{width:24px;height:24px;stroke-width:1.9;margin-bottom:3px}
 .nav-btn.active{color:var(--accent-cyan);background:var(--accent-cyan-soft)}
-.nav-btn.active:after{content:"";position:absolute;bottom:2px;left:50%;margin-left:-10px;width:20px;height:3px;border-radius:3px;background:var(--accent-cyan)}
-.nav-brand-rail,.nav-rail-utils{display:none}
-.nav-brand-rail{flex-direction:column;align-items:center;padding-bottom:10px;margin-bottom:6px;border-bottom:1px solid var(--border-hairline);width:100%}
+.nav-dot{display:none;position:absolute;top:7px;left:50%;margin-left:9px;width:10px;height:10px;border-radius:50%;background:var(--status-emerald);border:2px solid var(--bg-surface)}
+.nav-btn.news .nav-dot{display:block}
+.nav-brand-rail{display:none;flex-direction:column;align-items:center;padding-bottom:10px;margin-bottom:6px;border-bottom:1px solid var(--border-hairline);width:100%}
 .nav-brand-rail span{font-size:9px;font-weight:800;letter-spacing:.08em;color:var(--accent-cyan);text-transform:uppercase}
 .brand-dot{width:12px;height:12px;border-radius:50%;background:var(--accent-cyan);box-shadow:0 0 10px var(--accent-cyan);margin-bottom:4px}
-.nav-rail-utils{flex-direction:column;margin-top:auto;width:100%;padding-top:8px;border-top:1px solid var(--border-hairline)}
-.util-icon-btn{min-height:48px;width:100%;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-hairline);color:var(--text-secondary);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;font-weight:700;text-transform:uppercase;margin-top:6px}
 #app-shell.wide{flex-direction:row}
 html[data-hand="left"] #app-shell.wide{flex-direction:row-reverse}
-#app-shell.wide #app-nav{order:-1;flex-direction:column;justify-content:flex-start;width:88px;border-top:none;border-right:1px solid var(--border-hairline);padding:10px 8px}
+#app-shell.wide #app-nav{order:-1;flex-direction:column;justify-content:flex-start;width:92px;border-top:none;border-right:1px solid var(--border-hairline);padding:10px 8px}
 html[data-hand="left"] #app-shell.wide #app-nav{order:2;border-right:none;border-left:1px solid var(--border-hairline)}
-#app-shell.wide .nav-brand-rail,#app-shell.wide .nav-rail-utils{display:flex}
-#app-shell.wide .nav-btn{flex:0 0 auto;width:100%;min-height:54px;margin:2px 0}
-#app-shell.wide .nav-btn.active:after{bottom:auto;left:0;top:50%;margin:-11px 0 0;width:3px;height:22px}
-#app-shell.wide.short #app-nav{width:72px;padding:6px}
-#app-shell.wide.short .nav-brand-rail,#app-shell.wide.short .nav-rail-utils{display:none}
-#app-shell.wide.short .nav-btn{min-height:48px;font-size:10px;margin:1px 0}
-#app-shell.wide.short .nav-btn svg{width:19px;height:19px}
+#app-shell.wide .nav-brand-rail{display:flex}
+#app-shell.wide .nav-btn{flex:0 0 auto;width:100%;min-height:60px;margin:3px 0}
+#app-shell.wide.short #app-nav{width:80px;padding:6px}
+#app-shell.wide.short .nav-brand-rail{display:none}
+#app-shell.wide.short .nav-btn{min-height:52px;font-size:12px;margin:2px 0}
 
 /* ===== 4. Views + shared components ===== */
 .view-panel{position:absolute;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg-void)}
@@ -86,8 +83,12 @@ html[data-hand="left"] #app-shell.wide #app-nav{order:2;border-right:none;border
 .view-header>*{margin:3px 0}
 .view-title-group h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.01em}
 .view-title-group p{margin:2px 0 0;font-size:12px;color:var(--text-secondary)}
+.back-btn{min-height:48px;padding:0 14px 0 8px;margin-right:6px;border-radius:var(--radius-md);display:inline-flex;align-items:center;font-size:15px;font-weight:700;color:var(--accent-cyan)}
+.back-btn svg{width:22px;height:22px;margin-right:2px}
+.back-row{display:flex;align-items:center;margin:-6px 0 0 -8px}
 .btns{display:flex;flex-wrap:wrap;margin:-4px}
 .btns>*{margin:4px}
+.btns.center{justify-content:center}
 .card{background:var(--bg-surface);border:1px solid var(--border-hairline);border-radius:var(--radius-lg);padding:14px;box-shadow:var(--shadow-elevated)}
 .card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .card-header>*+*{margin-left:8px}
@@ -99,21 +100,24 @@ html[data-hand="left"] #app-shell.wide #app-nav{order:2;border-right:none;border
 .badge-coral{background:var(--status-coral-soft);color:var(--status-coral);border-color:rgba(244,63,94,.40)}
 .badge-muted{background:var(--bg-elevated);color:var(--text-muted);border-color:var(--border-hairline)}
 .dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0;margin-right:6px;display:inline-block}
-.touch-pill{min-height:48px;padding:0 14px;border-radius:var(--radius-pill);background:var(--bg-glass-strong);border:1px solid var(--border-hairline);color:var(--text-primary);font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;flex-shrink:0}
+.touch-pill{min-height:48px;padding:0 14px;border-radius:var(--radius-pill);background:var(--bg-glass-strong);border:1px solid var(--border-hairline);color:var(--text-primary);font-size:13px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;flex-shrink:0}
 .touch-pill svg{width:16px;height:16px;flex-shrink:0;margin-right:7px}
 .touch-pill.active{background:var(--accent-cyan-soft);border-color:var(--accent-cyan);color:var(--accent-cyan)}
-.touch-pill.amber-active{background:var(--status-amber-soft);border-color:var(--status-amber);color:var(--status-amber)}
-.primary-btn,.secondary-btn{min-height:50px;border-radius:var(--radius-md);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}
-.primary-btn{padding:0 20px;background:var(--accent-cyan);color:#041019;letter-spacing:.02em;box-shadow:0 6px 20px rgba(34,211,238,.25)}
+.primary-btn,.secondary-btn{min-height:52px;border-radius:var(--radius-md);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:15px}
+.primary-btn{padding:0 20px;background:var(--accent-cyan);color:#041019;letter-spacing:.01em;box-shadow:0 6px 20px rgba(34,211,238,.25)}
 .secondary-btn{padding:0 16px;background:var(--bg-elevated);border:1px solid var(--border-strong);color:var(--text-primary);font-weight:700}
-.primary-btn svg,.secondary-btn svg{margin-right:8px}
+.primary-btn svg,.secondary-btn svg{margin-right:8px;flex-shrink:0}
+.block{display:flex;width:100%}
+.icon-btn{width:52px;height:52px;border-radius:50%;background:var(--bg-glass-strong);border:1px solid var(--border-strong);display:inline-flex;align-items:center;justify-content:center;color:var(--text-primary);flex-shrink:0;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.icon-btn svg{width:24px;height:24px}
+.icon-btn.flat{box-shadow:none;background:var(--bg-elevated);border-color:var(--border-hairline)}
 .slider-wrap+.slider-wrap{margin-top:6px}
-.slider-label-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600}
-input[type="range"].metro-slider{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;cursor:pointer;margin:0}
+.slider-label-row{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600}
+input[type="range"].metro-slider{-webkit-appearance:none;appearance:none;width:100%;height:48px;background:transparent;cursor:pointer;margin:0}
 input[type="range"].metro-slider::-webkit-slider-runnable-track{height:6px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-hairline)}
-input[type="range"].metro-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:24px;height:24px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface);box-shadow:0 2px 10px rgba(0,0,0,.4);margin-top:-10px}
+input[type="range"].metro-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:28px;height:28px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface);box-shadow:0 2px 10px rgba(0,0,0,.4);margin-top:-12px}
 input[type="range"].metro-slider::-moz-range-track{height:6px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-hairline)}
-input[type="range"].metro-slider::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface)}
+input[type="range"].metro-slider::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:var(--accent-cyan);border:3px solid var(--bg-surface)}
 .progress-track{height:7px;width:100%;background:var(--bg-elevated);border-radius:999px;overflow:hidden;position:relative}
 .progress-fill{height:100%;width:0;border-radius:999px;background:var(--accent-cyan);transition:width 120ms linear,background-color 180ms}
 .progress-fill.emerald{background:var(--status-emerald)}.progress-fill.amber{background:var(--status-amber)}.progress-fill.coral{background:var(--status-coral)}
@@ -134,130 +138,154 @@ input[type="range"].metro-slider::-moz-range-thumb{width:24px;height:24px;border
 .empty{text-align:center;color:var(--text-secondary);padding:18px 8px;font-size:13px}
 .empty .btns{justify-content:center;margin-top:10px}
 .errlist{margin:8px 0 0;padding-left:18px;font-size:12px;color:var(--status-coral)}
-details summary{font-size:12px;color:var(--text-secondary);cursor:pointer;margin-top:8px}
-details pre{font-size:11px;overflow-x:auto;max-height:240px;padding:8px;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);margin-top:6px}
+details summary{font-size:13px;color:var(--text-secondary);cursor:pointer;margin-top:8px;min-height:44px;line-height:44px}
+details pre{font-size:11px;overflow-x:auto;max-height:240px;padding:8px;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);margin-top:6px;white-space:pre-wrap;word-break:break-word;text-align:left}
 .cmd{display:flex;align-items:center;background:var(--bg-void);border:1px solid var(--border-hairline);border-radius:var(--radius-sm);padding:6px 8px;margin-top:4px}
 .cmd pre{flex:1 1 auto;font-size:11px;overflow-x:auto;color:var(--accent-cyan);white-space:pre}
-.cmd button{margin-left:8px;padding:6px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);font-size:11px;font-weight:700;border:1px solid var(--border-hairline)}
+.cmd button{margin-left:8px;min-height:44px;padding:0 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);font-size:12px;font-weight:700;border:1px solid var(--border-hairline)}
 .toml-pre{padding:12px;border-radius:var(--radius-md);background:var(--bg-void);border:1px solid var(--border-hairline);font-size:11px;line-height:1.5;color:var(--accent-cyan);overflow-x:auto;white-space:pre}
 .two-col{display:flex;flex-direction:column}
 .two-col>*+*{margin-top:14px}
 #app-shell.wide .two-col{flex-direction:row;align-items:flex-start}
 #app-shell.wide .two-col>*{flex:1 1 0;min-width:0}
 #app-shell.wide .two-col>*+*{margin-top:0;margin-left:14px}
-.switch-row{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:6px 0}
-.switch-btn{position:relative;width:56px;height:32px;border-radius:999px;background:var(--bg-elevated);border:1px solid var(--border-strong);flex-shrink:0;padding:0}
+.switch-row{display:flex;align-items:center;justify-content:space-between;min-height:56px;padding:6px 0}
+.switch-row .lbl{font-size:15px;font-weight:700}.switch-row .sub{font-size:12px;color:var(--text-secondary)}
+.switch-btn{position:relative;width:56px;height:32px;border-radius:999px;background:var(--bg-elevated);border:1px solid var(--border-strong);flex-shrink:0;padding:0;margin-left:12px}
+.switch-btn:before{content:"";position:absolute;top:-8px;bottom:-8px;left:-6px;right:-6px}
 .switch-btn:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:var(--text-secondary);transition:transform 150ms,background-color 150ms}
-.switch-btn[aria-checked="true"]{background:var(--status-amber-soft);border-color:var(--status-amber)}
-.switch-btn[aria-checked="true"]:after{transform:translateX(24px);background:var(--status-amber)}
+.switch-btn[aria-checked="true"]{background:var(--accent-cyan-soft);border-color:var(--accent-cyan)}
+.switch-btn[aria-checked="true"]:after{transform:translateX(24px);background:var(--accent-cyan)}
 
-/* ===== 5. Capture (transparent: camera shows through) ===== */
+/* ===== 5. Scan (transparent: the camera preview shows through) ===== */
 #view-capture{background:transparent}
 #view-capture.active{flex-direction:column}
 .capture-stage{flex:1 1 auto;position:relative;min-width:0;min-height:0;overflow:hidden;background:transparent}
 #capture-canvas{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:3}
-#capture-halo{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;border:3px solid transparent;transition:border-color 140ms,box-shadow 140ms;z-index:6}
-#capture-halo.state-nominal{border-color:rgba(16,185,129,.55);box-shadow:inset 0 0 28px rgba(16,185,129,.22)}
-#capture-halo.state-blur{border-color:rgba(244,63,94,.92);box-shadow:inset 0 0 46px rgba(244,63,94,.42)}
-#capture-halo.state-hold{border-color:rgba(245,158,11,.75);box-shadow:inset 0 0 36px rgba(245,158,11,.28)}
+#capture-halo{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;border:4px solid transparent;transition:border-color 140ms,box-shadow 140ms;z-index:6}
+#capture-halo.state-nominal{border-color:rgba(16,185,129,.6);box-shadow:inset 0 0 28px rgba(16,185,129,.22)}
+#capture-halo.state-blur{border-color:rgba(244,63,94,.95);box-shadow:inset 0 0 46px rgba(244,63,94,.42)}
+#capture-halo.state-hold{border-color:rgba(245,158,11,.8);box-shadow:inset 0 0 36px rgba(245,158,11,.28)}
 #capture-halo.state-paused{border-color:rgba(148,163,184,.3)}
-.telemetry-strip{position:absolute;top:10px;left:10px;right:10px;display:flex;flex-wrap:nowrap;align-items:center;overflow-x:auto;z-index:12;padding-bottom:2px}
-.telemetry-strip::-webkit-scrollbar{display:none}
-.telemetry-strip>*{margin-right:6px}
-.tele-pill{min-height:44px;padding:0 11px;border-radius:var(--radius-pill);background:var(--bg-glass);border:1px solid var(--border-hairline);font-size:11px;font-weight:700;display:inline-flex;align-items:center;white-space:nowrap;flex-shrink:0;color:var(--text-primary)}
-.tele-pill svg{width:14px;height:14px;margin-right:6px}
-.tele-pill.interactive{min-height:48px}
-.tele-pill.muted{color:var(--text-secondary)}.tele-pill.cyan{color:var(--accent-cyan);border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
-.tele-pill.amber{color:var(--status-amber);border-color:var(--status-amber);background:var(--status-amber-soft)}
-.tele-pill.emerald{color:var(--status-emerald);border-color:var(--status-emerald);background:var(--status-emerald-soft)}
-.tele-pill.coral{color:var(--status-coral);border-color:var(--status-coral);background:var(--status-coral-soft)}
-#blur-alert-pill{position:absolute;top:66px;left:50%;transform:translateX(-50%) translateY(-8px);opacity:0;pointer-events:none;padding:8px 16px;border-radius:var(--radius-pill);background:rgba(244,63,94,.92);color:#fff;font-size:12px;font-weight:800;letter-spacing:.02em;box-shadow:0 8px 24px rgba(244,63,94,.45);transition:opacity 150ms,transform 150ms;z-index:15;white-space:nowrap}
-#blur-alert-pill.visible{opacity:1;transform:translateX(-50%) translateY(0)}
-#hold-overlay{position:absolute;top:44%;left:50%;transform:translate(-50%,-50%);z-index:14;display:none;text-align:center;padding:14px 26px;border-radius:var(--radius-lg);background:var(--bg-glass);border:1px solid var(--status-amber);pointer-events:none}
-#hold-overlay.visible{display:block}
-#hold-overlay .big{font-size:28px;font-weight:900;letter-spacing:.06em;color:var(--status-amber)}
-#hold-overlay .sub{font-size:12px;color:var(--text-secondary);margin-top:4px}
-.gyro-hud-chip{position:absolute;bottom:66px;left:12px;background:var(--bg-glass);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:8px 11px;min-width:176px;max-width:56%;z-index:10;pointer-events:none}
-.hud-head{display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;color:var(--text-secondary);margin-bottom:3px}
-.hud-head b{margin-left:8px}
-.gyro-hud-chip .progress-track{height:5px}
-.gyro-hud-chip .hud-row+.hud-row{margin-top:6px}
-#hint{font-size:10px;color:var(--text-muted);margin-top:6px}
-#coverage-dome-hud{position:absolute;bottom:66px;right:12px;width:112px;background:var(--bg-glass);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:6px;display:flex;flex-direction:column;align-items:center;z-index:10;transition:opacity 150ms,transform 150ms}
-#coverage-dome-hud.hidden{opacity:0;pointer-events:none;transform:scale(.92)}
-#coverage-dome-hud.na #dome-canvas{opacity:.45}
+.cap-top{position:absolute;top:12px;left:12px;right:12px;display:flex;align-items:flex-start;justify-content:space-between;z-index:12;pointer-events:none}
+.cap-top>*{pointer-events:auto}
+#btn-flash.on{background:var(--status-amber);border-color:var(--status-amber);color:#1a1000}
+#btn-flash .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+#coverage-dome-hud{width:112px;background:var(--bg-glass);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:6px;display:flex;flex-direction:column;align-items:center;transition:opacity 150ms}
+#coverage-dome-hud.hidden{display:none}
 #dome-canvas{width:96px;height:76px;display:block}
-.dome-label{font-size:10px;font-weight:700;color:var(--text-secondary);display:flex;justify-content:space-between;width:100%;padding:0 4px}
-.overlay-chips-bar{position:absolute;bottom:10px;left:10px;right:10px;display:flex;align-items:center;overflow-x:auto;z-index:12}
-.overlay-chips-bar::-webkit-scrollbar{display:none}
-.overlay-chips-bar>*{margin-right:6px}
-.touch-pill[disabled] .dot{opacity:.4}
-#result-card{position:absolute;left:12px;right:12px;top:64px;z-index:18;background:var(--bg-glass-strong);border:1px solid var(--border-strong);border-radius:var(--radius-lg);padding:12px;box-shadow:var(--shadow-elevated);max-width:460px}
-#app-shell.wide #result-card{left:auto}
-#result-card .btns{margin-top:8px}
-.capture-deck{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;z-index:16}
-html[data-hand="left"] .capture-deck{flex-direction:row-reverse}
-.deck-side-slot{flex:1 1 0;display:flex;align-items:center}
-.deck-side-slot.right-slot{justify-content:flex-end}
-html[data-hand="left"] .deck-side-slot.right-slot{justify-content:flex-start}
-html[data-hand="left"] .deck-side-slot.left-slot{justify-content:flex-end}
-.deck-side-slot>*+*{margin-left:8px}
-.kf-badge-box{min-height:48px;padding:6px 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);display:flex;flex-direction:column;justify-content:center}
-.kf-num{font-size:15px;font-weight:800;line-height:1.1}
-.kf-lbl{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--text-muted);letter-spacing:.04em}
-.shutter-wrap{position:relative;width:76px;height:76px;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin:0 8px}
-.shutter-ring-svg{position:absolute;top:0;left:0;width:76px;height:76px;transform:rotate(-90deg);pointer-events:none}
-.shutter-btn{width:68px;height:68px;border-radius:50%;background:var(--bg-elevated);border:2px solid var(--border-strong);display:flex;align-items:center;justify-content:center;position:relative;z-index:2;box-shadow:0 6px 20px rgba(0,0,0,.35)}
-.shutter-core{width:44px;height:44px;border-radius:50%;background:var(--status-emerald);transition:border-radius 180ms,transform 180ms,background-color 180ms}
-.shutter-btn.recording .shutter-core{width:24px;height:24px;border-radius:6px;background:var(--status-coral)}
+.dome-label{font-size:11px;font-weight:700;color:var(--text-secondary);display:flex;justify-content:space-between;width:100%;padding:0 4px}
+/* the guide is fixed dark-on-light-text whatever the theme: it sits on a live camera image, indoors or in sunlight */
+#guide{position:absolute;left:12px;right:12px;bottom:14px;z-index:14;display:flex;justify-content:center;pointer-events:none}
+.guide-box{max-width:440px;padding:12px 18px;border-radius:18px;background:rgba(6,9,14,.84);border:2px solid rgba(255,255,255,.16);color:#fff;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+#guide-title{font-size:21px;font-weight:800;line-height:1.2;letter-spacing:-.01em}
+#guide-sub{font-size:15px;font-weight:600;color:rgba(255,255,255,.86);margin-top:3px}
+#guide-sub:empty{display:none}
+#guide.k-go .guide-box{border-color:#10B981}
+#guide.k-hold .guide-box{border-color:#F59E0B}#guide.k-hold #guide-title{color:#FBBF24}
+#guide.k-move .guide-box{border-color:#F59E0B;background:rgba(120,53,15,.92)}
+#guide.k-slow .guide-box{border-color:#fff;background:rgba(190,18,60,.94)}
+#result-card{position:absolute;left:10px;right:10px;bottom:10px;z-index:18;background:var(--bg-glass-strong);border:1px solid var(--border-strong);border-radius:22px;padding:16px;box-shadow:var(--shadow-elevated);max-width:480px;margin:0 auto}
+#result-card h2{margin:0;font-size:20px;font-weight:800}
+#result-card .rc-sub{font-size:14px;color:var(--text-secondary);margin-top:2px}
+#result-card .rc-tip{font-size:14px;font-weight:600;color:var(--status-amber);margin-top:8px}
+#result-card .rc-err{font-size:14px;font-weight:600;color:var(--status-coral);margin-top:8px;word-break:break-word}
+#result-card .rc-prog{margin-top:10px}
+#result-card .primary-btn{width:100%;min-height:58px;font-size:17px;margin-top:12px}
+#result-card .secondary-btn{width:100%;margin-top:8px}
+.capture-deck{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:10px 16px 12px;display:flex;flex-direction:column;align-items:center;z-index:16}
+.dur-seg{display:flex;background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-pill);padding:3px;margin-bottom:10px}
+.dur-seg button{min-width:62px;min-height:48px;padding:0 10px;border-radius:var(--radius-pill);font-size:15px;font-weight:800;color:var(--text-secondary)}
+.dur-seg button.active{background:var(--accent-cyan);color:#041019}
+.dur-seg button[disabled]{opacity:.4}
+.dur-seg button.active[disabled]{opacity:.75}
+.deck-row{display:flex;align-items:center;justify-content:center;width:100%}
+html[data-hand="left"] .deck-row{flex-direction:row-reverse}
+.deck-side{flex:1 1 0;display:flex;align-items:center;min-width:0}
+.deck-side.r{justify-content:flex-end}
+html[data-hand="left"] .deck-side.r{justify-content:flex-start}
+html[data-hand="left"] .deck-side.l{justify-content:flex-end}
+#deck-time{font-size:28px;font-weight:900;font-family:var(--font-mono);letter-spacing:-.02em}
+#deck-time small{font-size:13px;font-weight:700;color:var(--text-secondary);margin-left:3px}
+.shutter-col{display:flex;flex-direction:column;align-items:center;margin:0 14px}
+.shutter-wrap{position:relative;width:88px;height:88px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.shutter-ring-svg{position:absolute;top:0;left:0;width:88px;height:88px;transform:rotate(-90deg);pointer-events:none}
+.shutter-btn{width:78px;height:78px;border-radius:50%;background:var(--bg-elevated);border:3px solid var(--border-strong);display:flex;align-items:center;justify-content:center;position:relative;z-index:2;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.shutter-core{width:58px;height:58px;border-radius:50%;background:var(--status-coral);transition:border-radius 180ms,transform 180ms,background-color 180ms,width 180ms,height 180ms}
+.shutter-btn.recording .shutter-core{width:28px;height:28px;border-radius:7px;background:var(--status-coral)}
 .shutter-btn.paused .shutter-core{background:var(--status-amber)}
 .shutter-btn.wait .shutter-core{background:var(--text-muted)}
-.reset-scan-btn{min-width:52px;min-height:52px;padding:0 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);color:var(--text-secondary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+#shutter-cap{font-size:13px;font-weight:700;color:var(--text-secondary);margin-top:2px;min-height:18px}
+.reset-scan-btn{min-width:56px;min-height:52px;padding:0 14px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-strong);color:var(--text-primary);display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:700}
 .reset-scan-btn svg{margin-right:6px}
 #app-shell.wide #view-capture.active{flex-direction:row}
 html[data-hand="left"] #app-shell.wide #view-capture.active{flex-direction:row-reverse}
-#app-shell.wide .capture-deck{flex-direction:column;justify-content:space-between;width:124px;border-top:none;border-left:1px solid var(--border-hairline);padding:14px 10px}
-html[data-hand="left"] #app-shell.wide .capture-deck{flex-direction:column;border-left:none;border-right:1px solid var(--border-hairline)}
-#app-shell.wide .deck-side-slot{flex:0 0 auto;width:100%;justify-content:center!important;flex-direction:column}
-#app-shell.wide .deck-side-slot>*+*{margin-left:0;margin-top:8px}
-#app-shell.wide .kf-badge-box,#app-shell.wide .reset-scan-btn{width:100%;align-items:center;text-align:center}
-#app-shell.wide .shutter-wrap{margin:8px 0}
-#app-shell.short .gyro-hud-chip{bottom:62px;padding:5px 8px;min-width:150px}
-#app-shell.short #hint{display:none}
-#app-shell.short #coverage-dome-hud{bottom:62px;width:94px;padding:4px}
+#app-shell.wide .capture-deck{width:148px;border-top:none;border-left:1px solid var(--border-hairline);padding:12px 10px;justify-content:center}
+html[data-hand="left"] #app-shell.wide .capture-deck{border-left:none;border-right:1px solid var(--border-hairline)}
+#app-shell.wide .dur-seg{flex-wrap:wrap;width:128px;border-radius:var(--radius-md);justify-content:center}
+#app-shell.wide .dur-seg button{min-width:58px;border-radius:var(--radius-sm)}
+#app-shell.wide .deck-row,html[data-hand="left"] #app-shell.wide .deck-row{flex-direction:column}
+#app-shell.wide .deck-side{flex:0 0 auto;justify-content:center!important;min-height:52px}
+#app-shell.wide .shutter-col{margin:8px 0}
+#app-shell.short #guide-title{font-size:18px}
+#app-shell.short #guide-sub{font-size:13px}
+#app-shell.short .guide-box{padding:8px 14px}
+#app-shell.short #coverage-dome-hud{width:94px;padding:4px}
 #app-shell.short #dome-canvas{width:82px;height:62px}
-#app-shell.short #blur-alert-pill{top:58px}
-#app-shell.short #hold-overlay{padding:8px 18px}
-#app-shell.short #hold-overlay .big{font-size:22px}
-#app-shell.short #result-card{top:58px}
+#app-shell.short #result-card{padding:12px}
+#app-shell.short #result-card .primary-btn{min-height:52px;margin-top:8px}
 
-/* ===== 6. Inspect (WebGL viewer + metrology panel + device capabilities) ===== */
-.sub-tabs{flex:0 0 auto;display:flex;align-items:center;padding:6px 10px;background:var(--bg-surface);border-bottom:1px solid var(--border-hairline)}
-.sub-tabs>*{margin-right:6px}
-.sub-tabs .touch-pill{min-height:38px}
+/* ===== 6. Model (3D view) ===== */
 #inspect-model{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 #app-shell.wide #inspect-model{flex-direction:row}
 html[data-hand="left"] #app-shell.wide #inspect-model{flex-direction:row-reverse}
+.model-col{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column}
 .inspect-stage{flex:1 1 auto;position:relative;min-width:0;min-height:0;overflow:hidden;background:radial-gradient(circle at 50% 42%,var(--canvas-top),var(--canvas-bottom))}
 #inspect-canvas,#inspect-overlay{position:absolute;top:0;left:0;width:100%;height:100%;display:block;touch-action:none}
 #inspect-canvas{cursor:grab}
 #inspect-overlay{pointer-events:none}
-.inspect-top-bar{position:absolute;top:10px;left:10px;right:10px;display:flex;overflow-x:auto;z-index:10}
-.inspect-top-bar::-webkit-scrollbar{display:none}
-.inspect-top-bar>*{margin-right:6px}
-#viewer-msg{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);text-align:center;color:var(--text-secondary);font-size:13px;padding:0 24px;z-index:9}
+#viewer-msg{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);text-align:center;color:var(--text-secondary);font-size:15px;padding:0 24px;z-index:9}
 #viewer-msg .btns{justify-content:center;margin-top:10px}
+.stage-tools{position:absolute;top:12px;right:12px;z-index:10;display:flex;flex-direction:column}
+.stage-tools>*+*{margin-top:8px}
+#measure-chip{position:absolute;top:12px;left:12px;right:76px;z-index:10;display:flex;align-items:center;justify-content:space-between;background:var(--bg-glass-strong);border:1px solid var(--status-amber);border-radius:var(--radius-md);padding:6px 6px 6px 12px;min-height:56px}
+#caliper-readout{font-size:14px;color:var(--text-primary);min-width:0}
+#caliper-readout b{color:var(--status-amber);font-size:18px}
+#caliper-readout .mono{font-size:12px;color:var(--text-secondary)}
+#measure-chip .secondary-btn{min-height:44px;padding:0 12px;font-size:13px;flex-shrink:0;margin-left:8px}
+.model-bar{flex:0 0 auto;display:flex;align-items:center;padding:10px 12px;background:var(--bg-surface);border-top:1px solid var(--border-hairline)}
+html[data-hand="left"] .model-bar{flex-direction:row-reverse}
+.model-bar .primary-btn{flex:1 1 auto;min-height:58px;font-size:17px;margin:0 10px}
+.tool-btn{min-width:68px;min-height:58px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--text-primary);flex-shrink:0}
+.tool-btn svg{width:22px;height:22px;margin-bottom:2px}
+.tool-btn.active{color:var(--accent-cyan);border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
 .inspect-panel{flex:0 0 auto;background:var(--bg-surface);border-top:1px solid var(--border-hairline);padding:12px 14px;overflow-y:auto;max-height:46%}
 .inspect-panel>*+*{margin-top:10px}
-.inspect-controls-row{display:flex;flex-wrap:wrap;align-items:center;margin:-4px}
-.inspect-controls-row>*{margin:4px}
+.rmode-row{display:flex;overflow-x:auto;margin:0 -4px}
+.rmode-row::-webkit-scrollbar{display:none}
+.rmode-row>*{margin:0 4px}
 #app-shell.wide .inspect-panel{width:300px;max-height:none;border-top:none;border-left:1px solid var(--border-hairline);padding:14px}
 html[data-hand="left"] #app-shell.wide .inspect-panel{border-left:none;border-right:1px solid var(--border-hairline)}
-#caliper-readout{font-size:12px;color:var(--text-secondary)}
-#caliper-readout b{color:var(--accent-cyan);font-size:15px}
-#inspect-device{flex:1 1 auto;min-height:0}
+#app-shell.wide .rmode-row{flex-wrap:wrap;overflow:visible}
+#app-shell.wide .rmode-row>*{margin:4px}
+#model-state{position:absolute;top:0;right:0;bottom:0;left:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto;background:radial-gradient(circle at 50% 42%,var(--canvas-top),var(--canvas-bottom))}
+.state-card{width:100%;max-width:430px;background:var(--bg-surface);border:1px solid var(--border-strong);border-radius:24px;padding:24px 18px 18px;text-align:center;box-shadow:var(--shadow-elevated);margin:auto}
+.state-card h2{font-size:21px;font-weight:800;margin:8px 0 6px;letter-spacing:-.01em}
+.state-card p{font-size:15px;color:var(--text-secondary);margin:0 0 16px}
+.state-card .primary-btn{width:100%;min-height:58px;font-size:17px}
+.state-card .btns{margin-top:6px}
+.state-card .btns .secondary-btn{flex:1 1 120px}
+.state-icon{width:64px;height:64px;border-radius:50%;margin:0 auto;display:flex;align-items:center;justify-content:center;background:var(--accent-cyan-soft);color:var(--accent-cyan)}
+.state-icon svg{width:32px;height:32px}
+.state-icon.warn{background:var(--status-amber-soft);color:var(--status-amber)}
+.big-pct{font-size:52px;font-weight:900;font-family:var(--font-mono);color:var(--accent-cyan);line-height:1}
+#ms-progress .progress-track{height:12px;margin:4px 0 14px}
+#ms-hot{color:var(--status-amber);font-weight:700}
+.howto{text-align:left;margin:0 0 16px;padding:0;list-style:none}
+.howto li{display:flex;align-items:flex-start;font-size:15px;color:var(--text-primary);margin-top:8px}
+.howto li b{flex-shrink:0;width:26px;height:26px;border-radius:50%;background:var(--accent-cyan-soft);color:var(--accent-cyan);display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-right:10px}
 
-/* ===== 7. Reconstruct ===== */
+/* ===== 7. Reconstruction details (an Advanced page) ===== */
 .pipeline-list>*+*{margin-top:10px}
 .stage-card{background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:12px;transition:border-color 150ms}
 .stage-card>*+*{margin-top:8px}
@@ -270,11 +298,6 @@ html[data-hand="left"] #app-shell.wide .inspect-panel{border-left:none;border-ri
 .stage-num{width:22px;height:22px;border-radius:50%;background:var(--bg-surface);border:1px solid var(--border-strong);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;flex-shrink:0;margin-right:8px}
 .stage-sub{font-size:11px;color:var(--text-secondary);margin-left:30px}
 .stage-card .progress-track{background:var(--bg-surface)}
-.export-grid{display:flex;flex-wrap:wrap;margin:-4px}
-.export-card{flex:1 1 150px;min-height:64px;margin:4px;padding:10px 12px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);text-align:left;display:flex;flex-direction:column;justify-content:center}
-.export-card:active{border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
-.export-card strong{font-size:12px;display:flex;align-items:center;justify-content:space-between}
-.export-card span.s{font-size:11px;color:var(--text-secondary);margin-top:3px}
 .thermal-banner{display:none;align-items:center;padding:10px 12px;border-radius:var(--radius-md);background:var(--status-amber-soft);border:1px solid var(--status-amber);color:var(--status-amber);font-size:12px;font-weight:700}
 .thermal-banner.visible{display:flex}
 .thermal-banner svg{margin-right:10px;flex-shrink:0}
@@ -285,12 +308,47 @@ html[data-hand="left"] #app-shell.wide .inspect-panel{border-left:none;border-ri
 .seg i{flex:1 1 0;background:var(--bg-elevated);margin-right:2px}
 .seg i.on0{background:var(--status-emerald)}.seg i.on1{background:var(--status-amber)}.seg i.on2{background:var(--status-coral)}
 
-/* ===== 8. Toast ===== */
-#toast-container{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:60;pointer-events:none;max-width:calc(100% - 28px)}
+/* ===== 8. Bottom sheets (Advanced, Export) ===== */
+.sheet-backdrop{display:none;position:fixed;top:0;right:0;bottom:0;left:0;z-index:70;background:rgba(0,0,0,.55)}
+.sheet-backdrop.open{display:block}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-height:88%;z-index:71;background:var(--bg-surface);border:1px solid var(--border-strong);border-bottom:none;border-radius:24px 24px 0 0;box-shadow:0 -12px 40px rgba(0,0,0,.45);display:flex;flex-direction:column;visibility:hidden;pointer-events:none;-webkit-transform:translateY(105%);transform:translateY(105%);transition:transform 220ms ease,visibility 0s linear 220ms}
+.sheet.open{visibility:visible;pointer-events:auto;-webkit-transform:none;transform:none;transition:transform 220ms ease}
+.sheet-grip{width:44px;height:5px;border-radius:3px;background:var(--border-strong);margin:8px auto 0}
+.sheet-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:4px 10px 8px 18px;border-bottom:1px solid var(--border-hairline)}
+.sheet-head h2{font-size:19px;font-weight:800;margin:0}
+.sheet-body{overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 16px 22px}
+.sheet-sec{margin-top:16px}
+.sheet-sec h3{font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--text-muted);margin:0 0 4px}
+.row-btn{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:60px;padding:8px 14px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);font-size:15px;font-weight:700;text-align:left;margin-top:8px}
+.row-btn .sub{display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-top:1px}
+.row-btn .val{color:var(--accent-cyan);font-weight:800;flex-shrink:0;margin-left:10px}
+.row-btn .chev{width:20px;height:20px;color:var(--text-muted);flex-shrink:0;margin-left:10px}
+.tele-wrap{display:flex;flex-wrap:wrap;margin:4px -3px 0}
+.tele-pill{margin:3px;min-height:36px;padding:0 11px;border-radius:var(--radius-pill);background:var(--bg-elevated);border:1px solid var(--border-hairline);font-size:12px;font-weight:700;display:inline-flex;align-items:center;white-space:nowrap;color:var(--text-primary)}
+.tele-pill.muted{color:var(--text-secondary)}.tele-pill.cyan{color:var(--accent-cyan);border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
+.tele-pill.amber{color:var(--status-amber);border-color:var(--status-amber);background:var(--status-amber-soft)}
+.tele-pill.emerald{color:var(--status-emerald);border-color:var(--status-emerald);background:var(--status-emerald-soft)}
+.tele-pill.coral{color:var(--status-coral);border-color:var(--status-coral);background:var(--status-coral-soft)}
+.hud-box{background:var(--bg-elevated);border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:10px 12px;margin-top:8px}
+.hud-head{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:4px}
+.hud-head b{margin-left:8px;text-align:right}
+.hud-box .progress-track{height:6px;background:var(--bg-surface)}
+.hud-box .hud-row+.hud-row{margin-top:8px}
+#hint{font-size:12px;color:var(--text-muted);margin-top:8px}
+.exp-card{display:flex;align-items:center;width:100%;min-height:76px;padding:12px 14px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--border-hairline);text-align:left;margin-top:10px}
+.exp-card:active{border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
+.exp-card.off{opacity:.55}
+.exp-ext{width:60px;height:50px;border-radius:12px;background:var(--accent-cyan-soft);color:var(--accent-cyan);font-weight:900;font-size:14px;font-family:var(--font-mono);display:flex;align-items:center;justify-content:center;margin-right:14px;flex-shrink:0}
+.exp-txt{min-width:0}
+.exp-txt strong{font-size:16px;display:block}
+.exp-txt span{font-size:13px;color:var(--text-secondary);display:block}
+@media (min-width:720px){.sheet{left:50%;right:auto;width:560px;margin-left:-280px}}
+
+/* ===== 9. Toast ===== */
+#toast-container{position:absolute;top:14px;left:50%;-webkit-transform:translateX(-50%);transform:translateX(-50%);z-index:90;pointer-events:none;max-width:calc(100% - 28px)}
 html.demo #toast-container{top:34px}
-.toast{background:var(--bg-glass-strong);border:1px solid var(--accent-cyan);color:var(--text-primary);padding:10px 16px;border-radius:var(--radius-pill);font-size:12px;font-weight:700;box-shadow:var(--shadow-elevated);animation:toastIn 180ms ease forwards;margin-bottom:8px;text-align:center}
+.toast{background:var(--bg-glass-strong);border:1px solid var(--accent-cyan);color:var(--text-primary);padding:10px 16px;border-radius:var(--radius-pill);font-size:13px;font-weight:700;box-shadow:var(--shadow-elevated);animation:toastIn 180ms ease forwards;margin-bottom:8px;text-align:center}
 @keyframes toastIn{from{opacity:0;transform:translateY(-10px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
-@media (max-height:460px){.telemetry-strip{top:6px}html.demo .telemetry-strip{top:6px}}
 </style>
 </head>
 <body>
@@ -300,135 +358,133 @@ html.demo #toast-container{top:34px}
 <div id="toast-container" aria-live="polite"></div>
 <main id="app-main">
 
-<!-- ================= VIEW 1: CAPTURE ================= -->
-<section id="view-capture" class="view-panel active" aria-label="Live capture">
+<!-- ================= SCAN ================= -->
+<section id="view-capture" class="view-panel active" aria-label="Scan">
   <div class="capture-stage" id="capture-stage">
     <canvas id="capture-canvas"></canvas>
     <div id="capture-halo"></div>
-    <div class="telemetry-strip">
-      <div class="tele-pill muted mono" id="pill-state" role="status" aria-label="Capture state"><span class="dot"></span><span id="state-text">no data</span></div>
-      <button class="tele-pill interactive muted" id="btn-flash" aria-label="Toggle flash: off or torch">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="flash-label">Flash: --</span>
+    <div class="cap-top">
+      <button class="icon-btn" id="btn-flash" aria-label="Torch off. Tap to switch the torch on">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="lbl" id="flash-label">Torch off</span>
       </button>
-      <button class="tele-pill interactive" id="btn-dur" aria-label="Scan duration"><span id="dur-label">10 s</span></button>
-      <div class="tele-pill muted mono" id="pill-exp" aria-label="Exposure and ISO"><span id="exp-text">-- ms | ISO --</span></div>
-      <div class="tele-pill muted mono" id="pill-lock" title="AE/AF/AWB lock state from the last scan report"><span id="lock-text">AE/AF/AWB n/a</span></div>
-      <div class="tele-pill muted mono" id="pill-thermal"><span id="thermal-text">thermal n/a</span></div>
-      <div class="tele-pill muted mono" id="pill-tracks"><span id="tracks-text">tracks n/a</span></div>
-      <div class="tele-pill amber" id="pill-nopreview" style="display:none" role="status"><span>YUV only, no preview</span></div>
-    </div>
-
-    <div id="blur-alert-pill" role="alert"><span id="blur-alert-text">Slow down - blur gated</span></div>
-    <div id="hold-overlay" role="status"><div class="big">HOLD STILL</div><div class="sub mono" id="hold-sub">waiting for gyro</div></div>
-
-    <div class="gyro-hud-chip">
-      <div class="hud-row">
-        <div class="hud-head"><span>|&omega;| GYRO vs STEADY</span><b class="mono" id="gyro-val">-- rad/s</b></div>
-        <div class="progress-track" id="gyro-track"><div class="progress-fill" id="gyro-fill"></div><div class="gauge-marker" id="gyro-marker" style="left:12.5%"></div></div>
+      <div id="coverage-dome-hud" class="hidden" aria-label="Coverage">
+        <canvas id="dome-canvas" width="192" height="152"></canvas>
+        <div class="dome-label"><span>Covered</span><span id="coverage-pct-text" class="na">n/a</span></div>
       </div>
-      <div class="hud-row">
-        <div class="hud-head"><span>PREDICTED BLUR vs LIMIT</span><b class="mono" id="blur-val">-- px</b></div>
-        <div class="progress-track" id="blur-track"><div class="progress-fill" id="blur-fill"></div><div class="gauge-marker" style="left:50%"></div></div>
-      </div>
-      <div id="hint">Waiting for telemetry.</div>
     </div>
-
-    <div id="coverage-dome-hud" class="na">
-      <canvas id="dome-canvas" width="192" height="152"></canvas>
-      <div class="dome-label mono"><span>DOME</span><span id="coverage-pct-text" class="na">n/a</span></div>
-    </div>
-
-    <div class="overlay-chips-bar" role="group" aria-label="Capture overlays">
-      <button class="touch-pill active" data-overlay="vio"><span class="dot"></span><span>VIO Tracks</span></button>
-      <button class="touch-pill" data-overlay="disparity" disabled title="Not reported by the app yet"><span class="dot"></span><span>Stereo Disparity (n/a)</span></button>
-      <button class="touch-pill" data-overlay="tsdf" disabled title="Not reported by the app yet"><span class="dot"></span><span>Coarse TSDF (n/a)</span></button>
-      <button class="touch-pill active" data-overlay="dome"><span class="dot"></span><span>Coverage Dome</span></button>
-    </div>
-
-    <div id="result-card" class="hide" role="status"></div>
+    <div id="guide" role="status" aria-live="polite"><div class="guide-box"><div id="guide-title">Point the camera at the object</div><div id="guide-sub">Then tap the red button and move the phone sideways around it.</div></div></div>
+    <div id="result-card" class="hide" role="dialog" aria-label="Scan result"></div>
   </div>
 
   <div class="capture-deck">
-    <div class="deck-side-slot left-slot">
-      <div class="kf-badge-box"><span class="kf-num mono" id="kf-count-text">--</span><span class="kf-lbl" id="kf-dropped-text">frames</span></div>
-      <button id="btn-pause" class="reset-scan-btn" aria-label="Pause or resume the scan" disabled>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" id="pause-icon"><path d="M8 5v14M16 5v14"/></svg><span id="pause-label">Pause</span>
-      </button>
+    <div class="dur-seg" id="dur-seg" role="radiogroup" aria-label="Scan length">
+      <button data-dur="5" role="radio">5 s</button><button data-dur="10" role="radio">10 s</button><button data-dur="20" role="radio">20 s</button><button data-dur="30" role="radio">30 s</button>
     </div>
-    <div class="shutter-wrap">
-      <svg class="shutter-ring-svg" viewBox="0 0 76 76" aria-hidden="true">
-        <circle cx="38" cy="38" r="34" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="4"/>
-        <circle id="ring" cx="38" cy="38" r="34" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-dasharray="213.63" stroke-dashoffset="213.63"/>
-      </svg>
-      <button id="btn-scan" class="shutter-btn" aria-label="Start scan"><span class="shutter-core"></span></button>
-    </div>
-    <div class="deck-side-slot right-slot">
-      <button id="btn-reset-scan" class="reset-scan-btn" aria-label="Reset scan">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>Reset</span>
-      </button>
+    <div class="deck-row">
+      <div class="deck-side l"><div id="deck-time" class="hide" aria-live="off"></div></div>
+      <div class="shutter-col">
+        <div class="shutter-wrap">
+          <svg class="shutter-ring-svg" viewBox="0 0 88 88" aria-hidden="true">
+            <circle cx="44" cy="44" r="40" fill="none" stroke="rgba(148,163,184,0.25)" stroke-width="5"/>
+            <circle id="ring" cx="44" cy="44" r="40" fill="none" stroke="#10B981" stroke-width="5" stroke-linecap="round" stroke-dasharray="251.33" stroke-dashoffset="251.33"/>
+          </svg>
+          <button id="btn-scan" class="shutter-btn" aria-label="Start scan"><span class="shutter-core"></span></button>
+        </div>
+        <div id="shutter-cap">Start</div>
+      </div>
+      <div class="deck-side r">
+        <button id="btn-reset-scan" class="reset-scan-btn hide" aria-label="Cancel this scan">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg><span>Cancel</span>
+        </button>
+      </div>
     </div>
   </div>
 </section>
 
-<!-- ================= VIEW 2: INSPECT ================= -->
-<section id="view-inspect" class="view-panel" aria-label="3D inspection">
-  <div class="sub-tabs">
-    <button class="touch-pill active" data-itab="model">3D Model</button>
-    <button class="touch-pill" data-itab="device">Device</button>
-  </div>
+<!-- ================= MODEL (3D view, progress, export) ================= -->
+<section id="view-inspect" class="view-panel" aria-label="3D model">
   <div id="inspect-model">
-    <div class="inspect-stage" id="inspect-stage">
-      <canvas id="inspect-canvas"></canvas>
-      <canvas id="inspect-overlay"></canvas>
-      <div id="viewer-msg"></div>
-      <div class="inspect-top-bar" role="radiogroup" aria-label="Render modes">
+    <div class="model-col">
+      <div class="inspect-stage" id="inspect-stage">
+        <canvas id="inspect-canvas"></canvas>
+        <canvas id="inspect-overlay"></canvas>
+        <div id="viewer-msg"></div>
+        <div id="measure-chip" class="hide"><div id="caliper-readout">Tap two points on the model to measure.</div><button class="secondary-btn" id="btn-caliper-clear" aria-label="Clear measurement">Clear</button></div>
+        <div class="stage-tools">
+          <button class="icon-btn" id="btn-inspect-reset" aria-label="Fit the model in view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        </div>
+      </div>
+      <div class="model-bar" id="model-bar">
+        <button class="tool-btn" id="btn-caliper-toggle" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M6 8v8M18 8v8M10 10v4M14 10v4"/></svg><span>Measure</span></button>
+        <button class="primary-btn" id="btn-export-open"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg><span>Export / Share</span></button>
+        <button class="tool-btn" id="btn-tools" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>View</span></button>
+      </div>
+    </div>
+    <aside class="inspect-panel hide" id="inspect-panel" aria-label="View options">
+      <div class="rmode-row" role="radiogroup" aria-label="Render modes">
         <button class="touch-pill active" data-rmode="shaded">Shaded</button>
         <button class="touch-pill" data-rmode="normals">Normals</button>
         <button class="touch-pill hide" data-rmode="conf" id="rm-conf">Confidence</button>
         <button class="touch-pill" data-rmode="wire">Wireframe</button>
-        <button class="touch-pill" data-rmode="points">Point Cloud</button>
+        <button class="touch-pill" data-rmode="points">Points</button>
       </div>
-    </div>
-    <aside class="inspect-panel">
-      <div class="inspect-controls-row">
-        <button class="touch-pill active" id="btn-caliper-toggle" style="flex:1 1 auto">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h20M6 8v8M18 8v8M10 10v4M14 10v4"/></svg><span>Metric Calipers</span>
-        </button>
-        <button class="touch-pill" id="btn-caliper-clear" aria-label="Clear calipers"><span>Clear</span></button>
-        <button class="touch-pill" id="btn-inspect-reset" aria-label="Fit camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></svg><span>Fit</span></button>
-      </div>
-      <div id="caliper-readout">Calipers on: tap two surface points to measure.</div>
       <div class="slider-wrap">
-        <div class="slider-label-row"><span>Z Cross-Section</span><span class="mono" id="slice-val-label" style="color:var(--accent-cyan)">Full</span></div>
+        <div class="slider-label-row"><span>Cut from the top</span><span class="mono" id="slice-val-label" style="color:var(--accent-cyan)">Full</span></div>
         <input id="slider-slice" class="metro-slider" type="range" min="0" max="1000" step="1" value="1000" aria-label="Z cross-section height" />
       </div>
       <div class="slider-wrap">
-        <div class="slider-label-row"><span>Optical Zoom</span><span class="mono" id="zoom-val-label">1.00x</span></div>
+        <div class="slider-label-row"><span>Zoom</span><span class="mono" id="zoom-val-label">1.00x</span></div>
         <input id="slider-zoom" class="metro-slider" type="range" min="0.4" max="4" step="0.05" value="1" aria-label="Zoom level" />
       </div>
       <div class="kv">
-        <div class="cell"><div class="l">Bounding Box</div><div class="v mono na" id="m-bbox">n/a</div></div>
+        <div class="cell"><div class="l">Size</div><div class="v mono na" id="m-bbox">n/a</div></div>
         <div class="cell"><div class="l">Surface Area</div><div class="v mono na" id="m-area">n/a</div></div>
         <div class="cell"><div class="l">Vertices / Faces</div><div class="v mono na" id="m-count">n/a</div></div>
         <div class="cell"><div class="l">Mean Confidence</div><div class="v mono na" id="m-conf">n/a</div></div>
       </div>
     </aside>
   </div>
-  <div id="inspect-device" class="scroll-view hide">
-    <div class="view-header"><div class="view-title-group"><h1>Device capabilities</h1><p id="insp-sub">From the last probe report.</p></div>
-      <button class="secondary-btn" id="btn-devreport">Device report</button></div>
-    <div id="device-body"></div>
+  <div id="model-state">
+    <div class="state-card hide" id="ms-empty">
+      <div class="state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></div>
+      <h2>No 3D model yet</h2>
+      <ol class="howto"><li><b>1</b><span>Put the object on a table with some texture around it.</span></li><li><b>2</b><span>Tap the red button and move the phone sideways in a slow arc around the object.</span></li><li><b>3</b><span>The 3D model builds on the phone in about 2 to 3 minutes.</span></li></ol>
+      <button class="primary-btn" id="ms-go-scan">Start scanning</button>
+    </div>
+    <div class="state-card hide" id="ms-ready">
+      <div class="state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></div>
+      <h2>Your scan is ready</h2>
+      <p id="ms-ready-sub">Build the 3D model on the phone. It takes about 2 to 3 minutes.</p>
+      <button class="primary-btn" id="ms-recon"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>Reconstruct 3D model</button>
+    </div>
+    <div class="state-card hide" id="ms-progress" role="status">
+      <div class="big-pct" id="ms-pct">0%</div>
+      <h2 id="ms-stage">Starting</h2>
+      <div class="progress-track"><div class="progress-fill" id="ms-fill"></div></div>
+      <p id="ms-note">Usually 2 to 3 minutes. You can lock the phone; it keeps working.</p>
+      <div class="btns center"><button class="secondary-btn" id="ms-cancel">Cancel</button><button class="secondary-btn" id="ms-details">Details</button></div>
+    </div>
+    <div class="state-card hide" id="ms-failed" role="alert">
+      <div class="state-icon warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/><circle cx="12" cy="12" r="10"/></svg></div>
+      <h2 id="ms-fail-title">Reconstruction failed</h2>
+      <p id="ms-fail-body"></p>
+      <button class="primary-btn" id="ms-scan-again">Scan again</button>
+      <div class="btns center"><button class="secondary-btn" id="ms-retry">Try this scan again</button><button class="secondary-btn" id="ms-fail-close">Close</button></div>
+      <details><summary>Technical details</summary><pre class="mono" id="ms-fail-raw"></pre></details>
+    </div>
   </div>
 </section>
 
-<!-- ================= VIEW 3: RECONSTRUCT ================= -->
-<section id="view-reconstruct" class="view-panel scroll-view" aria-label="On-device reconstruction">
+<!-- ================= ADVANCED: reconstruction details ================= -->
+<section id="view-reconstruct" class="view-panel scroll-view" aria-label="Reconstruction details">
+  <div class="back-row"><button class="back-btn" data-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6"/></svg>Back</button></div>
   <div class="view-header">
-    <div class="view-title-group"><h1>On-device reconstruction</h1><p class="mono" id="bundle-meta">No capture in this session yet.</p></div>
+    <div class="view-title-group"><h1>Reconstruction details</h1><p class="mono" id="bundle-meta">No capture in this session yet.</p></div>
     <div class="btns">
       <button class="primary-btn" id="btn-recon-run"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span id="recon-run-label">Reconstruct</span></button>
       <button class="secondary-btn hide" id="btn-recon-cancel">Cancel</button>
       <button class="secondary-btn" id="btn-recon-clear">Clear</button>
+      <button class="secondary-btn" data-open-export>Export</button>
     </div>
   </div>
   <div id="thermal-banner" class="thermal-banner" role="status">
@@ -461,30 +517,19 @@ html.demo #toast-container{top:34px}
         <div class="card-header"><h2 class="card-title">Reconstruction metrics</h2><span class="badge badge-muted mono" id="metrics-badge">NONE</span></div>
         <div id="metrics-body" class="empty">Run a reconstruction to see metrics.</div>
       </div>
-      <div class="card" style="margin-top:14px">
-        <div class="card-header"><h2 class="card-title">Export sheet</h2><span class="badge badge-cyan mono">FLOSS / Open</span></div>
-        <div class="export-grid">
-          <button class="export-card" data-export="glb"><strong><span>glTF 2.0 mesh</span><span class="mono" style="color:var(--accent-cyan)">.glb</span></strong><span class="s">Metric mesh, normals, vertex colours</span></button>
-          <button class="export-card" data-export="ply"><strong><span>PLY</span><span class="mono" style="color:var(--accent-cyan)">.ply</span></strong><span class="s">Metric XYZ + vertex colours</span></button>
-          <button class="export-card" data-export="points_step"><strong><span>STEP points</span><span class="mono" style="color:var(--accent-cyan)">.step</span></strong><span class="s">Point cloud for CAD reverse engineering</span></button>
-          <button class="export-card" data-export="mcap"><strong><span>Raw MCAP</span><span class="mono" style="color:var(--accent-cyan)">.mcap</span></strong><span class="s">Frames + IMU sensor bundle</span></button>
-          <button class="export-card" data-export="report"><strong><span>Report</span><span class="mono" style="color:var(--accent-cyan)">.json</span></strong><span class="s">holoscan_core.report/1</span></button>
-        </div>
-      </div>
     </div>
   </div>
   <div id="recon-last"></div>
 </section>
 
-<!-- ================= VIEW 4: RIG & CALIB ================= -->
+<!-- ================= ADVANCED: rig & calibration ================= -->
 <section id="view-calib" class="view-panel scroll-view" aria-label="Rig and calibration">
+  <div class="back-row"><button class="back-btn" data-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6"/></svg>Back</button></div>
   <div class="view-header">
     <div class="view-title-group"><h1>Rig profile &amp; checks</h1><p id="rig-source">Source: none yet.</p></div>
     <div class="btns">
       <button class="secondary-btn" id="btn-reload-rig">Reload</button>
       <button class="secondary-btn" id="btn-copy-json">Copy JSON</button>
-      <button class="secondary-btn" id="btn-theme" aria-label="Toggle dark or outdoor daylight theme">Theme</button>
-      <button class="secondary-btn" id="btn-hand" aria-label="Flip left or right handed layout">Hand: <span id="hand-text" style="margin-left:4px">R</span></button>
     </div>
   </div>
   <div id="rig-cams"></div>
@@ -503,23 +548,91 @@ html.demo #toast-container{top:34px}
     <div class="card-header"><h2 class="card-title">Manifest</h2><span class="badge badge-cyan mono" id="manifest-badge">PREVIEW</span></div>
     <pre class="toml-pre mono" id="manifest"></pre>
   </div>
-  <div class="note" id="app-version-line"></div>
+</section>
+
+<!-- ================= ADVANCED: device capabilities ================= -->
+<section id="view-device" class="view-panel" aria-label="Device capabilities">
+  <div id="inspect-device" class="scroll-view">
+    <div class="back-row"><button class="back-btn" data-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6"/></svg>Back</button></div>
+    <div class="view-header"><div class="view-title-group"><h1>Device capabilities</h1><p id="insp-sub">From the last probe report.</p></div>
+      <button class="secondary-btn" id="btn-devreport">Device report</button></div>
+    <div id="device-body"></div>
+  </div>
 </section>
 </main>
 
 <nav id="app-nav" aria-label="Primary views">
   <div class="nav-brand-rail"><span class="brand-dot"></span><span>HOLOSCAN</span></div>
-  <button class="nav-btn active" data-view="capture" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/></svg><span>Capture</span></button>
-  <button class="nav-btn" data-view="inspect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>Inspect</span></button>
-  <button class="nav-btn" data-view="reconstruct"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span>Reconstruct</span></button>
-  <button class="nav-btn" data-view="calib"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>Rig &amp; Calib</span></button>
-  <div class="nav-rail-utils">
-    <button class="util-icon-btn" id="btn-hand2" title="Flip left/right handed"><span id="rail-hand-lbl">R-Hand</span></button>
-    <button class="util-icon-btn" id="btn-theme2" title="Toggle daylight / dark"><span>Theme</span></button>
-  </div>
+  <button class="nav-btn active" data-view="capture" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/></svg><span>Scan</span></button>
+  <button class="nav-btn" data-view="inspect"><span class="nav-dot"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>3D Model</span></button>
+  <button class="nav-btn" id="btn-more" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Advanced</span></button>
 </nav>
 </div>
 
+<!-- ================= SHEETS ================= -->
+<div class="sheet-backdrop" id="sheet-backdrop"></div>
+<section class="sheet" id="adv-sheet" role="dialog" aria-modal="true" aria-labelledby="adv-title">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h2 id="adv-title">Advanced</h2><button class="icon-btn flat" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="sheet-body">
+    <div class="sheet-sec"><h3>Live sensor readout</h3>
+      <div class="tele-wrap">
+        <div class="tele-pill muted mono" id="pill-state" role="status" aria-label="Capture state"><span class="dot"></span><span id="state-text">no data</span></div>
+        <div class="tele-pill muted mono" id="pill-exp" aria-label="Exposure and ISO"><span id="exp-text">-- ms | ISO --</span></div>
+        <div class="tele-pill muted mono" id="pill-lock"><span id="lock-text">AE/AF/AWB n/a</span></div>
+        <div class="tele-pill muted mono" id="pill-thermal"><span id="thermal-text">thermal n/a</span></div>
+        <div class="tele-pill muted mono" id="pill-tracks"><span id="tracks-text">tracks n/a</span></div>
+        <div class="tele-pill mono" id="pill-frames"><span id="kf-count-text">--</span>&nbsp;<span id="kf-dropped-text">frames</span></div>
+        <div class="tele-pill amber" id="pill-nopreview" style="display:none" role="status"><span>YUV only, no preview</span></div>
+      </div>
+      <div class="hud-box">
+        <div class="hud-row">
+          <div class="hud-head"><span>|&omega;| GYRO vs STEADY</span><b class="mono" id="gyro-val">-- rad/s</b></div>
+          <div class="progress-track" id="gyro-track"><div class="progress-fill" id="gyro-fill"></div><div class="gauge-marker" id="gyro-marker" style="left:12.5%"></div></div>
+        </div>
+        <div class="hud-row">
+          <div class="hud-head"><span>PREDICTED BLUR vs LIMIT</span><b class="mono" id="blur-val">-- px</b></div>
+          <div class="progress-track" id="blur-track"><div class="progress-fill" id="blur-fill"></div><div class="gauge-marker" style="left:50%"></div></div>
+        </div>
+        <div id="hint">Waiting for telemetry.</div>
+      </div>
+    </div>
+    <div class="sheet-sec"><h3>Camera overlays</h3>
+      <div class="switch-row"><div><div class="lbl">Feature tracks</div><div class="sub">Points the tracker follows, when the app reports them</div></div><button class="switch-btn" data-overlay="vio" role="switch" aria-checked="false" aria-label="Feature tracks overlay"></button></div>
+      <div class="switch-row"><div><div class="lbl">Coverage dome</div><div class="sub">Which directions you have scanned, when reported</div></div><button class="switch-btn" data-overlay="dome" role="switch" aria-checked="true" aria-label="Coverage dome overlay"></button></div>
+    </div>
+    <div class="sheet-sec"><h3>Details</h3>
+      <button class="row-btn" data-goto="reconstruct"><span>Reconstruction details<span class="sub">Pipeline stages, thermal, memory, metrics, last capture quality</span></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg></button>
+      <button class="row-btn" data-goto="calib"><span>Rig &amp; calibration<span class="sub">Camera profile, computed checks, manifest JSON</span></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg></button>
+      <button class="row-btn" data-goto="device"><span>Device capabilities<span class="sub">Cameras and IMU from the probe report</span></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg></button>
+    </div>
+    <div class="sheet-sec"><h3>Files</h3>
+      <button class="row-btn" data-open-export><span>Export files<span class="sub">Mesh, point cloud, raw scan, report</span></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg></button>
+      <button class="row-btn" id="btn-share"><span>Share last scan report<span class="sub">holoscan_core.report/1 JSON</span></span></button>
+      <button class="row-btn" id="btn-devreport-adv"><span>Run device report<span class="sub">Probe cameras and IMU on this phone</span></span></button>
+    </div>
+    <div class="sheet-sec"><h3>Display</h3>
+      <button class="row-btn" id="btn-theme" aria-label="Toggle dark or outdoor daylight theme"><span>Theme<span class="sub">Daylight is easier to read outdoors</span></span><span class="val" id="theme-text">Dark</span></button>
+      <button class="row-btn" id="btn-hand" aria-label="Flip left or right handed layout"><span>Handedness<span class="sub">Which side the controls sit on</span></span><span class="val" id="hand-text">Right</span></button>
+    </div>
+    <div class="note" id="app-version-line" style="margin-top:14px"></div>
+  </div>
+</section>
+<section class="sheet" id="export-sheet" role="dialog" aria-modal="true" aria-labelledby="export-title">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h2 id="export-title">Export / Share</h2><button class="icon-btn flat" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="sheet-body">
+    <p class="note" id="export-note" style="font-size:14px;margin:12px 0 2px">Pick a format. Android's share menu opens so you can save the file or send it to another app.</p>
+    <button class="exp-card" data-export="glb"><span class="exp-ext">GLB</span><span class="exp-txt"><strong>3D model with colour</strong><span>Viewers, AR, Blender, the web</span></span></button>
+    <button class="exp-card" data-export="stl"><span class="exp-ext">STL</span><span class="exp-txt"><strong>For 3D printing</strong><span>Slicers such as Cura or PrusaSlicer</span></span></button>
+    <button class="exp-card" data-export="ply"><span class="exp-ext">PLY</span><span class="exp-txt"><strong>Mesh with vertex colours</strong><span>MeshLab, CloudCompare</span></span></button>
+    <details><summary>More formats</summary>
+      <button class="exp-card" data-export="points_step"><span class="exp-ext">STEP</span><span class="exp-txt"><strong>Point cloud for CAD</strong><span>Reverse engineering in a CAD tool</span></span></button>
+      <button class="exp-card" data-export="mcap"><span class="exp-ext">MCAP</span><span class="exp-txt"><strong>Raw scan</strong><span>Frames and IMU, for host reconstruction</span></span></button>
+      <button class="exp-card" data-export="report"><span class="exp-ext">JSON</span><span class="exp-txt"><strong>Scan report</strong><span>holoscan_core.report/1</span></span></button>
+    </details>
+  </div>
+</section>
 <script>
 /* WebViews older than Chromium 49 lack CSS custom properties, which the theme needs: hand over to the native UI. */
 (function () {
@@ -638,7 +751,7 @@ html.demo #toast-container{top:34px}
   var S = {
     view: "capture", durS: 10, lockUntil: 0, lastTele: 0, tele: null, state: null,
     scan: null, device: null, last: null, dropped: null, frames: null,
-    flashLocal: null, overlays: { vio: true, dome: true },
+    flashLocal: null, overlays: { vio: false, dome: true }, prevView: "capture", lowSince: 0,
     rig: { fpx: 1000, expMs: 8, fps: 30, blurLimit: 1.5, steady: 0.05, omega: 0.1 },
     rigProfile: null, rigRaw: ""
   };
@@ -652,24 +765,50 @@ html.demo #toast-container{top:34px}
   window.addEventListener("resize", layout);
   window.addEventListener("orientationchange", function () { setTimeout(layout, 150); });
 
-  function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); store("theme", t); drawDome(); drawTracks(); V.dirty = true; renderViewer(); }
+  function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); store("theme", t); setText($("theme-text"), t === "daylight" ? "Daylight" : "Dark"); drawDome(); drawTracks(); V.dirty = true; renderViewer(); }
   function toggleTheme() { var t = document.documentElement.getAttribute("data-theme") === "dark" ? "daylight" : "dark"; applyTheme(t); toast(t === "daylight" ? "Outdoor daylight theme" : "Dark theme"); }
-  function applyHand(h) { document.documentElement.setAttribute("data-hand", h); store("hand", h); setText($("hand-text"), h === "left" ? "L" : "R"); setText($("rail-hand-lbl"), h === "left" ? "L-Hand" : "R-Hand"); layout(); }
+  function applyHand(h) { document.documentElement.setAttribute("data-hand", h); store("hand", h); setText($("hand-text"), h === "left" ? "Left" : "Right"); layout(); }
   function toggleHand() { var h = document.documentElement.getAttribute("data-hand") === "right" ? "left" : "right"; applyHand(h); toast(h === "left" ? "Left-handed layout" : "Right-handed layout"); }
-  $("btn-theme").onclick = toggleTheme; $("btn-theme2").onclick = toggleTheme;
-  $("btn-hand").onclick = toggleHand; $("btn-hand2").onclick = toggleHand;
+  $("btn-theme").onclick = toggleTheme;
+  $("btn-hand").onclick = toggleHand;
 
+  /* Primary views are Scan (capture) and 3D Model (inspect). The engineering pages (reconstruct, calib, device) open
+     from the Advanced sheet and have a Back button to the primary view they came from. */
+  var PRIMARY = { capture: true, inspect: true };
   function switchView(v) {
+    if (PRIMARY[v]) { S.prevView = v; }
     S.view = v;
+    closeSheets();
     $$(".view-panel").forEach(function (p) { p.classList.toggle("active", p.id === "view-" + v); });
     $$(".nav-btn").forEach(function (b) {
-      var on = b.getAttribute("data-view") === v;
+      var dv = b.getAttribute("data-view"), on = dv ? dv === v : !PRIMARY[v];
       b.classList.toggle("active", on);
-      if (on) { b.setAttribute("aria-current", "page"); } else { b.removeAttribute("aria-current"); }
+      if (on && dv) { b.setAttribute("aria-current", "page"); } else { b.removeAttribute("aria-current"); }
     });
+    if (v === "inspect") { $$('.nav-btn[data-view="inspect"]').forEach(function (b) { b.classList.remove("news"); }); renderModel(); }
     resizeAll();
   }
-  $$(".nav-btn").forEach(function (b) { b.onclick = function () { switchView(b.getAttribute("data-view")); }; });
+  $$(".nav-btn[data-view]").forEach(function (b) { b.onclick = function () { switchView(b.getAttribute("data-view")); }; });
+  $$("[data-back]").forEach(function (b) { b.onclick = function () { switchView(S.prevView || "capture"); }; });
+  $$("[data-goto]").forEach(function (b) { b.onclick = function () { switchView(b.getAttribute("data-goto")); }; });
+
+  /* bottom sheets */
+  function openSheet(id) {
+    closeSheets();
+    $("sheet-backdrop").className = "sheet-backdrop open";
+    $(id).classList.add("open");
+    var c = $(id).querySelector("[data-close]"); if (c) { try { c.focus(); } catch (e) { /* old WebView */ } }
+  }
+  function closeSheets() {
+    $("sheet-backdrop").className = "sheet-backdrop";
+    $$(".sheet").forEach(function (s) { s.classList.remove("open"); });
+  }
+  $("sheet-backdrop").onclick = closeSheets;
+  $$("[data-close]").forEach(function (b) { b.onclick = closeSheets; });
+  $("btn-more").onclick = function () { if ($("adv-sheet").classList.contains("open")) { closeSheets(); } else { openSheet("adv-sheet"); } };
+  function openExport() { renderExport(); openSheet("export-sheet"); }
+  $$("[data-open-export]").forEach(function (b) { b.onclick = openExport; });
+  document.addEventListener("keydown", function (e) { if (e.keyCode === 27) { closeSheets(); } }, false);
 
   /* =====================================================================
      3. CAPTURE: telemetry, KLT track overlay, coverage dome, gates, controls
@@ -707,28 +846,34 @@ html.demo #toast-container{top:34px}
     btn.className = "shutter-btn" + (rec ? " recording" : (pau ? " paused" : (busy ? " wait" : "")));
     btn.disabled = !(rec || pau || !busy);
     btn.setAttribute("aria-label", rec ? "Pause scan" : (pau ? "Resume scan" : (busy ? "Scan in progress" : "Start " + S.durS + " second scan")));
-    var pb = $("btn-pause"); pb.disabled = !(rec || pau);
-    setText($("pause-label"), pau ? "Resume" : "Pause");
-    $("pause-icon").innerHTML = pau ? '<polygon points="7,4 20,12 7,20" fill="currentColor"/>' : '<path d="M8 5v14M16 5v14"/>';
+    setText($("shutter-cap"), rec ? "Pause" : (pau ? "Resume" : (busy ? "" : "Start")));
+    /* Cancel only while a scan owns the camera; the duration is fixed once a scan starts */
+    $("btn-reset-scan").className = "reset-scan-btn" + (busy ? "" : " hide");
+    $$("#dur-seg button").forEach(function (b) {
+      var on = Number(b.getAttribute("data-dur")) === S.durS;
+      b.className = on ? "active" : ""; b.setAttribute("aria-checked", String(on)); b.disabled = busy;
+    });
   }
   $("btn-scan").onclick = function () {
     var s = S.state;
     if (s === "recording") { bridge.pauseScan(); return; }
     if (s === "paused") { bridge.resumeScan(); return; }
     if (isBusy()) { return; }
-    S.lockUntil = Date.now() + 2500; hideResult();
-    bridge.startScan(S.durS * 1000); renderShutter();
+    S.lockUntil = Date.now() + 2500; S.lowSince = 0; hideResult();
+    bridge.startScan(S.durS * 1000); renderShutter(); renderGuide();
   };
-  $("btn-pause").onclick = function () { if (S.state === "paused") { bridge.resumeScan(); } else if (S.state === "recording") { bridge.pauseScan(); } };
-  $("btn-reset-scan").onclick = function () { S.lockUntil = 0; hideResult(); bridge.resetScan(); toast("Scan reset"); };
+  $("btn-reset-scan").onclick = function () { S.lockUntil = 0; hideResult(); bridge.resetScan(); toast("Scan cancelled"); };
   $("btn-devreport").onclick = function () { toast("Probing device..."); bridge.deviceReport(); };
-  function setDuration(s) { S.durS = s; store("dur", s); setText($("dur-label"), s + " s"); renderShutter(); }
-  $("btn-dur").onclick = function () { var i = DURS.indexOf(S.durS); setDuration(DURS[(i + 1) % DURS.length]); };
+  $("btn-devreport-adv").onclick = function () { switchView("device"); $("btn-devreport").onclick(); };
+  $("btn-share").onclick = function () { closeSheets(); bridge.share(); };
+  function setDuration(s) { S.durS = s; store("dur", s); renderShutter(); }
+  $$("#dur-seg button").forEach(function (b) { b.onclick = function () { if (!isBusy()) { setDuration(Number(b.getAttribute("data-dur"))); } }; });
 
   function setFlashLabel(mode) {
-    var known = FLASH_LABEL[mode];
-    setText($("flash-label"), "Flash: " + (known || "--"));
-    $("btn-flash").className = "tele-pill interactive " + (mode === "off" ? "muted" : (known ? "amber" : "muted"));
+    var on = mode === "torch";
+    setText($("flash-label"), on ? "Torch on" : "Torch off");
+    $("btn-flash").className = "icon-btn" + (on ? " on" : "");
+    $("btn-flash").setAttribute("aria-label", on ? "Torch on. Tap to switch it off" : "Torch off. Tap to switch the torch on");
   }
   $("btn-flash").onclick = function () {
     var cur = (S.tele && typeof S.tele.flash === "string") ? S.tele.flash : S.flashLocal;
@@ -737,12 +882,45 @@ html.demo #toast-container{top:34px}
   };
   $$("[data-overlay]").forEach(function (b) {
     b.onclick = function () {
-      var k = b.getAttribute("data-overlay"); if (b.disabled) { return; }
-      S.overlays[k] = !S.overlays[k]; b.classList.toggle("active", S.overlays[k]);
-      if (k === "dome") { $("coverage-dome-hud").classList.toggle("hidden", !S.overlays.dome); }
-      drawTracks();
+      var k = b.getAttribute("data-overlay");
+      S.overlays[k] = !S.overlays[k]; b.setAttribute("aria-checked", String(S.overlays[k])); store("overlay." + k, S.overlays[k] ? 1 : 0);
+      drawTracks(); drawDome();
     };
   });
+
+  /* ----- guidance: one line, only what changes what the user does ----- */
+  /* The telemetry has no translation estimate, so "move more" uses the gyro rate as a proxy: an arc around an object
+     at 20-40 cm turns the phone at roughly 0.2-0.5 rad/s, while standing still or sliding without turning stays under
+     LOW_W. A heuristic nudge, not a baseline measurement; the reconstruction's own baseline check is the real gate. */
+  var LOW_W = 0.08, LOW_MS = 1500;
+  function setGuide(kind, title, sub) {
+    var g = $("guide");
+    g.className = kind ? "k-" + kind : "";
+    setText($("guide-title"), title); setText($("guide-sub"), sub || "");
+  }
+  function renderGuide() {
+    var t = S.tele, st = S.state, phase = t && typeof t.phase === "string" ? t.phase : null;
+    $("guide").style.display = $("result-card").className === "hide" ? "" : "none";
+    if (!t || st === null || st === "idle" || st === "done") {
+      if (Date.now() < S.lockUntil) { setGuide("", "Getting ready", "Keep the object in view"); return; }
+      setGuide("", "Point the camera at the object", "Then tap the red button and move the phone sideways around it.");
+      return;
+    }
+    if (st === "steady_wait") { setGuide("hold", "Hold still", "Recording starts when the phone is steady"); return; }
+    if (st === "paused") { setGuide("hold", "Paused", "Tap the button to continue"); return; }
+    if (st === "recording") {
+      var lim = num(t.blur_limit_px) || 1.5, b = num(t.blur_px), w = num(t.w_rad_s);
+      var rm = num(t.recording_ms), dm = num(t.duration_ms), left = (rm !== null && dm !== null) ? Math.max(0, Math.ceil((dm - rm) / 1000)) : null;
+      if (w !== null && w < LOW_W) { if (!S.lowSince) { S.lowSince = Date.now(); } } else { S.lowSince = 0; }
+      if (b !== null && b > lim) { setGuide("slow", "Slow down", "Moving too fast: the pictures are blurry"); return; }
+      if (S.lowSince && Date.now() - S.lowSince > LOW_MS) { setGuide("move", "Move sideways more", "Walk the phone around the object in a slow arc"); return; }
+      setGuide("go", "Keep moving sideways", "Slow arc around the object, keep it in view");
+      return;
+    }
+    if (phase === "finishing") { setGuide("", "Saving the scan", ""); return; }
+    if (phase === "opening camera") { setGuide("", "Opening the camera", "Keep the object in view"); return; }
+    setGuide("", "Focusing", "Keep the object in view");
+  }
 
   function renderTelemetry(t) {
     var st = effState(t), phase = (typeof t.phase === "string") ? t.phase : null;
@@ -781,17 +959,15 @@ html.demo #toast-container{top:34px}
     bv.style.color = over ? "var(--status-coral)" : "var(--text-primary)";
 
     var recording = (st === "recording"), hold = (st === "steady_wait");
-    var alertOn = over && recording;
-    $("blur-alert-pill").className = alertOn ? "visible" : "";
-    if (alertOn) { setText($("blur-alert-text"), "Slow down - blur gated (" + b.toFixed(2) + " > " + lim.toFixed(1) + " px)"); }
-    $("hold-overlay").className = hold ? "visible" : "";
-    if (hold) { setText($("hold-sub"), "|w| " + fmt(w, 3) + " rad/s, need under " + thr.toFixed(2)); }
     var halo = "";
     if (recording) { halo = over ? "state-blur" : "state-nominal"; } else if (hold) { halo = "state-hold"; } else if (st === "paused") { halo = "state-paused"; }
     $("capture-halo").className = halo;
 
     var rm = num(t.recording_ms), dm = num(t.duration_ms), frac = (rm !== null && dm !== null && dm > 0) ? clamp(rm / dm, 0, 1) : 0;
-    $("ring").setAttribute("stroke-dashoffset", String(213.63 * (1 - frac)));
+    $("ring").setAttribute("stroke-dashoffset", String(251.33 * (1 - frac)));
+    var dt = $("deck-time"), showT = (recording || st === "paused") && rm !== null && dm !== null;
+    dt.className = showT ? "" : "hide";
+    if (showT) { dt.innerHTML = Math.max(0, Math.ceil((dm - rm) / 1000)) + "<small>s left</small>"; }
 
     var bl = num(t.blurry_frames);
     setText($("kf-count-text"), S.frames === null ? "--" : String(S.frames));
@@ -807,7 +983,7 @@ html.demo #toast-container{top:34px}
     if (S.tracks) { setText($("tracks-text"), S.tracks.length + " tracks"); $("pill-tracks").className = "tele-pill mono " + (S.tracks.length ? "emerald" : "amber"); }
     else { setText($("tracks-text"), "tracks n/a"); $("pill-tracks").className = "tele-pill mono muted"; }
     drawTracks(); drawDome();
-    renderShutter();
+    renderShutter(); renderGuide();
   }
 
   /* KLT track overlay: u,v normalised 0..1 over the preview area, assumed to fill the capture stage. */
@@ -826,12 +1002,7 @@ html.demo #toast-container{top:34px}
     if (S.view !== "capture") { return; }
     var sz = sizeCanvas(capCanvas, capCtx), w = sz.w, h = sz.h;
     capCtx.clearRect(0, 0, w, h);
-    if (!S.overlays.vio) { return; }
-    if (!S.tracks) {
-      capCtx.fillStyle = "rgba(148,163,184,.6)"; capCtx.font = "600 11px " + "sans-serif"; capCtx.textAlign = "center";
-      capCtx.fillText("KLT tracks: not reported", w / 2, h * 0.5);
-      return;
-    }
+    if (!S.overlays.vio || !S.tracks) { return; }
     var i, tk, x, y;
     for (i = 0; i < S.tracks.length; i++) {
       tk = S.tracks[i]; if (!tk || num(tk[0]) === null || num(tk[1]) === null) { continue; }
@@ -870,8 +1041,9 @@ html.demo #toast-container{top:34px}
     var pt = $("coverage-pct-text"), hud = $("coverage-dome-hud");
     if (cov && n) {
       var pct = Math.round(sum / n * 100); setText(pt, pct + "%"); pt.className = ""; pt.style.color = pct >= 60 ? "var(--status-emerald)" : "var(--accent-cyan)";
-      hud.classList.remove("na");
-    } else { setText(pt, "n/a"); pt.className = "na"; pt.style.color = ""; hud.classList.add("na"); }
+    } else { setText(pt, "n/a"); pt.className = "na"; pt.style.color = ""; }
+    /* only shown when the app reports coverage: an empty dome tells the user nothing */
+    hud.className = (cov && n && S.overlays.dome && (sum > 0 || S.state === "recording")) ? "" : "hidden";
   }
 
   /* staleness: native side stopped sending */
@@ -879,25 +1051,53 @@ html.demo #toast-container{top:34px}
     if (S.lastTele && Date.now() - S.lastTele > 2500 && S.state !== null) {
       S.state = null; S.tele = null; S.tracks = null; S.coverage = null;
       $("pill-state").className = "tele-pill mono muted"; setText($("state-text"), "no telemetry");
-      $("capture-halo").className = ""; $("hold-overlay").className = ""; $("blur-alert-pill").className = "";
+      $("capture-halo").className = ""; $("deck-time").className = "hide";
       setText($("hint"), "No telemetry from the app."); setText($("tracks-text"), "tracks n/a");
-      drawTracks(); drawDome(); renderShutter();
+      drawTracks(); drawDome(); renderShutter(); renderGuide();
     }
   }, 1000);
 
-  /* ----- result card (after a scan report) ----- */
-  function hideResult() { $("result-card").className = "hide"; }
+  /* ----- result card (after a scan report): one primary action ----- */
+  function hideResult() { $("result-card").className = "hide"; renderGuide(); }
+  function scanOk(r) { var s = String(r && r.status || "").toLowerCase(); return s === "ok" || s === "success"; }
+  /* UI scans start their reconstruction on the phone by themselves (ScanActivity), so the card mostly shows that run's
+     progress; the button only starts one when none is running or done for this scan (e.g. after an app restart). */
+  function reconForScan() {
+    var d = R.done, run = S.scan && S.scan.run_id;
+    return !!(d && d.status === "ok" && (!run || !d.run || d.run === run));
+  }
   function showResult(r) {
-    var ok = String(r.status || "").toLowerCase() === "ok", st = r.steady || {};
-    var h = '<div class="card-header" style="margin-bottom:6px"><h2 class="card-title">Scan result</h2>' + badge(ok ? "ok" : "bad", String(r.status || "unknown").toUpperCase()) + "</div>" +
-      '<div class="chips"><span class="chip">frames ' + (num(r.frames) === null ? "n/a" : r.frames) + '</span><span class="chip ' + (r.dropped_frames ? "off" : "on") + '">dropped ' + (num(r.dropped_frames) === null ? "n/a" : r.dropped_frames) + '</span>' +
-      '<span class="chip ' + (r.blurry_frames ? "off" : "on") + '">blurry ' + (num(r.blurry_frames) === null ? "n/a" : r.blurry_frames) + '</span>' +
-      '<span class="chip ' + (st.passed === true ? "on" : (st.passed === false ? "off" : "")) + '">steady ' + (st.passed === true ? "passed" : (st.passed === false ? "not passed" : "n/a")) + "</span></div>" +
-      '<div class="btns"><button class="secondary-btn" id="rc-share">Share report</button><button class="primary-btn" id="rc-recon">Reconstruct</button><button class="secondary-btn" id="rc-close" aria-label="Dismiss">Close</button></div>';
+    var ok = scanOk(r), st = r.steady || {}, fr = num(r.frames), bl = num(r.blurry_frames), tips = [];
+    if (ok && fr && bl !== null && bl / fr > 0.15) { tips.push("Many pictures were blurry. Next time move more slowly."); }
+    if (ok && st.passed === false) { tips.push("The phone was not steady at the start. Hold still until recording begins."); }
+    var err = Array.isArray(r.errors) && r.errors.length ? r.errors[0] : (r.error || "");
+    var h = "<h2>" + (ok ? "Scan complete" : "Scan did not finish") + "</h2>" +
+      '<div class="rc-sub">' + (fr === null ? "" : fr + " frames") + (bl ? " · " + bl + " blurry" : "") + "</div>" +
+      tips.map(function (t) { return '<div class="rc-tip">' + esc(t) + "</div>"; }).join("") +
+      (!ok && err ? '<div class="rc-err">' + esc(typeof err === "string" ? err : JSON.stringify(err)) + "</div>" : "") +
+      '<div class="rc-prog hide" id="rc-prog"><div class="progress-track"><div class="progress-fill" id="rc-fill"></div></div></div>' +
+      (ok ? '<button class="primary-btn" id="rc-recon"></button>' : "") +
+      '<button class="' + (ok ? "secondary-btn" : "primary-btn") + '" id="rc-close">Scan again</button>';
     var el = $("result-card"); el.innerHTML = h; el.className = "";
-    $("rc-share").onclick = function () { bridge.share(); };
-    $("rc-recon").onclick = function () { hideResult(); switchView("reconstruct"); startRecon(); };
+    if (ok) {
+      S.resultAt = Date.now();
+      $("rc-recon").onclick = function () {
+        hideResult();
+        /* within 3 s of the report the app's own run may not have sent progress yet: just open the 3D Model tab,
+           which offers Reconstruct itself if no run shows up */
+        if (!R.running && !reconForScan() && Date.now() - S.resultAt > 3000) { startRecon(); }
+        switchView("inspect");
+      };
+    }
     $("rc-close").onclick = hideResult;
+    renderResultCard(); renderGuide();
+  }
+  function renderResultCard() {
+    var b = $("rc-recon"); if (!b || $("result-card").className === "hide") { return; }
+    var frac = R.p && num(R.p.fraction) !== null ? clamp(R.p.fraction, 0, 1) : 0;
+    $("rc-prog").className = "rc-prog" + (R.running ? "" : " hide");
+    $("rc-fill").style.width = Math.round(frac * 100) + "%";
+    setText(b, R.running ? "Building 3D model · " + Math.round(frac * 100) + "%  ›" : (reconForScan() ? "View 3D model" : "Reconstruct 3D model"));
   }
 
   /* =====================================================================
@@ -923,8 +1123,8 @@ html.demo #toast-container{top:34px}
     if (!r) { toast("Report could not be parsed"); return; }
     ingestReport(r);
     var ok = (String(r.status || "").toLowerCase() === "ok" || String(r.status || "").toLowerCase() === "success");
-    toast((r.action || "report") + ": " + (r.status || "received"));
-    if (r.action === "scan" || (r.action !== "device_report" && num(r.frames) !== null)) { showResult(r); }
+    var isScan = r.action === "scan" || (r.action !== "device_report" && num(r.frames) !== null);
+    if (isScan) { showResult(r); } else { toast((r.action || "report") + ": " + (r.status || "received")); }
     if (r.recon && typeof r.recon === "object") { onReconDone(r.recon); }
     if (S.tele) { renderTelemetry(S.tele); } else { setText($("kf-count-text"), S.frames === null ? "--" : String(S.frames)); }
     return ok;
@@ -999,15 +1199,6 @@ html.demo #toast-container{top:34px}
     el.innerHTML = h;
     setText($("insp-sub"), "From the last probe report" + (S.last && S.last.run_id ? " (" + S.last.run_id + ")" : "") + ".");
   }
-  $$("[data-itab]").forEach(function (b) {
-    b.onclick = function () {
-      var tab = b.getAttribute("data-itab");
-      $$("[data-itab]").forEach(function (x) { x.classList.toggle("active", x === b); });
-      $("inspect-model").className = tab === "model" ? "" : "hide";
-      $("inspect-device").className = tab === "device" ? "scroll-view" : "scroll-view hide";
-      if (tab === "model") { resizeAll(); }
-    };
-  });
 
   /* =====================================================================
      5. RECONSTRUCT: pipeline progress, guardrails, metrics, export
@@ -1116,7 +1307,7 @@ html.demo #toast-container{top:34px}
       if (Array.isArray(d.warnings) && d.warnings.length) { h += '<ul class="errlist" style="color:var(--status-amber)">' + d.warnings.map(function (w) { return "<li>" + esc(typeof w === "string" ? w : JSON.stringify(w)) + "</li>"; }).join("") + "</ul>"; }
       mb.className = ""; mb.innerHTML = h;
     }
-    renderLast();
+    renderLast(); renderModel(); renderResultCard();
   }
   function renderLast() {
     var r = S.scan, el = $("recon-last");
@@ -1159,14 +1350,76 @@ html.demo #toast-container{top:34px}
   $("btn-recon-run").onclick = startRecon;
   $("btn-recon-cancel").onclick = function () { bridge.cancelRecon(); toast("Cancel requested"); };
   $("btn-recon-clear").onclick = function () { if (R.running) { toast("Cancel the run first"); return; } R.p = null; R.done = null; renderRecon(); };
-  $$(".export-card").forEach(function (c) {
+  /* ----- export sheet. "stl" goes to the same bridge call; builds without the STL backend answer with a toast. ----- */
+  var MESH_KINDS = { glb: 1, ply: 1, stl: 1, points_step: 1 };
+  function hasMesh() { return !!(R.done && R.done.status === "ok"); }
+  function renderExport() {
+    var m = hasMesh();
+    $$("[data-export]").forEach(function (c) { var k = c.getAttribute("data-export"); c.classList.toggle("off", MESH_KINDS[k] ? !m : (!S.scan && !demo)); });
+    setText($("export-note"), m ? "Pick a format. Android's share menu opens so you can save the file or send it to another app." : "No 3D model yet: scan and reconstruct first. The raw scan and report can still be shared.");
+  }
+  $$("[data-export]").forEach(function (c) {
     c.onclick = function () {
       var k = c.getAttribute("data-export");
-      if ((k === "glb" || k === "ply" || k === "points_step") && !(R.done && R.done.status === "ok")) { toast("Reconstruct first: no mesh to export"); return; }
+      if (MESH_KINDS[k] && !hasMesh()) { toast("Reconstruct first: no mesh to export"); return; }
       if ((k === "mcap" || k === "report") && !S.scan && !demo) { toast("Run a capture first"); return; }
-      bridge.exportFile(k); toast("Export requested: " + k);
+      closeSheets(); bridge.exportFile(k); toast("Opening share menu: ." + (k === "points_step" ? "step" : k));
     };
   });
+  $("btn-export-open").onclick = openExport;
+
+  /* ----- 3D Model view: one state card at a time (empty, ready, progress, failed) or the viewer ----- */
+  var STAGE_PLAIN = { load: "Loading the scan", gyro: "Preparing motion data", tracks: "Following features", init: "Estimating the camera path", ba: "Refining the camera path", viba: "Refining with motion sensors", depth: "Computing depth", fusion: "Building the surface", mesh: "Creating the mesh", export: "Saving the model" };
+  var M = { dismissed: null };
+  /* plain-language reading of the pipeline's error strings (core/src/recon.cpp and friends); raw text stays under details */
+  function friendlyError(d) {
+    var e = String(d && d.error || ""), s = String(d && d.status || "");
+    if (s === "cancelled") { return { t: "Reconstruction cancelled", b: "The scan is still on the phone. Try it again or make a new scan." }; }
+    if (/baseline|move the phone more/i.test(e)) { return { t: "Not enough sideways movement", b: "The phone mostly turned in place. Scan again and move it 20 to 30 cm sideways in a slow arc around the object, keeping the object in view." }; }
+    if (/thermal|too hot|overheat/i.test(e)) { return { t: "The phone got too hot", b: "Let it cool down for a few minutes, then try again." }; }
+    if (/track|feature|init|too few|not enough/i.test(e)) { return { t: "Could not follow the object", b: "Scan in good light, with some texture on and around the object, and move slowly." }; }
+    if (/memory|alloc|oom/i.test(e)) { return { t: "Ran out of memory", b: "Close other apps and try again, or use a shorter scan." }; }
+    return { t: "Reconstruction failed", b: "Try a new scan: good light, a textured surface around the object, and a slow sideways arc." };
+  }
+  function showCard(id) { ["ms-empty", "ms-ready", "ms-progress", "ms-failed"].forEach(function (k) { $(k).className = "state-card" + (k === id ? "" : " hide"); }); $("model-state").className = id ? "" : "hide"; }
+  function renderModel() {
+    var d = R.done, failed = d && d.status !== "ok" && !R.running && M.dismissed !== d;
+    var viewer = !R.running && !failed && (V.G || V.loading);
+    $("model-bar").className = "model-bar" + (viewer && V.G ? "" : " hide");
+    if (R.running) {
+      var p = R.p || {}, frac = num(p.fraction) !== null ? clamp(p.fraction, 0, 1) : 0, stg = typeof p.stage === "string" ? p.stage : null;
+      if (Array.isArray(p.stages)) { p.stages.forEach(function (s) { if (s && s.status === "running") { stg = s.name; } }); }
+      setText($("ms-pct"), Math.round(frac * 100) + "%");
+      $("ms-fill").style.width = (frac * 100) + "%";
+      setText($("ms-stage"), STAGE_PLAIN[stg] || "Building the 3D model");
+      var th = typeof p.thermal === "string" ? p.thermal.toLowerCase() : "", hot = th === "severe" || th === "critical";
+      var q = num(p.queued) > 0 ? p.queued : 0;
+      $("ms-note").innerHTML = hot ? '<span id="ms-hot">The phone is hot, so this may take longer.</span>' : "Usually 2 to 3 minutes. You can lock the phone; it keeps working." + (q ? "<br>" + q + " more scan" + (q > 1 ? "s" : "") + " queued after this one." : "");
+      showCard("ms-progress"); return;
+    }
+    if (failed) {
+      var f = friendlyError(d);
+      setText($("ms-fail-title"), f.t); setText($("ms-fail-body"), f.b);
+      setText($("ms-fail-raw"), (d.status || "failed") + (d.error ? ": " + d.error : ""));
+      $("ms-retry").className = "secondary-btn" + (S.scan || demo ? "" : " hide");
+      showCard("ms-failed"); return;
+    }
+    if (viewer) { showCard(null); return; }
+    if (S.scan && scanOk(S.scan)) { showCard("ms-ready"); return; }
+    showCard("ms-empty");
+  }
+  $("ms-go-scan").onclick = function () { switchView("capture"); };
+  $("ms-scan-again").onclick = function () { M.dismissed = R.done; switchView("capture"); };
+  $("ms-recon").onclick = function () { startRecon(); };
+  $("ms-retry").onclick = function () { M.dismissed = R.done; startRecon(); };
+  $("ms-fail-close").onclick = function () { M.dismissed = R.done; renderModel(); };
+  $("ms-cancel").onclick = function () { bridge.cancelRecon(); toast("Cancel requested"); };
+  $("ms-details").onclick = function () { switchView("reconstruct"); };
+  $("btn-tools").onclick = function () {
+    var on = $("inspect-panel").classList.contains("hide");
+    $("inspect-panel").classList.toggle("hide", !on); this.classList.toggle("active", on); this.setAttribute("aria-pressed", String(on));
+    V.dirty = true; invalidate();
+  };
   $("sw-thermal-spike").onclick = function () { var on = $("sw-thermal-spike").getAttribute("aria-checked") !== "true"; $("sw-thermal-spike").setAttribute("aria-checked", String(on)); demoSim.spike = on; };
 
   function onReconProgress(p) {
@@ -1186,8 +1439,9 @@ html.demo #toast-container{top:34px}
     if (more) { R.p = { stage: "load", fraction: 0, stages: [], queued: more - 1, message: "Starting the next queued scan..." }; }
     renderRecon();
     var next = more ? " (" + more + " more queued)" : "";
-    if (d.status === "ok") { toast("Reconstruction" + tag + " complete" + next); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
-    else { toast("Reconstruction" + tag + " " + (d.status || "ended") + (d.error && d.error !== d.status ? ": " + d.error : "") + next); }
+    if (S.view !== "inspect") { $$('.nav-btn[data-view="inspect"]').forEach(function (b) { b.classList.add("news"); }); }
+    if (d.status === "ok") { toast("3D model ready" + next); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
+    else if (S.view !== "inspect" || more) { toast(friendlyError(d).t + next); } /* on the 3D Model view the card already says it */
   }
 
   /* =====================================================================
@@ -1473,7 +1727,7 @@ html.demo #toast-container{top:34px}
   var V = {
     canvas: $("inspect-canvas"), ov: $("inspect-overlay"), ovc: null, gl: null, prog: null, L: {}, ext32: null,
     mesh: null, G: null, mode: "shaded", yaw: 0.8, pitch: 0.5, dist: 1, fit: 1, target: [0, 0, 0], radius: 1,
-    clipOn: false, clipZ: 0, zmin: 0, zmax: 1, caliper: true, pts: [], dirty: true, raf: 0, w: 0, h: 0, mvp: null, cam: null, fov: 0.8, bbox: null, wireOk: false
+    clipOn: false, clipZ: 0, zmin: 0, zmax: 1, caliper: false, loading: false, pts: [], dirty: true, raf: 0, w: 0, h: 0, mvp: null, cam: null, fov: 0.8, bbox: null, wireOk: false
   };
   V.ovc = V.ov.getContext("2d");
 
@@ -1682,9 +1936,10 @@ html.demo #toast-container{top:34px}
   }
   function updateCaliperReadout() {
     var el = $("caliper-readout");
-    if (!V.caliper) { el.textContent = "Calipers off."; return; }
-    if (V.pts.length === 0) { el.textContent = "Calipers on: tap two surface points to measure."; }
-    else if (V.pts.length === 1) { el.textContent = "Point A set. Tap a second surface point."; }
+    $("measure-chip").className = V.caliper ? "" : "hide";
+    if (!V.caliper) { el.textContent = ""; return; }
+    if (V.pts.length === 0) { el.textContent = "Tap two points on the model to measure."; }
+    else if (V.pts.length === 1) { el.textContent = "Now tap a second point."; }
     else {
       var a = V.pts[0], b = V.pts[1], dd = dist3(a, b);
       el.innerHTML = "Distance <b class=\"mono\">" + fmtLen(dd) + "</b><br><span class=\"mono\">dx " + ((b[0] - a[0]) * 1000).toFixed(1) + " dy " + ((b[1] - a[1]) * 1000).toFixed(1) + " dz " + ((b[2] - a[2]) * 1000).toFixed(1) + " mm</span>";
@@ -1743,7 +1998,11 @@ html.demo #toast-container{top:34px}
       V.pts.push(hit); updateCaliperReadout(); invalidate();
     }
   });
-  $("btn-caliper-toggle").onclick = function () { V.caliper = !V.caliper; this.classList.toggle("active", V.caliper); updateCaliperReadout(); };
+  $("btn-caliper-toggle").onclick = function () {
+    V.caliper = !V.caliper; this.classList.toggle("active", V.caliper); this.setAttribute("aria-pressed", String(V.caliper));
+    if (!V.caliper) { V.pts = []; invalidate(); }
+    updateCaliperReadout();
+  };
   $("btn-caliper-clear").onclick = function () { V.pts = []; updateCaliperReadout(); invalidate(); };
   $("btn-inspect-reset").onclick = function () { fitCamera(); };
   $$("[data-rmode]").forEach(function (b) {
@@ -1786,16 +2045,17 @@ html.demo #toast-container{top:34px}
     setV("m-conf", meanConf === null ? "n/a (no _CONFIDENCE)" : (meanConf * 100).toFixed(1) + "%", meanConf === null);
     $("rm-conf").className = "touch-pill" + (m.conf ? "" : " hide");
     if (!m.conf && V.mode === "conf") { V.mode = "shaded"; $$("[data-rmode]").forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-rmode") === "shaded"); }); }
-    vmsg(""); V.dirty = true; fitCamera(); updateCaliperReadout();
+    vmsg(""); V.loading = false; V.dirty = true; fitCamera(); updateCaliperReadout(); renderModel();
   }
   function loadMesh(url, metrics) {
-    vmsg("Loading mesh...");
+    /* V.loading stays set on a load error, so the viewer keeps showing the message and its Retry button */
+    V.loading = true; vmsg("Loading the 3D model..."); renderModel();
     fetchBuf(url, function (err, buf) {
       if (err) { vmsg("Could not load the mesh:<br>" + esc(err.message) + '<div class="btns"><button class="secondary-btn" id="vm-retry">Retry</button></div>'); var rb = $("vm-retry"); if (rb) { rb.onclick = function () { loadMesh(url, metrics); }; } return; }
-      try { setMesh(parseGLB(buf), metrics); toast("Mesh loaded"); } catch (e) { vmsg("The mesh could not be read:<br>" + esc(e.message || e)); }
+      try { setMesh(parseGLB(buf), metrics); } catch (e) { vmsg("The mesh could not be read:<br>" + esc(e.message || e)); }
     });
   }
-  function resetViewerMsg() { if (!V.G) { vmsg('No mesh yet.<br>Run a reconstruction to inspect the 3D result here.<div class="btns"><button class="primary-btn" id="vm-go">Go to Reconstruct</button></div>'); var b = $("vm-go"); if (b) { b.onclick = function () { switchView("reconstruct"); }; } } }
+  function resetViewerMsg() { renderModel(); }
   function resizeAll() { drawTracks(); drawDome(); if (S.view === "inspect") { V.dirty = true; invalidate(); } }
 
   /* =====================================================================
@@ -1843,7 +2103,12 @@ html.demo #toast-container{top:34px}
     else if (demoSim.frames > 0 || demoSim.pend) { tele.coverage = demoSim.cov.slice(); tele.tracks = []; }
     else { tele.tracks = demoSim.tracks.map(function (x) { return [x[0], x[1], x[2]]; }); tele.coverage = demoSim.cov.slice(); }
     window.holoscan_core.onTelemetry(tele);
-    if (demoSim.pend) { demoSim.pend = false; var fr = Math.max(30, Math.round(demoSim.dur / 1000 * 30)); window.holoscan_core.onReport(demoReport("scan", fr)); }
+    if (demoSim.pend) {
+      demoSim.pend = false; var fr = Math.max(30, Math.round(demoSim.dur / 1000 * 30));
+      window.holoscan_core.onReport(demoReport("scan", fr));
+      /* like ScanActivity: a scan made from the UI starts its on-phone reconstruction by itself */
+      setTimeout(demoRecon, 400);
+    }
   }
   function demoDevice() {
     return {
@@ -1886,14 +2151,18 @@ html.demo #toast-container{top:34px}
   }
   var demoRigOn = /[?&]rig=1/.test(window.location.search || "");
   function demoRecon() {
-    var k = 0, ids = STAGES.map(function (s) { return s.id; }), ms = {}, sub = 0;
-    demoSim.recon = { cancel: false };
+    var k = 0, ids = STAGES.map(function (s) { return s.id; }), ms = {};
+    if (demoSim.recon && !demoSim.recon.over) { toast("DEMO: reconstruction already running"); return; } /* ScanActivity does not queue a run twice */
+    demoSim.recon = { cancel: false, over: false };
+    var fail = /[?&]fail=1/.test(window.location.search || "");
     var timer = setInterval(function () {
-      var cur = Math.floor(k / 10), stages = [], j;
+      var cur = Math.floor(k / 10);
       if (demoSim.spike) { window.holoscan_core.onReconProgress({ stage: ids[cur], fraction: k / (ids.length * 10), stages: demoStages(ids, cur, ms), thermal: "severe", mem_used_mb: 900 + k, mem_avail_mb: 1500, message: "Thermal throttle: waiting for the SoC to cool" }); return; }
-      if (demoSim.recon.cancel) { clearInterval(timer); window.holoscan_core.onReconDone({ status: "cancelled", error: "", metrics: {}, warnings: [] }); return; }
+      if (demoSim.recon.cancel) { clearInterval(timer); demoSim.recon.over = true; window.holoscan_core.onReconDone({ status: "cancelled", error: "", metrics: {}, warnings: [] }); return; }
+      /* ?fail=1: the dense stage's real error string, to exercise the failure card */
+      if (fail && ids[cur] === "depth") { clearInterval(timer); demoSim.recon.over = true; window.holoscan_core.onReconDone({ status: "failed", error: "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)", metrics: {}, warnings: [] }); return; }
       if (cur >= ids.length) {
-        clearInterval(timer);
+        clearInterval(timer); demoSim.recon.over = true;
         var glb = demoBuildGlb(); demoBlobUrl = URL.createObjectURL(new Blob([glb], { type: "model/gltf-binary" }));
         window.holoscan_core.onReconDone({ status: "ok", error: "", mesh_url: demoBlobUrl, ply_url: "demo://nothing.ply", metrics: { frames: 180, n_tracks: 2412, reproj_rms_px: 0.412, inlier_ratio: 0.931, scale: 1.0213, scale_sigma: 0.0042, t_d_ms: 2.18, path_length_m: 0.84, vertices: demoMeshStats.v, faces: demoMeshStats.f, bbox_m: demoMeshStats.bbox, seconds: 31.4 }, warnings: ["DEMO: procedural mesh, not a reconstruction"] });
         return;
@@ -1960,6 +2229,11 @@ html.demo #toast-container{top:34px}
   /* ---------- init ---------- */
   (function init() {
     var th = store("theme"); if (th === "dark" || th === "daylight") { document.documentElement.setAttribute("data-theme", th); }
+    setText($("theme-text"), document.documentElement.getAttribute("data-theme") === "daylight" ? "Daylight" : "Dark");
+    ["vio", "dome"].forEach(function (k) {
+      var v = store("overlay." + k); if (v === "0" || v === "1") { S.overlays[k] = v === "1"; }
+      $$('[data-overlay="' + k + '"]').forEach(function (b) { b.setAttribute("aria-checked", String(S.overlays[k])); });
+    });
     var hd = store("hand"); applyHand((hd === "left") ? "left" : "right");
     var du = Number(store("dur")); if (DURS.indexOf(du) >= 0) { S.durS = du; }
     SL.forEach(function (s) { var v = parseFloat(store("rig." + s.k)); if (isFinite(v) && v >= s.min && v <= s.max) { S.rig[s.k] = v; } });
