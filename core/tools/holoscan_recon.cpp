@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
-                     "[--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
+                     "[--all-frames] [--no-pose-check] [--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
                      "[--quiet]\n");
@@ -56,6 +56,14 @@ int main(int argc, char** argv) {
             opt.camera_id = argv[++i];
         } else if (a == "--no-dense") {
             opt.dense = false;
+        } else if (a == "--all-frames") {  // adjust every frame (no keyframes): the pre-keyframe behaviour, slow
+            opt.pose_keyframes = false;
+        } else if (a == "--no-pose-check") {  // keep a pose estimate that fails the sanity check (to inspect it)
+            opt.pose_check = false;
+        } else if (a == "--kf-parallax" && i + 1 < argc) {
+            opt.keyframes.parallax_px = std::atof(argv[++i]);
+        } else if (a == "--kf-gap" && i + 1 < argc) {
+            opt.keyframes.max_gap_s = std::atof(argv[++i]);
         } else if (a == "--vi-outer" && i + 1 < argc) {
             opt.vi_outer = std::atoi(argv[++i]);
         } else if (a == "--accel" && i + 1 < argc) {

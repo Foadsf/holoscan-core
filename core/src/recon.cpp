@@ -456,15 +456,45 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
 
     // linear init and rolling-shutter BA
     report(progress, "init", 0.0);
+    // Keyframes (keyframes.cpp). Both adjustments keep every frame and every observation; the keyframes only
+    // precondition their linear solves. The linear initialisation (a dense eigenproblem) runs on the keyframes, and
+    // the frames between them start from a resection against its points.
+    std::vector<int> kf;
+    std::vector<char> kf_mask;
+    if (opt.pose_keyframes) {
+        kf = pose_keyframes(tr, K, gyro, tm, opt.t_d0, opt.keyframes);
+        if (static_cast<int>(kf.size()) >= n || kf.size() < 5) kf.clear();  // nothing to gain / too few
+    }
     std::vector<V3> P0, X0;
     LinearInitInfo li;
-    if (!linear_init(K, gyro, tm, tr, opt.t_d0, &P0, &X0, &li)) {
+    DensifyInfo dens;
+    bool keyed = false;
+    if (!kf.empty()) {
+        const FrameTiming tm_kf = keyframe_timing(tm, kf);
+        SfmResult sk, full;
+        sk.tracks = keyframe_tracks(tr, kf, n);
+        sk.t_d = opt.t_d0;
+        if (sk.tracks.n_tracks >= 8 && linear_init(K, gyro, tm_kf, sk.tracks, opt.t_d0, &sk.positions, &sk.points, &li) &&
+            densify_poses(K, gyro, tm, tr, kf, sk, nullptr, out->t_acc, out->acc, &full, nullptr, &dens)) {
+            P0 = full.positions;
+            X0 = triangulate_tracks(K, gyro, tm, tr, P0, opt.t_d0);
+            kf_mask.assign(n, 0);
+            for (int f : kf) kf_mask[f] = 1;
+            keyed = true;
+            emit(log, fmt("keyframes: %zu of %d frames (parallax %.0f px, gap <= %.2f s); %d frames between them placed "
+                          "by resection, %d by interpolation", kf.size(), n, opt.keyframes.parallax_px,
+                          opt.keyframes.max_gap_s, dens.refined, dens.predicted));
+        }
+    }
+    if (!keyed && !linear_init(K, gyro, tm, tr, opt.t_d0, &P0, &X0, &li)) {
         *error = "linear initialisation failed";
         return false;
     }
     emit(log, fmt("linear init: eig_ratio %.1f, positive depth %.3f", li.eig_ratio, li.positive_depth));
     report(progress, "ba", 0.0);
-    SfmResult sfm = bundle_adjust(K, gyro, tm, tr, P0, X0, opt.t_d0, BaOptions(), cancel);
+    BaOptions bo;
+    bo.keyframe = kf_mask;
+    SfmResult sfm = bundle_adjust(K, gyro, tm, tr, P0, X0, opt.t_d0, bo, cancel);
     if (cancelled(cancel)) {
         *error = "cancelled";
         return false;
@@ -610,6 +640,7 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         IntraFrameMotion intra;
         ViBaOptions vo;
         vo.outer = opt.vi_outer;
+        vo.keyframe = kf_mask;
         if (stereo_in_ba) vo.stereo = sview;
         const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
                                          [&](const std::string& s) { emit(log, s); }, cancel);
@@ -648,6 +679,24 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     }
     out->points_w.resize(sfm.points.size());
     for (size_t i = 0; i < sfm.points.size(); ++i) out->points_w[i] = Ra * (sc.s * sfm.points[i]);
+    double path_m = 0;
+    for (int i = 1; i < n; ++i) path_m += norm(out->p_wc[i] - out->p_wc[i - 1]);
+    const PoseCheck pc = check_pose(sfm.rms_px, sfm.inlier_ratio, sc.s, sc.sigma_s, sc.chi2_inertial, path_m,
+                                    as_[n - 1] - as_[0]);
+    for (const auto& w : pc.warnings) {
+        warnings.push_back(w);
+        emit(log, "warning: " + w);
+    }
+    if (!pc.ok()) {
+        std::string why;
+        for (const auto& f : pc.failures) why += (why.empty() ? "" : "; ") + f;
+        emit(log, "pose check FAILED: " + why);
+        if (opt.pose_check) {
+            *error = "the camera path did not converge (" + why + "): scan again, moving slower over a textured scene";
+            return false;
+        }
+        for (const auto& f : pc.failures) warnings.push_back("pose check failed: " + f);
+    }
     const double f_px = 0.5 * (K.fx + K.fy);
     const std::vector<double> host = frame_blur_px(gyro, tm.t_sensor_ns, tm.exposure_s, f_px, sfm.t_d, sfm.b_g);
     out->blur_px.resize(n);
@@ -679,6 +728,12 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                             ", \"frames_from_header\": " + std::to_string(n_hdr);
     if (n_hdr) blur_json += ", \"header_vs_host_median_abs_diff_px\": " + json_num(median(dh));
     blur_json += "}";
+    std::string kf_json = "{\"enabled\": " + jbool(keyed) + ", \"count\": " + std::to_string(keyed ? kf.size() : n) +
+                          ", \"frames\": " + std::to_string(n);
+    if (keyed)
+        kf_json += ", \"parallax_px\": " + json_num(opt.keyframes.parallax_px) + ", \"min_shared\": " +
+                   json_num(opt.keyframes.min_shared) + ", \"max_gap_s\": " + json_num(opt.keyframes.max_gap_s);
+    kf_json += "}";
     std::string warn_json = "[";
     for (size_t i = 0; i < warnings.size(); ++i) warn_json += (i ? ", " : "") + json_quote(warnings[i]);
     warn_json += "]";
@@ -690,12 +745,48 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
                      ", \"scale_sigma\": " + json_num(sc.sigma_s) + ", \"scale_loose\": " + json_num(sc0.s) +
                      ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json + ", \"blur\": " +
-                     blur_json + ", \"warnings\": " + warn_json +
+                     blur_json + ", \"pose_keyframes\": " + kf_json + ", \"pose_check\": " + pc.json() + ", \"warnings\": " + warn_json +
                      (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) + "}";
     out->sfm = std::move(sfm);
     out->scale = sc;
     out->scale_loose = sc0.s;
     return true;
+}
+
+PoseCheck check_pose(double reproj_rms_px, double inlier_ratio, double scale, double scale_sigma,
+                     double chi2_inertial, double path_length_m, double duration_s) {
+    PoseCheck c;
+    c.reproj_rms_px = reproj_rms_px;
+    c.inlier_ratio = inlier_ratio;
+    c.scale = scale;
+    c.scale_rel_sigma = scale > 0 ? scale_sigma / scale : NAN;
+    c.chi2_inertial = chi2_inertial;
+    c.path_length_m = path_length_m;
+    c.mean_speed_m_s = duration_s > 0 ? path_length_m / duration_s : NAN;
+    if (!(std::isfinite(scale) && scale > 0)) c.failures.push_back(fmt("scale %g is not a positive number", scale));
+    if (!(reproj_rms_px <= kPoseMaxRmsPx))
+        c.failures.push_back(fmt("reprojection RMS %.2f px is above %.1f px", reproj_rms_px, kPoseMaxRmsPx));
+    if (!(inlier_ratio >= kPoseMinInlierRatio))
+        c.failures.push_back(fmt("only %.0f %% of the tracked observations fit (at least %.0f %% needed)",
+                                 100.0 * inlier_ratio, 100.0 * kPoseMinInlierRatio));
+    if (!std::isfinite(path_length_m)) c.failures.push_back("the camera path is not finite");
+    if (c.scale_rel_sigma > kPoseMaxScaleSigma)
+        c.warnings.push_back(fmt("metric scale is uncertain: +- %.1f %% (gate %.0f %%); the scan had too little "
+                                 "acceleration to fix the size",
+                                 100.0 * c.scale_rel_sigma, 100.0 * kPoseMaxScaleSigma));
+    return c;
+}
+
+std::string PoseCheck::json() const {
+    std::string f = "[", w = "[";
+    for (size_t i = 0; i < failures.size(); ++i) f += (i ? ", " : "") + json_quote(failures[i]);
+    for (size_t i = 0; i < warnings.size(); ++i) w += (i ? ", " : "") + json_quote(warnings[i]);
+    return "{\"ok\": " + jbool(ok()) + ", \"reproj_rms_px\": " + json_num(reproj_rms_px) + ", \"max_rms_px\": " +
+           json_num(kPoseMaxRmsPx) + ", \"inlier_ratio\": " + json_num(inlier_ratio) + ", \"min_inlier_ratio\": " +
+           json_num(kPoseMinInlierRatio) + ", \"scale_rel_sigma\": " + json_num(scale_rel_sigma) +
+           ", \"max_scale_rel_sigma\": " + json_num(kPoseMaxScaleSigma) + ", \"chi2_inertial\": " +
+           json_num(chi2_inertial) + ", \"path_length_m\": " + json_num(path_length_m) + ", \"mean_speed_m_s\": " +
+           json_num(mean_speed_m_s) + ", \"failures\": " + f + "], \"warnings\": " + w + "]}";
 }
 
 // ------------------------------------------------------------------------------------------------ marker scale

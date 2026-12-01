@@ -337,6 +337,9 @@ Tracks Tracks::keep(const std::vector<char>& m) const {
         if (m[t]) ids[t] = k++;
     Tracks o;
     o.n_tracks = k;
+    if (!tag.empty())
+        for (int t = 0; t < n_tracks; ++t)
+            if (m[t]) o.tag.push_back(tag[t]);
     for (size_t i = 0; i < size(); ++i)
         if (m[track[i]]) {
             o.frame.push_back(frame[i]);
@@ -351,6 +354,7 @@ Tracks Tracks::keep(const std::vector<char>& m) const {
 Tracks Tracks::select_obs(const std::vector<char>& m) const {
     Tracks o;
     o.n_tracks = n_tracks;
+    o.tag = tag;
     for (size_t i = 0; i < size(); ++i)
         if (m[i]) {
             o.frame.push_back(frame[i]);

@@ -346,6 +346,22 @@ void Skyline::solve(double* b) const {
     }
 }
 
+void Skyline::mul(const double* v, double* y) const {
+    const int n = size();
+    std::fill(y, y + n, 0.0);
+    for (int i = 0; i < n; ++i) {
+        const int fi = first_[i];
+        const double* Ai = &a_[off_[i]];
+        double s = 0;
+        const double vi = v[i];
+        for (int k = fi; k < i; ++k) {
+            s += Ai[k - fi] * v[k];
+            y[k] += Ai[k - fi] * vi;
+        }
+        y[i] += s + Ai[i - fi] * vi;
+    }
+}
+
 double median(std::vector<double> v) { return percentile(std::move(v), 50.0); }
 
 double percentile(std::vector<double> v, double q) {

@@ -33,10 +33,13 @@ struct ViSetup {
     double kin_jerk = 0;
 };
 
+// keyframe (one flag per frame, first and last set; null: none): gives lm a coarse level (lm::Structure), so each step
+// is solved by conjugate gradients preconditioned on the keyframes instead of factoring the dense reduced system:
+// O(rows) per iteration + O(keyframes^3) per step instead of O(frames^3). Same rows, unknowns and solution.
 class RsProblem : public lm::Problem {
 public:
     RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr, double scale_ref,
-              const ViSetup* vi = nullptr);
+              const ViSetup* vi = nullptr, const std::vector<char>* keyframe = nullptr);
 
     const lm::Structure& structure() const override { return st_; }
     void residuals(const std::vector<double>& x, std::vector<double>* r) override;
@@ -103,6 +106,10 @@ private:
     std::vector<V3> v0_;
     lm::Structure st_;
 
+    V3 point(const State& st, int o) const {
+        const int tk = tr_.track[o];
+        return v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]);
+    }
     void obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const {
         obs_residual(st, st.bg, st.td, anchors, o, r2);
     }

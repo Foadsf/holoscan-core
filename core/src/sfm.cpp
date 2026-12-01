@@ -50,12 +50,14 @@ inline void proj_jac(const Intrinsics& K, const V3& pc, const M3& R, double JX[6
 
 // ------------------------------------------------------------------------------------------- RsProblem
 RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
-                     double scale_ref, const ViSetup* vi)
+                     double scale_ref, const ViSetup* vi, const std::vector<char>* keyframe)
     : K_(K), g_(g), tm_(tm), tr_(tr), scale_ref_(scale_ref), vi_(vi != nullptr), n_(tm.n()), m_(tr.n_tracks),
       nobs_(static_cast<int>(tr.size())) {
     st_.m = m_;
     st_.pt0 = 3 * (n_ - 1);
     st_.na = 3 * (n_ - 1) + 4 + (vi_ ? 1 + 3 * n_ + 6 : 0);
+    const bool keyed = keyframe && static_cast<int>(keyframe->size()) == n_ && (*keyframe)[0] && (*keyframe)[n_ - 1] &&
+                       std::count(keyframe->begin(), keyframe->end(), 0) > 0;
     const std::vector<double> a0 = tm.anchors(g, vi_ ? vi->td_ref : 0.0);
     if (vi_) {
         vis_ = *vi;
@@ -187,6 +189,8 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
                     cols[q++] = cV(k + 1) + c;
                     st_.add_ext(cols, q);
                 }
+    }
+    if (vi_) {
         // skyline order: per frame [p_f, v_f], then b_g, t_d, s, g, b_a
         st_.perm.assign(st_.na, -1);
         int r = 0;
@@ -195,13 +199,76 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
                 for (int c = 0; c < 3; ++c) st_.perm[cP(f) + c] = r++;
             for (int c = 0; c < 3; ++c) st_.perm[cV(f) + c] = r++;
         }
-        for (int c = 0; c < 3; ++c) st_.perm[cBG() + c] = r++;
-        st_.perm[cTD()] = r++;
-        st_.perm[cS()] = r++;
-        for (int c = 0; c < 3; ++c) st_.perm[cG() + c] = r++;
-        for (int c = 0; c < 3; ++c) st_.perm[cBA() + c] = r++;
+        for (int c = 0; c < st_.na; ++c)
+            if (st_.perm[c] < 0) st_.perm[c] = r++;  // the globals, in column order
     }
-    st_.finalize();
+    if (keyed) {
+        // Coarse level for lm (see lm::Structure): the keyframes' unknowns and the globals. A frame between two
+        // keyframes a < b interpolates them: linearly in the BA (its rows interpolate positions linearly anyway);
+        // in the VI problem by the cubic Hermite spline through the keyframes' positions and velocities, with
+        // v = s dP/dt, so that an interpolated correction keeps positions and velocities consistent (a linear one
+        // would violate every inertial row inside the gap and the coarse level would lock).
+        const std::vector<char>& kf = *keyframe;
+        std::vector<int> cco(st_.na, -1);
+        int r = 0;
+        for (int f = 0; f < n_; ++f) {
+            if (f >= 1)
+                for (int c = 0; c < 3; ++c) cco[cP(f) + c] = kf[f] ? r++ : -2;
+            if (vi_)
+                for (int c = 0; c < 3; ++c) cco[cV(f) + c] = kf[f] ? r++ : -2;
+        }
+        for (int c = 0; c < st_.na; ++c)
+            if (cco[c] == -1) cco[c] = r++;
+        st_.nco = r;
+        std::vector<std::vector<std::pair<int, double>>> pro(st_.na);
+        st_.chain_order.assign(st_.na, -1);
+        int ch = 0, a = 0;
+        const double s0 = vi_ ? vi->intra->s : 1.0;
+        for (int f = 0; f < n_; ++f) {
+            if (kf[f]) {
+                a = f;
+                continue;
+            }
+            int b = f + 1;
+            while (!kf[b]) ++b;
+            const double T = a0[b] - a0[a], u = (a0[f] - a0[a]) / T;
+            for (int c = 0; c < 3; ++c) {
+                auto& pp = pro[cP(f) + c];
+                st_.chain_order[cP(f) + c] = ch++;
+                if (!vi_) {
+                    if (a >= 1) pp.emplace_back(cco[cP(a) + c], 1.0 - u);
+                    pp.emplace_back(cco[cP(b) + c], u);
+                    continue;
+                }
+                const double h00 = 2 * u * u * u - 3 * u * u + 1, h10 = u * u * u - 2 * u * u + u,
+                             h01 = -2 * u * u * u + 3 * u * u, h11 = u * u * u - u * u;
+                if (a >= 1) pp.emplace_back(cco[cP(a) + c], h00);
+                pp.emplace_back(cco[cP(b) + c], h01);
+                pp.emplace_back(cco[cV(a) + c], T / s0 * h10);
+                pp.emplace_back(cco[cV(b) + c], T / s0 * h11);
+            }
+            if (vi_)
+                for (int c = 0; c < 3; ++c) {
+                    auto& pv = pro[cV(f) + c];
+                    st_.chain_order[cV(f) + c] = ch++;
+                    const double d00 = 6 * u * u - 6 * u, d10 = 3 * u * u - 4 * u + 1, d01 = -6 * u * u + 6 * u,
+                                 d11 = 3 * u * u - 2 * u;
+                    if (a >= 1) pv.emplace_back(cco[cP(a) + c], s0 / T * d00);
+                    pv.emplace_back(cco[cP(b) + c], s0 / T * d01);
+                    pv.emplace_back(cco[cV(a) + c], d10);
+                    pv.emplace_back(cco[cV(b) + c], d11);
+                }
+        }
+        st_.pro_off.assign(1, 0);
+        for (int c = 0; c < st_.na; ++c) {
+            if (cco[c] >= 0) pro[c].assign(1, {cco[c], 1.0});
+            for (const auto& e : pro[c]) {
+                st_.pro_col.push_back(e.first);
+                st_.pro_w.push_back(e.second);
+            }
+            st_.pro_off.push_back(static_cast<int>(st_.pro_col.size()));
+        }
+    }    st_.finalize();
 }
 
 RsProblem::State RsProblem::unpack(const std::vector<double>& x) const {
@@ -249,9 +316,7 @@ void RsProblem::project(const State& st, const V3& bg, double td, const std::vec
         p = w0 * st.P[k0_[o]] + w1 * st.P[k0_[o] + 1];
     }
     const M3 R = g_.rotation_s(t, &bg);
-    const int tk = tr_.track[o];
-    const V3 X = v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]);
-    const V3 pc = mtv(R, X - p);
+    const V3 pc = mtv(R, point(st, o) - p);
     *z = pc[2];
     *u = K_.fx * pc[0] / pc[2] + K_.cx;
     *v = K_.fy * pc[1] / pc[2] + K_.cy;
@@ -270,9 +335,9 @@ void RsProblem::obs_residual(const State& st, const V3& bg, double td, const std
 }
 
 double RsProblem::stereo_residual(const State& st, const V3& bg, double td, int j) const {
-    const int o = src_[j], f = tr_.frame[o], tk = tr_.track[o];
+    const int o = src_[j], f = tr_.frame[o];
     const M3 R = g_.rotation_s(tm_.row_time(g_, f, tr_.v[o], td), &bg);
-    const V3 pc = mtv(R, v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]) - (st.P[f] + off_[o]));
+    const V3 pc = mtv(R, point(st, o) - (st.P[f] + off_[o]));
     const StereoView& sv = vis_.stereo;
     const V3 Y = sv.R * (st.s * pc) + sv.t;
     if (pc[2] <= 1e-6 || Y[2] <= 1e-6) return 50.0;
@@ -355,8 +420,7 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
             p = w[0] * st.P[k0_[o]] + w[1] * st.P[k0_[o] + 1];
         }
         const M3 R = g_.rotation_s(t, &st.bg);
-        const int tk = tr_.track[o];
-        const V3 pc = mtv(R, v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]) - p);
+        const V3 pc = mtv(R, point(st, o) - p);
         proj_jac(K_, pc, R, JX);
         int k = 0;
         auto put3 = [&](double coef) {
@@ -394,13 +458,13 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
     // dm/dP = -s R^T, dm/ds = R^T (X - P), dm/dv = -dtr R^T; b_g, t_d by finite differences as above
     const StereoView& stv = vis_.stereo;
     parallel_for(nst_, [&](int j) {
-        const int ob = nobs_ + j, o = src_[j], f = tr_.frame[o], nc = st_.ncols(ob), tk = tr_.track[o];
+        const int ob = nobs_ + j, o = src_[j], f = tr_.frame[o], nc = st_.ncols(ob);
         double* jc = &J->Jc[2 * static_cast<size_t>(st_.obs_off[ob])];
         double* JX = &J->JX[6 * static_cast<size_t>(ob)];
         std::fill(jc, jc + 2 * nc, 0.0);
         std::fill(JX, JX + 6, 0.0);
         const M3 R = g_.rotation_s(tm_.row_time(g_, f, tr_.v[o], st.td), &st.bg);
-        const V3 d = v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]) - st.P[f];
+        const V3 d = point(st, o) - st.P[f];
         const V3 pc = mtv(R, d - off_[o]);
         const V3 Y = stv.R * (st.s * pc) + stv.t;
         if (pc[2] <= 1e-6 || Y[2] <= 1e-6) return;
@@ -513,6 +577,14 @@ void triangulate(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming
 }
 
 }  // namespace
+
+std::vector<V3> triangulate_tracks(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
+                                   const std::vector<V3>& P, double t_d) {
+    std::vector<V3> X;
+    std::vector<double> err;
+    triangulate(K, g, tm, tr, P, t_d, nullptr, &X, &err);
+    return X;
+}
 
 // ------------------------------------------------------------------------------------------- linear init
 bool linear_init(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr, double t_d0,
@@ -691,7 +763,7 @@ SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const Fram
     std::vector<char> inl;
     const int R = static_cast<int>(opt.reject_k.size());
     for (int rnd = 0; rnd <= R; ++rnd) {
-        RsProblem prob(K, g, tm, tr, scale_ref);
+        RsProblem prob(K, g, tm, tr, scale_ref, nullptr, static_cast<int>(opt.keyframe.size()) == n ? &opt.keyframe : nullptr);
         const lm::Info lmi = lm::levenberg_marquardt(prob, &x, opt.huber_px, opt.max_iter, cancel);
         errors(prob, x, &err, &z, tr);
         const size_t N = tr.size();

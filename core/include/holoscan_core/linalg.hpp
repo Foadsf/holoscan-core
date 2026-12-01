@@ -107,6 +107,7 @@ public:
     double& diag(int i) { return a_[off_[i] + (i - first_[i])]; }
     bool factor();                   // in place; false when not positive definite
     void solve(double* b) const;     // after factor()
+    void mul(const double* v, double* y) const;  // y = A v (before factor()), serial
     size_t dropped() const { return dropped_; }
     size_t storage() const { return a_.size(); }
     // this += o, elementwise; o must share this envelope (init from the same first)

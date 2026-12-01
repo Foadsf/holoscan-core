@@ -74,6 +74,8 @@ struct Tracks {
     // Optional (empty = none): metric depth (camera z, metres) of each observation measured by a second, calibrated
     // camera (wide | tele stereo); NaN where that observation has none. keep() and select_obs() carry it.
     std::vector<double> depth;
+    // Optional (empty = none): one label per track, carried by keep() (keyframe_tracks: the id in the full tracks).
+    std::vector<int> tag;
     int n_tracks = 0;
     size_t size() const { return frame.size(); }
     std::vector<int> lengths() const;
@@ -150,6 +152,10 @@ public:
                      const V3& b_g, double t_d);
     bool valid() const { return !tg_.empty(); }
     V3 metric(int frame, double row, double t_d) const;
+    // Metric displacement from time tk to t (seconds on the gyro clock) of a camera moving at vk at tk, and its
+    // velocity at t: the accelerometer integrated with this object's gravity and bias.
+    V3 displacement(const V3& vk, double tk, double t) const { return D(vk, tk, t); }
+    V3 velocity(const V3& vk, double tk, double t) const { return vk + interp(V_, t) - interp(V_, tk); }
     double s = 1;
     std::vector<V3> v;
 
@@ -167,11 +173,18 @@ struct BaOptions {
     double huber_px = 1.5, outlier_px = 4.0;
     std::vector<double> reject_k{4.0, 3.0, 3.0};
     double track_frac = 0.1;
+    // One flag per frame (first and last set); empty: none. Does not change the problem, only how each step is
+    // solved: conjugate gradients preconditioned on the keyframes instead of a dense factorisation (rs_problem.hpp).
+    std::vector<char> keyframe;
 };
 
 SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
                         const std::vector<V3>& P0, const std::vector<V3>& X0, double t_d0,
                         const BaOptions& opt = BaOptions(), const std::atomic<bool>* cancel = nullptr);
+
+// Linear triangulation of every track from positions at all frame anchors (the BA's interpolation between them).
+std::vector<V3> triangulate_tracks(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
+                                   const std::vector<V3>& P, double t_d);
 
 // Per-anchor 3x3 covariance of the BA positions (visual units), points/rotations/t_d held fixed.
 std::vector<M3> position_covariance(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm,
@@ -184,6 +197,7 @@ struct ScaleResult {
     std::vector<V3> v;
     double residual_rms_m = 0, linear_s = 0, g_norm_linear = 0;
     double sigma_vis_m = 0, sigma_acc = 0, sigma_s = 0;
+    double chi2_inertial = NAN;  // vi_bundle_adjust: inertial chi2 per row of its last pass (in its noise units)
 };
 
 ScaleResult estimate_scale(const std::vector<V3>& P, const std::vector<int64_t>& anchor_ns, const GyroIntegrator& g,
@@ -208,7 +222,44 @@ struct ViBaOptions {
     // the second camera: its 1-D residual is the second camera's pixel error along the epipolar line between the
     // point (metric: s times its camera-frame position) and the measured match, so the rig baseline fixes s.
     StereoView stereo;
+    // As BaOptions::keyframe: the same problem, each step solved with a keyframe preconditioner.
+    std::vector<char> keyframe;
 };
+
+// ---------------------------------------------------------------------------------------------- keyframes
+// The adjustments above cost O(frames^3) per step once tracks outlive many frames (the reduced camera system is
+// dense), so the pose stage runs them on keyframes and places the other frames afterwards (keyframes.cpp).
+struct KeyframeOptions {
+    // A frame becomes a keyframe when, against the last one, the median track has moved this far beyond what the
+    // gyro rotation explains (parallax: 40x the tracker's ~0.5 px noise, ~2 % of the image width at 1280 px) ...
+    double parallax_px = 20.0;
+    // ... or fewer than this fraction of the last keyframe's tracks are still seen ...
+    double min_shared = 0.5;
+    // ... or the next frame would be later than this (bounds the inertial interval between keyframes).
+    double max_gap_s = 0.25;
+};
+// Keyframe indices, ascending; always the first and the last frame. Tracks in undistorted pixels.
+std::vector<int> pose_keyframes(const Tracks& tr, const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm,
+                                double t_d, const KeyframeOptions& opt = KeyframeOptions());
+FrameTiming keyframe_timing(const FrameTiming& tm, const std::vector<int>& kf);
+// Observations in keyframes, frames renumbered to keyframe indices; tracks with fewer than min_len of them are
+// dropped and the rest renumbered, with tag = the track's id in tr.
+Tracks keyframe_tracks(const Tracks& tr, const std::vector<int>& kf, int n_frames, int min_len = 3);
+
+struct DensifyInfo {
+    int refined = 0, predicted = 0;  // non-keyframes refined against the points / left at the prediction
+    double rms_px = 0, inlier_ratio = 0;  // all frames' observations of the adjusted points
+    double max_correction = 0;  // largest refinement step (metres with the VI-BA, else visual units)
+};
+// Positions of all frames from a keyframe adjustment sfm_k (positions per keyframe, tracks tagged by
+// keyframe_tracks): each other frame is predicted from its two keyframes (accelerometer integration with sc_k's
+// velocities, gravity and bias; a straight line when sc_k is null) and refined on its own observations of the
+// adjusted points (3 unknowns, Huber). *sfm = sfm_k with positions of all frames and the fitting observations of
+// all frames; *v = velocity per frame (zeros without sc_k). False when the inputs do not belong together.
+bool densify_poses(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
+                   const std::vector<int>& kf, const SfmResult& sfm_k, const ScaleResult* sc_k,
+                   const std::vector<int64_t>& t_acc, const std::vector<V3>& acc, SfmResult* sfm, std::vector<V3>* v,
+                   DensifyInfo* info = nullptr, double huber_px = 1.5, double outlier_px = 4.0);
 
 // Tightly coupled VI-BA; refines sfm and sc in place; returns false on a numerical failure (inputs untouched).
 bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm,
