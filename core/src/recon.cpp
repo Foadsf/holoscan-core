@@ -1262,6 +1262,11 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     report(progress, "fusion", 1.0);
     report(progress, "mesh", 0.0);
     Mesh mesh = tsdf.extract(2.0f);
+    if (mesh.faces.empty()) {  // no surface seen consistently by two keyframes: a failed scan, not an empty result
+        *error = fmt("dense: empty mesh: %lld depths agree between the %zu keyframes (scan a textured object and "
+                     "move the phone around it)", kept_total, refs.size());
+        return false;
+    }
     report(progress, "mesh", 0.5);
     // Keyframes are 4 % of the depth apart, so neighbours see nearly the same surface: colour from at most
     // kMaxColourViews of them, the sharpest of each run of consecutive keyframes (cost is vertices x views).
