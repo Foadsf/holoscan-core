@@ -261,7 +261,11 @@ def test_detector_corners_are_unbiased():
             errs[med].append(p - pr.reshape(-1, 2))
     good, raw = np.vstack(errs[5]), np.vstack(errs[0])
     assert np.abs(good.mean(0)).max() < 0.03 and np.sqrt((good ** 2).sum(1).mean()) < 0.15
-    assert raw.mean(0).min() > 0.3  # the unrefined path carries the half-pixel offset
+    # Negative control where the installed OpenCV has the offset (4.13: about +0.5 px): the unrefined path shows it.
+    # Other builds have none (5.1: -0.007 px, and an OpenCV 4 build on Kaggle: -0.005 px), so the version number
+    # does not decide it; there the unrefined path must be unbiased too.
+    off = raw.mean(0)
+    assert off.min() > 0.3 or np.abs(off).max() < 0.1, off
 
 
 def test_joint_refine_recovers_tele_and_rig(scan):
