@@ -25,6 +25,7 @@
     },
     "why_this_run": "27 views, smallest standard errors and the smallest held-out RMS of the three; it fails one check (cx, cy halves, 4.19 px vs 3.0) so the principal point is uncertain by a few px. fx agrees with run 163037-f2e7 to 0.03 %.",
     "rolling_shutter_ms_source": "docs/units/camera-calibration.md: 'Camera 0 reports a rolling-shutter skew of 32.0 ms' (frame header at the full 1440x1080 stream; the twin camera.json for SM-N950F holds skew_ns 31998455)",
+    "rolling_shutter_check": "confirmed on the phone (2026-12-01): holoscan_core.rs_calib on rsclose0 (1440x1080, ChArUco at about 0.28 m, 695 board frames, median 0.41 rad/s) gives 31.72 ms (even/odd frames 31.70 / 31.65), camera-gyro offset +2.7 ms. The header's 32.0 ms is right for this stream; the stereo shim stream reads 27 ms instead (see sm-n950f-stereo.json)",
     "use": "prior for the physical phone only; replace by a calibration that passes all checks when one exists. Not used by the twin or by any twin e2e gate."
   },
   "cameras": {

@@ -109,7 +109,9 @@
   - rsclose1 had the board at 0.28 m, covering a median 558 of 1080 rows, turned at 0.24 rad/s. It pinned the readout:
     - Readout 27.08 ms (even/odd 25.86 and 26.65), t_d −6.4 ms (−5.95 and −6.26).
     - The gyro gain came out at 0.999, 0.990 and 0.996, so the earlier gain "errors" were the readout/t_d trade-off, not the gyro.
-  - `profiles/sm-n950f-stereo.json` now holds 26.5 ms for `2.wide`, with its source. 32.0 ms was camera 0's header skew; `sm-n950f-measured.json` keeps 32.0 because that stream is not measured.
+  - `profiles/sm-n950f-stereo.json` now holds 26.5 ms for `2.wide`, with its source. 32.0 ms was camera 0's header skew.
+  - **Camera 0's own stream is fine at 32 ms.** rsclose0 is the same close-up taken through camera 0 (1440×1080, 695 board frames, median 0.41 rad/s). It gives 31.72 ms (even/odd 31.70 and 31.65), so the header is right. The two streams also differ in their camera–gyro offset (+2.7 ms against −6.4 ms), so the stereo shim's wide half is read and timestamped differently from camera 0. `sm-n950f-measured.json` keeps 32.0 and records the check. The mono reconstruction takes the header's skew anyway, which outranks the profile.
+  - On rsclose0 the gyro gain came out at 1.025 about the camera's x and y axes and exactly 1.000 about z (holding it at 1 raises the corner RMS from 1.38 to 1.58 px). On the stereo stream it was ≈1. A focal length a few per cent off at this close focus would act like this, since it scales tilt but not roll; this is not yet checked.
   - Re-run on the calibration scans with stereo in the VI-BA (ChArUco truth):
 
     | Scan | Scale error at 32 ms | Scale error at 26.5 ms | Residual at 32 ms | Residual at 26.5 ms |
@@ -125,7 +127,7 @@ Not yet (cameras):
 - The rig is provisional: the along-axis offset and the tele focal length are not pinned.
 - `charuco_truth` still uses the unrefined detector. A uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run.
 - The tele enters the bundle adjustment as sparse observations of tracked features, not yet as dense stereo depth.
-- The readout was measured once, on one phone, from one close-up scan. Camera 0's mono stream (`sm-n950f-measured.json`) still uses its 32 ms header skew, and the tele's readout is not measured.
+- Each readout was measured once, on one phone, from one close-up scan per stream: the stereo wide half (26.5 ms) and camera 0 at 1440×1080 (31.7 ms, matching its header). The app's default 1280×720 stream relies on the crop-timing model (24 ms over 720 rows), which is not measured directly. The tele's readout is not measured.
 - Tele matching ignores the tele's own rolling shutter, so it only uses pairs below 0.05 rad/s.
 - Stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
