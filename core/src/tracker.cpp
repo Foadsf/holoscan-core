@@ -343,6 +343,7 @@ Tracks Tracks::keep(const std::vector<char>& m) const {
             o.track.push_back(ids[track[i]]);
             o.u.push_back(u[i]);
             o.v.push_back(v[i]);
+            if (!depth.empty()) o.depth.push_back(depth[i]);
         }
     return o;
 }
@@ -356,6 +357,7 @@ Tracks Tracks::select_obs(const std::vector<char>& m) const {
             o.track.push_back(track[i]);
             o.u.push_back(u[i]);
             o.v.push_back(v[i]);
+            if (!depth.empty()) o.depth.push_back(depth[i]);
         }
     return o;
 }

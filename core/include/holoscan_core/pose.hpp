@@ -71,6 +71,9 @@ struct Tracks {
     std::vector<int> frame;
     std::vector<int> track;
     std::vector<double> u, v;   // pixel coordinates (OpenCV convention)
+    // Optional (empty = none): metric depth (camera z, metres) of each observation measured by a second, calibrated
+    // camera (wide | tele stereo); NaN where that observation has none. keep() and select_obs() carry it.
+    std::vector<double> depth;
     int n_tracks = 0;
     size_t size() const { return frame.size(); }
     std::vector<int> lengths() const;
@@ -189,9 +192,22 @@ ScaleResult estimate_scale(const std::vector<V3>& P, const std::vector<int64_t>&
 
 M3 gravity_alignment(const V3& g_w);
 
+// A second camera rigidly mounted to the first (the tele of a wide | tele pair): pinhole model of its undistorted
+// pixels and X_2 = R X_1 + t, t in metres.
+struct StereoView {
+    double fx = 0, fy = 0, cx = 0, cy = 0;
+    M3 R = eye3();
+    V3 t{};
+    bool valid() const { return fx > 0 && fy > 0 && norm(t) > 0; }
+};
+
 struct ViBaOptions {
     int outer = 3, max_iter = 40;
     double huber_px = 1.5, outlier_px = 4.0, sigma_ba = 0.2;
+    // With a valid stereo view and tracks carrying depth, each observation with a depth is also an observation in
+    // the second camera: its 1-D residual is the second camera's pixel error along the epipolar line between the
+    // point (metric: s times its camera-frame position) and the measured match, so the rig baseline fixes s.
+    StereoView stereo;
 };
 
 // Tightly coupled VI-BA; refines sfm and sc in place; returns false on a numerical failure (inputs untouched).

@@ -2,8 +2,9 @@
 // tightly coupled visual-inertial problem (viba._VIProblem) on the same unknown layout.
 //
 // logical x = [P[1:] (3(n-1)), X (3m), b_g (3), t_d, | VI: s, v (3n), g (3), b_a (3)]
-// residuals = 2 per observation (pixels), gauge, b_g prior (3), t_d prior, | VI: per interval rp (3), rv (3),
-//             then b_a prior (3) and |g| (1), all inertial rows times w_in.
+// residuals = 2 per observation (pixels), | VI with a stereo view: 2 per observation that has a depth (the second
+//             camera's pixel error along the epipolar line, then 0), | gauge, b_g prior (3), t_d prior, | VI: per
+//             interval rp (3), rv (3), then b_a prior (3) and |g| (1), all inertial rows times w_in.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -24,6 +25,12 @@ struct ViSetup {
     std::vector<Preint> pre;                  // per anchor interval, at td_ref
     std::vector<V3> dalpha, dbeta;            // d(alpha, beta)/d(t_d)
     double sig_acc = 0.01, w_in = 1, sigma_ba = 0.2, sig_g = 0.01;
+    StereoView stereo;                        // valid: observations with a track depth are seen by it too
+    // > 0: kinematic rows (3 per interval, after the inertial ones, times w_in) tie the velocities to the path
+    // without the accelerometer: s (P[k+1] - P[k]) - dt (v_k + v_k+1) / 2, sigma = jerk dt^3 / 12 (trapezoid rule).
+    // Without them a down-weighted accelerometer leaves v free, and v drives the intra-frame (rolling-shutter)
+    // motion, which vision then uses: the rolling-shutter degeneracy.
+    double kin_jerk = 0;
 };
 
 class RsProblem : public lm::Problem {
@@ -52,9 +59,15 @@ public:
     // Inertial rows (unweighted by w_in), 6 per interval then b_a (3) and |g| (1).
     void inertial(const State& st, double* out) const;
 
+    // Stereo observation j (0 <= j < nstereo()): its 1-D residual (second-camera pixels along the epipolar line).
+    double stereo_residual(const State& st, int j) const { return stereo_residual(st, st.bg, st.td, j); }
+    int stereo_source(int j) const { return src_[j]; }
+
     int n() const { return n_; }
     int m() const { return m_; }
-    int nobs() const { return nobs_; }
+    int nobs() const { return nobs_ + nst_; }  // all observations (the pixel rows of lm::Structure)
+    int nwide() const { return nobs_; }        // observations in the first camera (track entries)
+    int nstereo() const { return nst_; }
     int nvis() const { return 3 * (n_ - 1) + 3 * m_ + 4; }
     // logical indices
     int lBG() const { return 3 * (n_ - 1) + 3 * m_; }
@@ -69,6 +82,7 @@ public:
     int cG() const { return cS() + 1 + 3 * n_; }
     int cBA() const { return cG() + 3; }
     int n_inertial() const { return vi_ ? 6 * (n_ - 1) + 4 : 0; }
+    int n_kin() const { return vi_ && vis_.kin_jerk > 0 ? 3 * (n_ - 1) : 0; }
     const ViSetup* vi() const { return vi_ ? &vis_ : nullptr; }
 
 private:
@@ -79,7 +93,9 @@ private:
     double scale_ref_;
     bool vi_ = false;
     ViSetup vis_;
-    int n_, m_, nobs_;
+    int n_, m_, nobs_, nst_ = 0;
+    std::vector<int> src_;         // stereo: source observation of each stereo row
+    std::vector<double> tu_, tv_, eu_, ev_;  // stereo: measured second-camera pixel, unit epipolar direction
     std::vector<int> k0_;          // BA: left anchor of each observation's interpolation pair
     std::vector<int> kk_;          // VI: left anchor of the interval holding the row
     std::vector<double> dtr_;      // VI: row time - frame anchor
@@ -96,6 +112,7 @@ private:
                       double* r2) const;
     void project(const State& st, const V3& bg, double td, const std::vector<double>& anchors, int o, double* u,
                  double* v, double* z) const;
+    double stereo_residual(const State& st, const V3& bg, double td, int j) const;
 };
 
 }  // namespace holoscan_core

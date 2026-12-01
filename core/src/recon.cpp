@@ -483,15 +483,134 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     const std::vector<M3> cov = position_covariance(K, gyro, tm, sfm);
     const ScaleResult sc0 = estimate_scale(sfm.positions, anchor_ns(sfm.t_d), gyro, out->t_acc, out->acc, sfm.b_g, &cov);
     emit(log, fmt("scale (loose): s %.4f (naive %.4f), sigma_acc %.5f", sc0.s, sc0.linear_s, sc0.sigma_acc));
+
+    // Wide | tele stereo in the VI-BA: the tele depth of BA observations in synchronous pairs taken while the phone
+    // turns slowly (the tele's rows are read at other times than the wide's, and its skew is not reported, so
+    // rotation during readout would bias the match along the epipolar line).
+    StereoView sview;
+    std::string stereo_ba_json;
+    double s_stereo = 0;
+    if (opt.stereo_ba && opt.stereo != "off" && opt.vi_outer > 0 && frames[0].tele) {
+        StereoRig rig;
+        std::string err;
+        if (!stereo_rig_from_profile(opt.profile, &rig, &err)) {
+            stereo_ba_json = "{\"error\": " + json_quote(err) + "}";
+            emit(log, "stereo BA: " + err);
+        } else {
+            report(progress, "stereo", 0.0);
+            const auto t0 = std::chrono::steady_clock::now();
+            std::vector<double> span(n);
+            for (int i = 0; i < n; ++i) span[i] = tm.exposure_s[i] + tm.skew_s[i];
+            const std::vector<double> rot = frame_blur_px(gyro, tm.t_sensor_ns, span, 1.0, sfm.t_d, sfm.b_g);
+            std::vector<int> per(n, 0), cand;
+            Tracks& tr2 = sfm.tracks;
+            for (size_t o = 0; o < tr2.size(); ++o) ++per[tr2.frame[o]];
+            for (int i = 0; i < n; ++i)
+                if (frames[i].stereo_pair_ok && frames[i].tele && span[i] > 0 &&
+                    rot[i] / span[i] <= opt.stereo_ba_max_rate_rad_s && per[i] >= 10)
+                    cand.push_back(i);
+            std::vector<int> use;
+            const int want = std::max(1, opt.stereo_ba_frames);
+            if (static_cast<int>(cand.size()) <= want) {
+                use = cand;
+            } else {
+                for (int k = 0; k < want; ++k) use.push_back(cand[static_cast<size_t>(k) * cand.size() / want]);
+            }
+            std::vector<std::vector<int>> obs_of(n);
+            for (size_t o = 0; o < tr2.size(); ++o) obs_of[tr2.frame[o]].push_back(static_cast<int>(o));
+            tr2.depth.assign(tr2.size(), NAN);
+            std::vector<double> fac;
+            int tried = 0, matched = 0;
+            for (int i : use) {
+                std::vector<int> os = obs_of[i];
+                const int cap_n = std::max(1, opt.stereo_ba_points);
+                if (static_cast<int>(os.size()) > cap_n) {  // spread, deterministic
+                    std::vector<int> sub;
+                    for (int k = 0; k < cap_n; ++k) sub.push_back(os[static_cast<size_t>(k) * os.size() / cap_n]);
+                    os.swap(sub);
+                }
+                std::vector<V3> rays;
+                for (int o : os) rays.push_back(v3((tr2.u[o] - K.cx) / K.fx, (tr2.v[o] - K.cy) / K.fy, 1.0));
+                const CaptureFrame& f = frames[i];
+                const int w = static_cast<int>(f.header.width), hh = static_cast<int>(f.header.height);
+                const int stride = static_cast<int>(f.header.row_stride);
+                const GrayImage gw{f.pixels, w, hh, stride}, gt{f.tele, w, hh, stride};
+                // unit-depth rays: the searched factor is the depth in metres
+                const std::vector<StereoPointScale> res =
+                    stereo_point_scales(gw, K, gt, rig, rays, opt.stereo_depth_min_m, opt.stereo_depth_max_m);
+                tried += static_cast<int>(os.size());
+                for (size_t k = 0; k < os.size(); ++k) {
+                    if (!res[k].ok) continue;
+                    const int o = os[k];
+                    tr2.depth[o] = res[k].s;
+                    ++matched;
+                    // visual-unit depth of the BA point at this observation (anchor centre, row rotation)
+                    const M3 R = gyro.rotation_s(tm.row_time(gyro, i, tr2.v[o], sfm.t_d), &sfm.b_g);
+                    const V3 pc = mtv(R, sfm.points[tr2.track[o]] - sfm.positions[i]);
+                    if (std::fabs(pc[2]) > 1e-12) fac.push_back(res[k].s / pc[2]);
+                }
+            }
+            const double match_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (matched >= 30 && !fac.empty()) {
+                s_stereo = median(fac);
+                sview.fx = rig.tele.fx;
+                sview.fy = rig.tele.fy;
+                sview.cx = rig.tele.cx;
+                sview.cy = rig.tele.cy;
+                sview.R = rig.R;
+                sview.t = rig.t;
+            } else {
+                tr2.depth.clear();
+            }
+            stereo_ba_json = "{\"rig\": " + json_quote(rig.source) + ", \"baseline_mm\": " + json_num(1000 * norm(rig.t)) +
+                             ", \"max_rate_rad_s\": " + json_num(opt.stereo_ba_max_rate_rad_s) +
+                             ", \"frames_eligible\": " + std::to_string(cand.size()) + ", \"frames_searched\": " +
+                             std::to_string(use.size()) + ", \"observations_tried\": " + std::to_string(tried) +
+                             ", \"observations_matched\": " + std::to_string(matched) + ", \"s_stereo_init\": " +
+                             json_num(s_stereo > 0 || s_stereo < 0 ? s_stereo : NAN) + ", \"s_loose\": " +
+                             json_num(sc0.s) + ", \"match_ms\": " + json_num(match_ms);
+            emit(log, fmt("stereo BA: %zu of %zu eligible pairs searched (|w| <= %.3f rad/s), %d of %d observations "
+                          "matched, stereo scale %.4f vs loose %.4f (%.0f ms)",
+                          use.size(), cand.size(), opt.stereo_ba_max_rate_rad_s, matched, tried, s_stereo, sc0.s,
+                          match_ms));
+            report(progress, "stereo", 1.0);
+        }
+    }
+    const bool stereo_in_ba = sview.valid() && s_stereo > 0;
     ScaleResult sc = sc0;
+    ScaleResult sc_init = sc0;
+    if (stereo_in_ba && !(std::fabs(sc0.s / s_stereo - 1.0) < 0.1)) {
+        // the IMU scale is far from the stereo one (or negative): start the VI-BA from the stereo scale, with
+        // velocities from the scaled positions, gravity from the mean specific force and no accelerometer bias
+        const std::vector<double> an = tm.anchors(gyro, sfm.t_d);
+        const std::vector<int64_t> ans = anchor_ns(sfm.t_d);
+        sc_init.s = s_stereo;
+        sc_init.v.assign(n, V3{});
+        for (int k = 0; k < n; ++k) {
+            const int a = std::max(k - 1, 0), b = std::min(k + 1, n - 1);
+            if (an[b] > an[a]) sc_init.v[k] = (s_stereo / (an[b] - an[a])) * (sfm.positions[b] - sfm.positions[a]);
+        }
+        V3 fsum{};
+        for (int k = 0; k < n; ++k)
+            fsum = fsum + gyro.rotation_s(an[k], &sfm.b_g) * interp3(out->t_acc, out->acc, static_cast<double>(ans[k]));
+        const double gn = norm(fsum);
+        sc_init.g_w = gn > 0 ? (-9.80665 / gn) * fsum : v3(0, 9.80665, 0);
+        sc_init.b_a = V3{};
+        emit(log, fmt("stereo BA: loose scale %.4f is %.0f %% off the stereo scale %.4f; VI-BA starts from stereo",
+                      sc0.s, 100 * (sc0.s / s_stereo - 1.0), s_stereo));
+    }
+    if (!stereo_ba_json.empty())
+        stereo_ba_json += ", \"init\": " + json_quote(stereo_in_ba ? (sc_init.s == sc0.s ? "loose" : "stereo") : "none");
     out->intra = IntraFrameMotion();
     if (opt.vi_outer > 0) {
         report(progress, "viba", 0.0);
         SfmResult sfm_vi = sfm;
-        ScaleResult sc_vi = sc0;
+        ScaleResult sc_vi = sc_init;
         IntraFrameMotion intra;
         ViBaOptions vo;
         vo.outer = opt.vi_outer;
+        if (stereo_in_ba) vo.stereo = sview;
         const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
                                          [&](const std::string& s) { emit(log, s); }, cancel);
         if (cancelled(cancel)) {
@@ -502,10 +621,17 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
             sfm = std::move(sfm_vi);
             sc = sc_vi;
             out->intra = intra;
+            out->stereo_in_ba = stereo_in_ba;
         } else {
             emit(log, fmt("VI-BA returned s = %g; keeping the loosely coupled scale", sc_vi.s));
         }
     }
+    if (!stereo_ba_json.empty()) {
+        if (stereo_in_ba)
+            stereo_ba_json += ", \"s_final\": " + json_num(sc.s) + ", \"in_ba\": " + jbool(out->stereo_in_ba);
+        out->stereo_ba_json = stereo_ba_json + "}";
+    }
+    if (out->stereo_in_ba) out->scale_source = "stereo_ba";
     emit(log, fmt("scale: s %.4f +- %.4f, t_d %.3f ms, b_a [%.3f, %.3f, %.3f]", sc.s, sc.sigma_s, sfm.t_d * 1e3,
                   sc.b_a[0], sc.b_a[1], sc.b_a[2]));
 
@@ -564,7 +690,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
                      ", \"scale_sigma\": " + json_num(sc.sigma_s) + ", \"scale_loose\": " + json_num(sc0.s) +
                      ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json + ", \"blur\": " +
-                     blur_json + ", \"warnings\": " + warn_json + "}";
+                     blur_json + ", \"warnings\": " + warn_json +
+                     (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) + "}";
     out->sfm = std::move(sfm);
     out->scale = sc;
     out->scale_loose = sc0.s;
@@ -871,7 +998,8 @@ bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
         for (double v : per_frame) dev.push_back(std::fabs(v - factor));
         mad = median(dev);
     }
-    const bool apply = opt.stereo_apply && factor != 0;
+    // with stereo in the VI-BA the poses are already in its scale: the factor is a consistency check only
+    const bool apply = opt.stereo_apply && factor != 0 && !pr->stereo_in_ba;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::string j = "{\"stream\": " + prep_json + ", \"rig\": " + json_quote(rig.source) + ", \"baseline_mm\": " +
                     json_num(1000 * norm(rig.t)) + ", \"frames_searched\": " + std::to_string(frames.size()) +
@@ -886,7 +1014,7 @@ bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
     } else {
         j += ", \"error\": " + json_quote("too few matched points (need 30 over 3 frames)");
     }
-    j += ", \"applied\": " + jbool(apply) + "}";
+    j += ", \"applied\": " + jbool(apply) + ", \"after_stereo_ba\": " + jbool(pr->stereo_in_ba) + "}";
     pr->stereo_json = j;
     emit(log, fmt("stereo scale: %zu frames, %zu of %d points matched, factor %.4f (frame MAD %.4f)%s (%.0f ms)",
                   frames.size(), all.size(), tried, factor, mad, apply ? " applied" : "", ms));
@@ -980,6 +1108,7 @@ void select_keyframes(const std::vector<V3>& P, double depth_med, const std::vec
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
                        const ReconOptions& opt, std::string* dense_json, Mesh* mesh_out, std::string* error,
                        const ReconLog& log, const ReconProgress& progress, const std::atomic<bool>* cancel) {
+    report(progress, "depth", 0.0);  // a keyframe failure below is a depth-stage failure, not the previous stage's
     const int n = static_cast<int>(pr.p_wc.size());
     std::vector<double> meds(n);
     for (int i = 0; i < n; ++i) {

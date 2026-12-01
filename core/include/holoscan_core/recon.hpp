@@ -55,6 +55,13 @@ struct ReconOptions {
     double stereo_max_offset_us = 500;  // |tele_ts - wide_ts| of a usable pair
     double stereo_depth_min_m = 0.15;  // absolute depth searched along each wide ray (not relative to the IMU scale)
     double stereo_depth_max_m = 3.0;
+    // Stereo in the VI-BA: tracked features in up to stereo_ba_frames synchronous pairs (at most stereo_ba_points
+    // each) taken while the gyro rate over exposure + readout stays below stereo_ba_max_rate_rad_s are matched in the
+    // tele, and each match is a tele observation of the BA point. The later stereo scale stage then only reports.
+    bool stereo_ba = true;
+    int stereo_ba_frames = 60;
+    int stereo_ba_points = 300;
+    double stereo_ba_max_rate_rad_s = 0.05;
 };
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
@@ -86,7 +93,9 @@ struct PoseEstimate {
     double scale_fix = 1.0;          // applied marker factor: also scales intra (accelerometer) displacements
     std::string marker_json;         // "marker_scale" object; empty when the marker stage did not run
     std::string stereo_json;         // "stereo_scale" object; empty when the capture is not a stereo stream
-    std::string scale_source = "imu";  // which scale the outputs are in: imu, stereo or marker
+    std::string scale_source = "imu";  // which scale the outputs are in: imu, stereo_ba, stereo or marker
+    bool stereo_in_ba = false;       // the VI-BA used tele observations (its s is the stereo-constrained scale)
+    std::string stereo_ba_json;      // "stereo_ba" object; empty when the capture is not a stereo stream
 
     // Camera-to-world rotation (row-major) and centre for rows [0, height) of a frame (rolling shutter).
     void pose_at_rows(int frame, std::vector<double>* R9, std::vector<double>* C3) const;

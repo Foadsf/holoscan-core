@@ -102,6 +102,43 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
         }
         st_.add_obs(tr.track[o], cols, k);
     }
+    // stereo rows: the same unknowns as their source observation (VI layout)
+    if (vi_ && vis_.stereo.valid() && tr.depth.size() == tr.size()) {
+        const StereoView& sv = vis_.stereo;
+        auto pix = [&](const V3& Y, double* u, double* v) {
+            *u = sv.fx * Y[0] / Y[2] + sv.cx;
+            *v = sv.fy * Y[1] / Y[2] + sv.cy;
+        };
+        for (int o = 0; o < nobs_; ++o) {
+            const double d = tr.depth[o];
+            if (!(d > 0) || !std::isfinite(d)) continue;
+            const V3 ray = v3((tr.u[o] - K.cx) / K.fx, (tr.v[o] - K.cy) / K.fy, 1.0);
+            const V3 Y = sv.R * (d * ray) + sv.t, Ya = sv.R * ((0.999 * d) * ray) + sv.t,
+                     Yb = sv.R * ((1.001 * d) * ray) + sv.t;
+            if (Y[2] <= 1e-6 || Ya[2] <= 1e-6 || Yb[2] <= 1e-6) continue;
+            double u, v, ua, va, ub, vb;
+            pix(Y, &u, &v);
+            pix(Ya, &ua, &va);
+            pix(Yb, &ub, &vb);
+            const double l = std::hypot(ub - ua, vb - va);
+            if (!(l > 1e-9)) continue;
+            src_.push_back(o);
+            tu_.push_back(u);
+            tv_.push_back(v);
+            eu_.push_back((ub - ua) / l);
+            ev_.push_back((vb - va) / l);
+            const int f = tr.frame[o];
+            int k = 0;
+            if (f >= 1)
+                for (int c = 0; c < 3; ++c) cols[k++] = cP(f) + c;
+            for (int c = 0; c < 3; ++c) cols[k++] = cBG() + c;
+            cols[k++] = cTD();
+            cols[k++] = cS();
+            for (int c = 0; c < 3; ++c) cols[k++] = cV(kk_[o]) + c;
+            st_.add_obs(tr.track[o], cols, k);
+        }
+        nst_ = static_cast<int>(src_.size());
+    }
     for (int c = 0; c < 3; ++c) cols[c] = cP(n_ - 1) + c;
     st_.add_ext(cols, 3);
     for (int c = 0; c < 3; ++c) {
@@ -139,6 +176,17 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
         }
         for (int c = 0; c < 3; ++c) cols[c] = cG() + c;
         st_.add_ext(cols, 3);
+        if (vis_.kin_jerk > 0)
+            for (int k = 0; k + 1 < n_; ++k)
+                for (int c = 0; c < 3; ++c) {
+                    int q = 0;
+                    cols[q++] = cS();
+                    cols[q++] = cP(k + 1) + c;
+                    if (k >= 1) cols[q++] = cP(k) + c;
+                    cols[q++] = cV(k) + c;
+                    cols[q++] = cV(k + 1) + c;
+                    st_.add_ext(cols, q);
+                }
         // skyline order: per frame [p_f, v_f], then b_g, t_d, s, g, b_a
         st_.perm.assign(st_.na, -1);
         int r = 0;
@@ -221,6 +269,17 @@ void RsProblem::obs_residual(const State& st, const V3& bg, double td, const std
     }
 }
 
+double RsProblem::stereo_residual(const State& st, const V3& bg, double td, int j) const {
+    const int o = src_[j], f = tr_.frame[o], tk = tr_.track[o];
+    const M3 R = g_.rotation_s(tm_.row_time(g_, f, tr_.v[o], td), &bg);
+    const V3 pc = mtv(R, v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]) - (st.P[f] + off_[o]));
+    const StereoView& sv = vis_.stereo;
+    const V3 Y = sv.R * (st.s * pc) + sv.t;
+    if (pc[2] <= 1e-6 || Y[2] <= 1e-6) return 50.0;
+    const double u = sv.fx * Y[0] / Y[2] + sv.cx, v = sv.fy * Y[1] / Y[2] + sv.cy;
+    return eu_[j] * (u - tu_[j]) + ev_[j] * (v - tv_[j]);
+}
+
 void RsProblem::inertial(const State& st, double* out) const {
     const double d = st.td - vis_.td_ref;
     const double s3 = std::sqrt(3.0);
@@ -249,13 +308,26 @@ void RsProblem::residuals(const std::vector<double>& x, std::vector<double>* r) 
     const std::vector<double> an = vi_ ? std::vector<double>() : anchors(st.td);
     r->resize(st_.nres());
     parallel_for(nobs_, [&](int o) { obs_residual(st, an, o, &(*r)[2 * o]); }, 256);
-    double* e = r->data() + 2 * nobs_;
+    parallel_for(nst_, [&](int j) {
+        double* rj = &(*r)[2 * (static_cast<size_t>(nobs_) + j)];
+        rj[0] = stereo_residual(st, j);
+        rj[1] = 0.0;
+    }, 256);
+    double* e = r->data() + 2 * st_.nobs();
     e[0] = 10.0 * (norm(st.P[n_ - 1]) - scale_ref_);
     for (int c = 0; c < 3; ++c) e[1 + c] = st.bg[c] / kPriorBg;
     e[4] = st.td / kPriorTd;
     if (vi_) {
         inertial(st, e + 5);
         for (int i = 0; i < n_inertial(); ++i) e[5 + i] *= vis_.w_in;
+        double* ek = e + 5 + n_inertial();
+        for (int k = 0; k < n_kin() / 3; ++k) {
+            const double dt = vis_.pre[k].dt, sk = vis_.kin_jerk * dt * dt * dt / 12.0;
+            for (int c = 0; c < 3; ++c)
+                ek[3 * k + c] = vis_.w_in *
+                                (st.s * (st.P[k + 1][c] - st.P[k][c]) - 0.5 * dt * (st.v[3 * k + c] + st.v[3 * k + 3 + c])) /
+                                sk;
+        }
     }
 }
 
@@ -264,7 +336,7 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
     set_offsets(st);
     const std::vector<double> an = vi_ ? std::vector<double>() : anchors(st.td);
     const std::vector<double> an_h = vi_ ? std::vector<double>() : anchors(st.td + 1e-5);
-    J->JX.resize(6 * static_cast<size_t>(nobs_));
+    J->JX.resize(6 * static_cast<size_t>(st_.nobs()));
     J->Jc.resize(2 * st_.obs_cols.size());
     J->Je.resize(st_.ext_cols.size());
     const double hs[4] = {1e-6, 1e-6, 1e-6, 1e-5};
@@ -318,6 +390,41 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
             put3(-dtr_[o] / st.s);
         }
     }, 64);
+    // stereo rows: r = e . pix2(R2 m + t2), m = s pc = R^T (s (X - P) - (D0 + dtr dv)), so dm/dX = s R^T,
+    // dm/dP = -s R^T, dm/ds = R^T (X - P), dm/dv = -dtr R^T; b_g, t_d by finite differences as above
+    const StereoView& stv = vis_.stereo;
+    parallel_for(nst_, [&](int j) {
+        const int ob = nobs_ + j, o = src_[j], f = tr_.frame[o], nc = st_.ncols(ob), tk = tr_.track[o];
+        double* jc = &J->Jc[2 * static_cast<size_t>(st_.obs_off[ob])];
+        double* JX = &J->JX[6 * static_cast<size_t>(ob)];
+        std::fill(jc, jc + 2 * nc, 0.0);
+        std::fill(JX, JX + 6, 0.0);
+        const M3 R = g_.rotation_s(tm_.row_time(g_, f, tr_.v[o], st.td), &st.bg);
+        const V3 d = v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]) - st.P[f];
+        const V3 pc = mtv(R, d - off_[o]);
+        const V3 Y = stv.R * (st.s * pc) + stv.t;
+        if (pc[2] <= 1e-6 || Y[2] <= 1e-6) return;
+        // a = e^T D (1x3), D the pinhole derivative at Y; b = a R2; row of d r / d m
+        const double z = Y[2];
+        const double a[3] = {eu_[j] * stv.fx / z, ev_[j] * stv.fy / z,
+                             -(eu_[j] * stv.fx * Y[0] + ev_[j] * stv.fy * Y[1]) / (z * z)};
+        double b[3];
+        for (int c = 0; c < 3; ++c) b[c] = a[0] * stv.R[c] + a[1] * stv.R[3 + c] + a[2] * stv.R[6 + c];
+        // d m_k / d X_c = s R[c][k]
+        for (int c = 0; c < 3; ++c) JX[c] = st.s * (b[0] * R[3 * c] + b[1] * R[3 * c + 1] + b[2] * R[3 * c + 2]);
+        int k = 0;
+        if (f >= 1)
+            for (int c = 0; c < 3; ++c) jc[k++] = -JX[c];
+        for (int q = 0; q < 4; ++q) {
+            V3 bg = st.bg;
+            double td = st.td;
+            if (q < 3) bg[q] += hs[q]; else td += hs[q];
+            jc[k++] = (stereo_residual(st, bg, td, j) - r0[2 * static_cast<size_t>(ob)]) / hs[q];
+        }
+        const V3 dm_ds = mtv(R, d);
+        jc[k++] = b[0] * dm_ds[0] + b[1] * dm_ds[1] + b[2] * dm_ds[2];
+        for (int c = 0; c < 3; ++c) jc[k++] = -dtr_[o] / st.s * JX[c];
+    }, 64);
     double* je = J->Je.data();
     const V3& pl = st.P[n_ - 1];
     const double nl = std::max(norm(pl), 1e-12);
@@ -350,6 +457,16 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
         for (int c = 0; c < 3; ++c) *je++ = wi / vis_.sigma_ba;
         const double gn = std::max(norm(st.g), 1e-9);
         for (int c = 0; c < 3; ++c) *je++ = wi * st.g[c] / gn / vis_.sig_g;
+        for (int k = 0; k < n_kin() / 3; ++k) {
+            const double dt = vis_.pre[k].dt, sk = vis_.kin_jerk * dt * dt * dt / 12.0;
+            for (int c = 0; c < 3; ++c) {
+                *je++ = wi * (st.P[k + 1][c] - st.P[k][c]) / sk;
+                *je++ = wi * st.s / sk;
+                if (k >= 1) *je++ = -wi * st.s / sk;
+                *je++ = -wi * 0.5 * dt / sk;
+                *je++ = -wi * 0.5 * dt / sk;
+            }
+        }
     }
 }
 

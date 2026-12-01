@@ -73,12 +73,31 @@
 - `charuco_truth` handles stereo captures: it splits the frames and uses the `2.wide` lens, and takes the readout from the profile when the stream reports no skew.
 - Hand-held "still" is not still. In the stop-and-go scan the stillest 10 % of frames are at 0.032 rad/s, and the pauses between moves sit at 0.07–0.1 rad/s, which is 2–4 px of rolling-shutter skew over a 30 ms readout. Only the first ~8 s and the last ~5 s held below 0.035 rad/s. The scanner HUD shows |ω| live, and a calibration hold should wait for it to drop below 0.02.
 
+- **The tele is now part of the bundle adjustment.** For a wide | tele capture, tracked features in up to 60 synchronous pairs (at most 300 per pair) are matched in the tele. Only pairs taken while the gyro rate over exposure + readout stays below 0.05 rad/s are used: the tele's rows are read at other times than the wide's, and its skew is not reported. Each match becomes a tele observation of the same 3-D point in the VI-BA:
+  - **Residual:** the tele pixel error along the epipolar line between the metric point (s times its camera-frame position, through the rig) and the match. So the 11 mm baseline fixes the scale s directly. Jacobians are analytic, except for the gyro bias and time offset, which use finite differences as the other rows do.
+  - **Starting scale:** when the IMU's loose scale is more than 10 % off the stereo one, or negative, the VI-BA starts from the stereo scale. Velocities then come from the scaled path, gravity from the mean specific force, and the accelerometer bias from zero.
+  - **Accelerometer weight:** set against vision + stereo by variance component estimation. A first pass weights the inertial rows 1e-3; then joint passes rescale the accelerometer noise until its χ² per row matches its redundancy. So the accelerometer's weight only rises from "off" to consistent. The noise density measured above 30 Hz misses bias drift, scale error and timing. On the calibration scans, the inertial rows otherwise outweighed thousands of stereo rows (χ²/row 1300 on stcal4) and dragged the scale with them.
+  - **Kinematic rows:** these tie each frame's velocity to the path without the accelerometer (trapezoid rule, tolerance from a 100 m/s³ jerk, 0.3 mm per 33 ms). Without them, a down-weighted accelerometer leaves the velocities free. The velocities drive the intra-frame motion in the rolling-shutter model, and vision then uses them (the rolling-shutter degeneracy): on stcal4 the path residual against ChArUco grew from 29 to 51 mm.
+  - **After the VI-BA:** the stereo scale stage only reports (`after_stereo_ba`), and `scale_source` is `stereo_ba`. `recon.json` gains `stereo_ba` (pairs, matches, starting and final scale), and per-pass stereo inliers, tele rms and accelerometer inflation under `vi_ba`.
+  - **Options:** new `holoscan_recon` options `--no-stereo-ba` (back to the global factor) and `--stereo-ba-rate`. `--stereo-report-only` also turns the stereo rows off.
+  - **Scope:** C++ only; the Python reference has no stereo rows. Scans without stereo are unchanged: on camera-0 scan 123348, `trajectory.tum` is byte-identical between the old and new binaries.
+- Test: `test_stereo_ba` builds a synthetic visual-inertial scene with a weak accelerometer and an 11 mm tele rig:
+  - The stereo and kinematic Jacobians match central differences (worst 1.1e-7 and 9e-11 relative).
+  - From a 25 % wrong start, the VI-BA recovers s within 0.05 % (σ 0.35 %); the accelerometer alone gives +1.5 % ± 2.5 %.
+  - With tele depths 3 % long, s follows them (+3.05 %), so the tele rows, not the accelerometer, set the scale.
+  - Its negative control (`--bias`, long depths checked against the true scale) fails as it must.
+- **Results on the phone's scans** (host, the same code as on the phone):
+  - st3 (2 mm of camera motion): 3111 tele observations, 0.14 tele px rms. The accelerometer settles at 50× its measured noise. The per-point stereo check after the BA reads 1.0000. The path is too short for the ChArUco path truth (95 % interval −41..−8 %), and the posterior scale σ (7.8 %) says the same: stereo fixes the points' metric depth, not a 2 mm path's length.
+  - stcal4 (hand-held, 363 mm span at 0.66 m): 9100 tele observations, 0.52 tele px rms; the accelerometer settles at 505× its measured noise. ChArUco path truth: **−6.37 %** (95 % −7.29..−5.36), path residual 27.7 mm. Before: +24.5 % and 29 mm with the global stereo factor, and an IMU scale of about 0 without it. The per-point stereo check reads 1.005, so the points are metric to 0.5 %, but the path is 6 % short of them. The scale moves with the accelerometer's weight: vision + stereo alone gives s 0.160 (about +4 % by the same truth), the final VI-BA 0.144. This scan still fails the 5 % gate.
+  - On the SM-N950F (an earlier build of this change, before the accelerometer weighting), st3 gave s 0.1718 ± 0.0024 on the phone and on the host. The phone was dozing behind the lock screen, so every stage ran 4–6× slower than in the previous night's run; tele matching took 7.8 s there.
+- Fixed: a dense-stage failure (too little baseline for keyframes) was reported against the VI-BA stage in the app, because the depth stage had not announced itself yet.
+
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned.
 Not yet (cameras):
 - The rig is provisional: the along-axis offset and the tele focal length are not pinned.
 - `charuco_truth` still uses the unrefined detector. A uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run.
-- The tele enters the reconstruction only as one scale factor, not as stereo constraints in the bundle adjustment or as dense stereo depth. Where the pose stage is distorted (stcal4), the factor cannot fix it.
-- The stereo stage is not yet run on the phone.
+- The tele enters the bundle adjustment as sparse observations of tracked features, not yet as dense stereo depth. On stcal4 the path is still 6 % short of the stereo-metric points, which points at the wide camera's rolling-shutter readout (32 ms assumed; the camera-2 stream reports none) or at the accelerometer, not at the stereo. Pinning the readout from the data is next.
+- Tele matching ignores the tele's own rolling shutter, so it only uses pairs below 0.05 rad/s.
 - Stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
 ## 0.4.1 (2026-11-30)

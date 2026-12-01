@@ -5,8 +5,9 @@
 // --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
 // --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
 // A wide | tele stereo capture (camera 2 with the stereo shim) needs a stereo profile (profiles/sm-n950f-stereo.json):
-// it is reconstructed on the wide half and scaled by the tele pairs; --stereo off skips that, --stereo-report-only
-// keeps the IMU scale and reports the stereo/IMU ratio.
+// it is reconstructed on the wide half, and tele matches of tracked features in slowly turning pairs enter the
+// VI-BA as tele observations, which fix its scale (--no-stereo-ba: scale the IMU result by the median stereo
+// factor instead); --stereo off skips stereo, --stereo-report-only keeps the IMU scale and reports the ratio.
 // --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
@@ -32,7 +33,8 @@ int main(int argc, char** argv) {
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
                      "[--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
-                     "[--stereo-report-only] [--stereo-frames N] [--quiet]\n");
+                     "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
+                     "[--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -73,8 +75,13 @@ int main(int argc, char** argv) {
             opt.stereo = argv[++i];
         } else if (a == "--stereo-report-only") {
             opt.stereo_apply = false;
+            opt.stereo_ba = false;
+        } else if (a == "--no-stereo-ba") {
+            opt.stereo_ba = false;
         } else if (a == "--stereo-frames" && i + 1 < argc) {
             opt.stereo_max_frames = std::atoi(argv[++i]);
+        } else if (a == "--stereo-ba-rate" && i + 1 < argc) {
+            opt.stereo_ba_max_rate_rad_s = std::atof(argv[++i]);
         } else if (a == "--quiet") {
             quiet = true;
         } else {

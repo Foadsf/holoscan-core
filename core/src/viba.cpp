@@ -56,16 +56,35 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     std::vector<double> x, err, z;
     std::vector<char> inl;
     std::string hist = "[";
-    for (int it = 0; it < opt.outer; ++it) {
+    // With stereo, the accelerometer's weight is estimated against an independent metric source (variance component
+    // estimation). The noise density measured above 30 Hz misses bias drift, scale error and timing; on hand-held
+    // scans held at a target the inertial rows then outweigh thousands of stereo rows and drag the scale and the
+    // geometry with them. Pass "vision+stereo" solves with every inertial row weighted 1e-3 (v, g and b_a are still
+    // fitted to the accelerometer: nothing else constrains them); its chi2 mostly measures the visual path's jitter,
+    // so it only gives a starting inflation from above. Each "vce" pass then solves jointly and rescales the
+    // inflation so the accelerometer's chi2 per row matches its redundancy, until it settles (|change| < 10 %, at
+    // most kVce passes, each change capped at 10x). The accelerometer's weight therefore only rises from "off" to
+    // consistent. Outliers are not rejected before the "vi" passes.
+    const bool stereo_on = opt.stereo.valid() && sfm->tracks.depth.size() == sfm->tracks.size();
+    constexpr int kVce = 6;
+    double infl = 1.0;
+    bool pre = stereo_on;
+    int vce_left = kVce;
+    // expected chi2 per inertial row at consistency: rows minus the inertial-only unknowns (v, g, b_a), per row
+    const double chi_e = std::max(0.1, (6.0 * (n - 1) - 3.0 * n - 6.0) / std::max(6.0 * (n - 1), 1.0));
+    for (int it = stereo_on ? -1 : 0; it < opt.outer; ++it) {
         const Tracks& tr = *trs.back();
         IntraFrameMotion off(s, v, gw, ba, tm, g, t_acc, acc, bg, td);
         ViSetup vs;
         vs.intra = &off;
         vs.td_ref = td;
         preintegrated(g, tm, t_acc, acc, bg, td, &vs.pre, &vs.dalpha, &vs.dbeta);
-        vs.sig_acc = sig_acc;
-        vs.w_in = rms;
+        vs.sig_acc = sig_acc * infl;
+        vs.w_in = pre ? 1e-3 * rms : rms;
         vs.sigma_ba = opt.sigma_ba;
+        vs.stereo = opt.stereo;
+        // hand-held jerk stays well below 100 m/s^3 (tremor ~0.1 mm at 10 Hz is ~25): 0.3 mm per 33 ms interval
+        vs.kin_jerk = stereo_on ? 100.0 : 0.0;
         prob.reset(new RsProblem(K, g, tm, tr, norm(P[n - 1]), &vs));
         x.clear();
         for (int f = 1; f < n; ++f) x.insert(x.end(), P[f].begin(), P[f].end());
@@ -104,26 +123,78 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
             }
         }
         rms = std::sqrt(ss / std::max<size_t>(ni, 1));
+        // stereo rows: inliers by the same pixel threshold (second-camera pixels); an outlier loses its depth
+        const int ns = prob->nstereo();
+        std::vector<char> st_out(ns, 0);
+        double ss2 = 0;
+        int ni2 = 0;
+        for (int j = 0; j < ns; ++j) {
+            const double e = std::fabs(prob->stereo_residual(st, j));
+            if (e < opt.outlier_px && inl[prob->stereo_source(j)]) {
+                ss2 += e * e;
+                ++ni2;
+            } else {
+                st_out[j] = 1;
+            }
+        }
+        const double rms2 = ns ? std::sqrt(ss2 / std::max(ni2, 1)) : NAN;
         std::vector<double> rin(prob->n_inertial());
         prob->inertial(st, rin.data());
         double chi = 0;
         for (int i = 0; i < 6 * (n - 1); ++i) chi += rin[i] * rin[i];
-        chi /= std::max(6 * (n - 1), 1);
-        char buf[320];
+        chi /= std::max(6 * (n - 1), 1);  // in units of the noise used in this pass (sig_acc * infl)
+        char buf[512];
         std::snprintf(buf, sizeof buf,
                       "%s{\"iterations\": %d, \"cost\": %s, \"rms_px\": %s, \"inliers\": %s, \"s\": %s, \"t_d\": %s, "
-                      "\"chi2_inertial\": %s}",
-                      it ? ", " : "", lmi.iterations, json_num(lmi.cost).c_str(), json_num(rms).c_str(),
+                      "\"chi2_inertial\": %s",
+                      hist.size() > 1 ? ", " : "", lmi.iterations, json_num(lmi.cost).c_str(), json_num(rms).c_str(),
                       json_num(tr.size() ? static_cast<double>(ni) / tr.size() : 0.0).c_str(), json_num(s).c_str(),
                       json_num(td).c_str(), json_num(chi).c_str());
         hist += buf;
+        if (ns) {
+            std::snprintf(buf, sizeof buf,
+                          ", \"stereo_obs\": %d, \"stereo_inliers\": %d, \"stereo_rms_px\": %s, \"pass\": %s, "
+                          "\"acc_sigma_inflation\": %s",
+                          ns, ni2, json_num(rms2).c_str(),
+                          json_quote(pre ? "vision+stereo" : it < 0 ? "vce" : "vi").c_str(),
+                          json_num(pre ? NAN : infl).c_str());
+            hist += buf;
+        }
+        hist += "}";
         if (log) {
             std::snprintf(buf, sizeof buf, "VI-BA[%d]: rms %.3f px, s %.4f, t_d %.3f ms, inertial chi2/row %.2f, %d it",
                           it, rms, s, td * 1e3, chi, lmi.iterations);
-            log(buf);
+            std::string line = buf;
+            if (ns) {
+                std::snprintf(buf, sizeof buf, ", stereo %d/%d inliers rms %.3f tele px", ni2, ns, rms2);
+                line += buf;
+                if (!pre) {
+                    std::snprintf(buf, sizeof buf, ", accel noise x%.2f", infl);
+                    line += buf;
+                }
+            }
+            log(line);
+        }
+        if (it < 0) {
+            double nf = infl * std::sqrt(std::max(chi, 1e-12) / chi_e);
+            if (!pre) nf = std::min(10.0 * infl, std::max(0.1 * infl, nf));
+            nf = std::max(1.0, nf);
+            const bool settled = !pre && std::fabs(std::log(nf / infl)) < 0.1;
+            if (log) {
+                std::snprintf(buf, sizeof buf, "VI-BA: accelerometer noise density %.5f x%.2f -> x%.2f%s", sig_acc,
+                              pre ? 1.0 : infl, nf, settled || vce_left == 0 ? " (settled)" : "");
+                log(buf);
+            }
+            infl = nf;
+            pre = false;
+            if (!settled && vce_left-- > 0) --it;  // another joint pass at the new weight
+            continue;                              // no outlier rejection before the "vi" passes
         }
         if (it == opt.outer - 1) break;
-        const Tracks tr_in = tr.select_obs(inl);
+        Tracks trm = tr;
+        for (int j = 0; j < ns; ++j)
+            if (st_out[j]) trm.depth[prob->stereo_source(j)] = NAN;
+        const Tracks tr_in = trm.select_obs(inl);
         const std::vector<int> len = tr_in.lengths();
         std::vector<char> keep(tr.n_tracks);
         std::vector<V3> Xk;
@@ -169,7 +240,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     prob->inertial(st, rin.data());
     double res = 0;
     for (int k = 0; k + 1 < n; ++k) {
-        const double dt = prob->vi()->pre[k].dt, sp = sig_acc * std::pow(dt, 1.5) / std::sqrt(3.0);
+        const double dt = prob->vi()->pre[k].dt, sp = prob->vi()->sig_acc * std::pow(dt, 1.5) / std::sqrt(3.0);
         for (int c = 0; c < 3; ++c) res += (rin[6 * k + c] * sp) * (rin[6 * k + c] * sp);
     }
     sc->s = s;
@@ -178,7 +249,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     sc->v = v;
     sc->residual_rms_m = std::sqrt(res / std::max(n - 1, 1));
     sc->sigma_vis_m = sig_p.empty() ? NAN : std::fabs(s) * median(sig_p);
-    sc->sigma_acc = sig_acc;
+    sc->sigma_acc = sig_acc * infl;  // as used: inflated against vision + stereo when the BA has stereo rows
     sc->sigma_s = std::sqrt(std::max(var_s, 0.0));
     const Tracks& tr = *trs.back();
     sfm->positions = P;
