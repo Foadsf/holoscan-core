@@ -40,8 +40,9 @@
       ],
       "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
       "convention": "OpenCV (pixel centres at integer coordinates)",
-      "rolling_shutter_ms": 32.0,
-      "note": "held at sm-n950f-measured camera 0 (1440x1080 full stream) shifted by the crop origin (360, 0); not refitted. rolling_shutter_ms is camera 0's readout over its 1080 rows (the half keeps every row); the camera-2 stream reports no skew"
+      "rolling_shutter_ms": 26.5,
+      "rolling_shutter_ms_source": "measured: holoscan_core.rs_calib on rsclose1 (ChArUco at 0.28 m filling a median 558 of 1080 rows, turned at 0.24 rad/s median): 27.08 ms full, 25.86 / 26.65 ms even / odd frames, gyro offset t_d -6.4 ms, gyro gain 0.99-1.00. Replaces camera 0's header skew of 32.0 ms. With 26.5 ms the ChArUco scale error went -6.37 -> -1.03 % (stcal4) and -2.70 -> -1.31 % (stcal5)",
+      "note": "lens held at sm-n950f-measured camera 0 (1440x1080 full stream) shifted by the crop origin (360, 0); not refitted. rolling_shutter_ms is the readout over the half's 1080 rows (the half keeps every row); the camera-2 stream reports no skew"
     },
     "2.tele": {
       "width": 720,

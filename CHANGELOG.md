@@ -104,12 +104,28 @@
   - Test: synthetic corners from a gyro reading 5–10 % high, with a bias. Readouts of 24 and 32 ms are recovered from the same 28 ms prior (within 0.5 ms), along with t_d (0.3 ms) and the gain (0.5 %). The negative control: holding the gain at 1 must fit worse.
   - **On the phone's scans it does not pin the readout.** The hand-held calibration scans turn at a median 0.05–0.09 rad/s, which is 2–3 px of readout shear, and translation in front of the board mimics that. stcal4 gave 35.8 ms, with even/odd fits of 32.3 and 31.4; stcal5 gave 33.2, with even/odd fits of 20.5 and 21.0. On stcal5 the corner RMS is the same at 33.2 and 32.0 ms (0.593 px). The gyro gain differs between the two scans (camera x 0.946 against 1.025), so no gain or readout goes into the profile. The static st3 scan shows no mains-flicker bands either (the row spectrum is flat), so flicker cannot time the rows in this room.
   - What would pin it: a capture with the phone held in place and turned briskly (pan and tilt at 0.5–1 rad/s, so 10–20 px of shear) in front of the board.
+- **Measured wide readout: 26.5 ms, not 32.** The fix that pins the readout is the board covering many rows, more than turning faster.
+  - rsfast1 turned faster (median 0.12 rad/s), but the board, at 0.62 m, covered about 27 % of the rows. It gave 27.2 ms on the full fit, but its even/odd fits gave 16.8 and 18.9 ms: the readout still traded against t_d.
+  - rsclose1 had the board at 0.28 m, covering a median 558 of 1080 rows, turned at 0.24 rad/s. It pinned the readout:
+    - Readout 27.08 ms (even/odd 25.86 and 26.65), t_d −6.4 ms (−5.95 and −6.26).
+    - The gyro gain came out at 0.999, 0.990 and 0.996, so the earlier gain "errors" were the readout/t_d trade-off, not the gyro.
+  - `profiles/sm-n950f-stereo.json` now holds 26.5 ms for `2.wide`, with its source. 32.0 ms was camera 0's header skew; `sm-n950f-measured.json` keeps 32.0 because that stream is not measured.
+  - Re-run on the calibration scans with stereo in the VI-BA (ChArUco truth):
+
+    | Scan | Scale error at 32 ms | Scale error at 26.5 ms | Residual at 32 ms | Residual at 26.5 ms |
+    |---|---|---|---|---|
+    | stcal4 | −6.37 % (95 % −7.29..−5.36) | **−1.03 %** (95 % −1.84..−0.18) | 27.7 mm | 23.7 mm |
+    | stcal5 | −2.70 % (95 % −2.95..−2.41) | **−1.31 %** (95 % −1.61..−0.99) | 23.0 mm | 26.3 mm |
+
+    stcal4 now passes the 5 % gate. stcal5's path residual rose by 3 mm. Scored with 32 ms in the truth instead, stcal4 still reads −1.03 %, so the gain comes from the reconstruction, not from the scoring.
+- `stereo.detect` drops ChArUco corners whose sub-pixel window leaves the image. Before this, a close-up board made OpenCV's `cornerSubPix` assert.
 
 Not yet (compute): the pose stages are still CPU-only, with no explicit NEON and no GPU path; there is no NPU/NNAPI path. Capture threads are not pinned. `parallel_for` starts new threads per call instead of keeping a pool.
 Not yet (cameras):
 - The rig is provisional: the along-axis offset and the tele focal length are not pinned.
 - `charuco_truth` still uses the unrefined detector. A uniform half-pixel shift acts like a 0.03° camera rotation, so its scale numbers should barely move; not yet re-run.
-- The tele enters the bundle adjustment as sparse observations of tracked features, not yet as dense stereo depth. On stcal4 the path is still 6 % short of the stereo-metric points, which points at the wide camera's rolling-shutter readout (32 ms assumed; the camera-2 stream reports none) or at the accelerometer, not at the stereo. `rs_calib` could not pin the readout from the existing scans (31–36 and 20–33 ms); it needs a fast-turning capture.
+- The tele enters the bundle adjustment as sparse observations of tracked features, not yet as dense stereo depth.
+- The readout was measured once, on one phone, from one close-up scan. Camera 0's mono stream (`sm-n950f-measured.json`) still uses its 32 ms header skew, and the tele's readout is not measured.
 - Tele matching ignores the tele's own rolling shutter, so it only uses pairs below 0.05 rad/s.
 - Stereo needs root and the android-instruments shim, so unrooted phones still use one camera.
 
