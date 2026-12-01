@@ -158,7 +158,8 @@ public class ScanActivity extends Activity {
             }
             say("ready: hold the phone still at the start, then move slowly around the object");
         } else if ("reconstruct".equals(p.action)) {
-            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId, p.profile, p.accel, p.depth, p.marker);
+            startRecon(p.source != null ? p.source : p.runId, p.camera, p.runId, p.profile, p.accel, p.depth, p.marker,
+                    p.printable);
         } else {
             execute(p, false);
         }
@@ -204,7 +205,7 @@ public class ScanActivity extends Activity {
                 if (scanned && withPreview && !discardScan) { // UI scans reconstruct on the phone straight away
                     final String run = p.runId;
                     runOnUiThread(new Runnable() {
-                        @Override public void run() { startRecon(run, lastScanCamera, null, null, null, null, null); }
+                        @Override public void run() { startRecon(run, lastScanCamera, null, null, null, null, null, false); }
                     });
                 }
                 if (web != null) {
@@ -441,7 +442,7 @@ public class ScanActivity extends Activity {
                 @Override public void run() {
                     if (running != null) { toastJs("finish the scan first"); return; }
                     if (lastScanRun == null) { toastJs("no capture yet: run a scan first"); return; }
-                    startRecon(lastScanRun, lastScanCamera, null, null, null, null, null);
+                    startRecon(lastScanRun, lastScanCamera, null, null, null, null, null, false);
                 }
             });
         }
@@ -451,7 +452,10 @@ public class ScanActivity extends Activity {
             if (r != null) r.cancel();
         }
 
-        /** kind: glb, ply, points_step, mcap or report. Opens the share sheet with a read grant for that one file. */
+        /**
+         * kind: glb, ply, stl, print_stl (mesh_print.stl, written with the printable option), points_step, mcap or
+         * report. Opens the share sheet with a read grant for that one file.
+         */
         @JavascriptInterface public void exportFile(final String kind) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { shareOutput(kind); }
@@ -501,10 +505,12 @@ public class ScanActivity extends Activity {
     /**
      * Reconstructs scan_<run>.mcap into recon_<run>/ on the recon thread, streaming progress to the web UI. With a
      * headlessRunId (adb: --es action reconstruct --es run_id R --es source_run S [--es profile sm-n950f]) it also
-     * writes report_R.json. profile names a bundled rig profile (null = this phone's model).
+     * writes report_R.json. profile names a bundled rig profile (null = this phone's model). printable (--es printable
+     * true) also writes mesh_print.stl, a closed solid for 3D printing.
      */
     private void startRecon(final String run, final String camera, final String headlessRunId, final String profile,
-                            final String accel, final String depth, final org.json.JSONObject marker) {
+                            final String accel, final String depth, final org.json.JSONObject marker,
+                            final boolean printable) {
         final File dir = filesDir();
         if (headlessRunId != null) new File(dir, "report_" + headlessRunId + ".json").delete();
         final File mcap = new File(dir, "scan_" + run + ".mcap");
@@ -554,7 +560,7 @@ public class ScanActivity extends Activity {
                 });
                 recon = rr;
                 say("reconstructing " + run);
-                JSONObject done = rr.run(mcap, out, camera, profile, accel, depth, marker);
+                JSONObject done = rr.run(mcap, out, camera, profile, accel, depth, marker, printable);
                 recon = null;
                 final int waiting;
                 synchronized (reconRuns) {
@@ -625,6 +631,8 @@ public class ScanActivity extends Activity {
         switch (kind == null ? "" : kind) {
             case "glb": rel = rd == null ? null : rd + "/mesh.glb"; break;
             case "ply": rel = rd == null ? null : rd + "/mesh.ply"; break;
+            case "stl": rel = rd == null ? null : rd + "/mesh.stl"; break;
+            case "print_stl": rel = rd == null ? null : rd + "/mesh_print.stl"; break;
             case "points_step": rel = rd == null ? null : rd + "/points.step"; break;
             case "mcap": rel = lastScanRun == null ? null : "scan_" + lastScanRun + ".mcap"; break;
             case "report": rel = lastReportRun == null ? null : "report_" + lastReportRun + ".json"; break;

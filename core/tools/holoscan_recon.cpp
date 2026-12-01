@@ -1,7 +1,9 @@
 // holoscan_recon: native reconstruction of a capture (same outputs as `python -m holoscan_core.cli recon`).
 // usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] [--vi-outer N]
 //                       [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
-//                       [--marker-ids 0,3] [--marker-report-only]] [--quiet]
+//                       [--marker-ids 0,3] [--marker-report-only]] [--printable] [--quiet]
+// --printable also writes mesh_print.stl, a closed solid on a flat base for 3D printing (core/include/holoscan_core/
+// mesh_print.hpp), with its topology checks in recon.json dense.print.
 // --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
 // --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
 // A wide | tele stereo capture (camera 2 with the stereo shim) needs a stereo profile (profiles/sm-n950f-stereo.json):
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
                      "[--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
-                     "[--quiet]\n");
+                     "[--printable] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -82,6 +84,8 @@ int main(int argc, char** argv) {
             opt.stereo_max_frames = std::atoi(argv[++i]);
         } else if (a == "--stereo-ba-rate" && i + 1 < argc) {
             opt.stereo_ba_max_rate_rad_s = std::atof(argv[++i]);
+        } else if (a == "--printable") {
+            opt.printable = true;
         } else if (a == "--quiet") {
             quiet = true;
         } else {

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace holoscan_core {
@@ -82,5 +83,7 @@ private:
 
 bool write_ply_mesh(const char* path, const Mesh& m);
 bool write_ply_points(const char* path, const float* xyz, size_t n);
+// Reads a triangle mesh written by write_ply_mesh (binary little-endian, float x y z, uchar-counted int faces).
+bool read_ply_mesh(const char* path, Mesh* m, std::string* error = nullptr);
 
 }  // namespace holoscan_core

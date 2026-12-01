@@ -17,6 +17,7 @@
 #include <cstring>
 
 #include "holoscan_core/marker.hpp"
+#include "holoscan_core/mesh_print.hpp"
 #include "holoscan_core/stereo.hpp"
 #include "parallel.hpp"
 
@@ -1230,6 +1231,34 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         return false;
     }
     const bool glb = write_glb(join(out_dir, "mesh.glb"), mesh);
+    if (!write_stl(join(out_dir, "mesh.stl"), mesh)) {
+        *error = "cannot write mesh.stl";
+        return false;
+    }
+    std::string print_json;  // printable solid (opt.printable): mesh_print.stl and its checks
+    if (opt.printable) {
+        const auto t_print = std::chrono::steady_clock::now();
+        const MeshCheck surf = check_mesh(mesh);
+        Mesh clean = mesh;
+        const CleanStats cs = clean_mesh(&clean);
+        const MeshCheck cc = check_mesh(clean);
+        Mesh solid;
+        std::string pinfo = "null";
+        const bool ok = solid_plinth(clean, PlinthParams(), &solid, &pinfo);
+        if (ok && !write_stl(join(out_dir, "mesh_print.stl"), solid)) {
+            *error = "cannot write mesh_print.stl";
+            return false;
+        }
+        const MeshCheck sc = check_mesh(solid);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_print).count();
+        print_json = "{\"stl\": " + jbool(ok) + ", \"surface\": " + mesh_check_json(surf) +", \"clean\": " +
+                     clean_stats_json(cs) + ", \"cleaned_surface\": " + mesh_check_json(cc) + ", \"plinth\": " + pinfo +
+                     ", \"solid\": " + (ok ? mesh_check_json(sc) : std::string("null")) + ", \"ms\": " + json_num(ms) +
+                     "}";
+        emit(log, fmt("print: %zu small components dropped, %zu holes filled; solid %zu faces, watertight %s, manifold "
+                      "%s, %.0f ms", cs.components_dropped, cs.holes_filled, sc.faces, sc.watertight() ? "yes" : "no",
+                      sc.manifold() ? "yes" : "no", ms));
+    }
     const size_t npts = pts.size() / 3;
     if (!write_ply_points(join(out_dir, "points.ply").c_str(), pts.data(), npts)) {
         *error = "cannot write points.ply";
@@ -1277,7 +1306,8 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                   ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + ", \"depth_backend\": " +
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
-                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + "}";
+                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
+                  (print_json.empty() ? std::string() : ", \"print\": " + print_json) + "}";
     if (mesh_out) *mesh_out = std::move(mesh);
     return true;
 }

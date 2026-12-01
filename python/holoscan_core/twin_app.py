@@ -311,7 +311,10 @@ def recon_done(summary: dict[str, Any], out_rel: str, seconds: float, error: str
                          "warnings": warnings + list(summary.get("warnings", []))}
     if ok:
         dense = summary.get("dense") or {}
-        d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply", recon=summary,
+        if (dense.get("print") or {}).get("stl"):
+            d["print_stl_url"] = f"bridge:{out_rel}/mesh_print.stl"
+        d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply",
+                 stl_url=f"bridge:{out_rel}/mesh.stl", recon=summary,
                  metrics={"frames": summary.get("frames"), "n_tracks": summary.get("n_tracks"),
                           "reproj_rms_px": summary.get("reproj_rms_px"), "inlier_ratio": summary.get("inlier_ratio"),
                           "scale": summary.get("scale"), "scale_sigma": summary.get("scale_sigma"),
@@ -353,16 +356,19 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         elif action == "scan":
             self.scan(run_id, p)
         elif action == "reconstruct":
-            self.reconstruct(run_id, str(ex.get("source_run") or run_id), p, ex.get("profile"))
+            self.reconstruct(run_id, str(ex.get("source_run") or run_id), p, ex.get("profile"),
+                             printable=str(ex.get("printable", "false")).strip().lower() == "true")
         else:
             self.report(run_id, {"action": action, "status": "error", "errors": [f"unknown action {action}"]})
         self.log("I", "HoloScan", f"{action} {run_id} done")
 
-    def reconstruct(self, run_id: str, source: str, p: dict[str, Any], profile: str | None = None) -> None:
+    def reconstruct(self, run_id: str, source: str, p: dict[str, Any], profile: str | None = None,
+                    printable: bool = False) -> None:
         """Models the app's on-device reconstruction (ScanActivity.startRecon -> holoscan_core::run_recon): rebuilds
         scan_<source>.mcap into recon_<source>/ and reports the same 'recon' payload the app sends to its UI. The twin
         runs the same C++ core as a host process (holoscan_recon, $HOLOSCAN_RECON or PATH) or, without it, the
-        Python reference pipeline; it never executes the APK."""
+        Python reference pipeline; it never executes the APK. printable (--es printable true): also mesh_print.stl,
+        native core only."""
         import os
         import shutil
         import subprocess
@@ -393,11 +399,14 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                     + "), not inside the APK"]
         if prof is None:
             warnings.append("no rig profile found: intrinsics from the capture metadata")
+        if printable and not exe:
+            warnings.append("printable: mesh_print.stl needs the native core (holoscan_recon); not written")
         t0 = time.time()
         err = None
         try:
             if exe:
                 cmd = [exe, str(host_src), str(host_out), "--camera", p["camera"]] + (["--profile", prof] if prof else [])
+                cmd += ["--printable"] if printable else []
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
                 if r.returncode != 0:
                     err = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]

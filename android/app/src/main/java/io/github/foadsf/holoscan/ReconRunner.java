@@ -120,7 +120,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
     static final String DEFAULT_MARKER = "{\"marker\":\"4x4_50\",\"marker_size_mm\":60,\"marker_ids\":[0]}";
 
     JSONObject run(File capture, File outDir, String camera, String profileName, String accel, String depth,
-                   JSONObject marker) {
+                   JSONObject marker, boolean printable) {
         long t0 = SystemClock.elapsedRealtime();
         JSONObject done = new JSONObject();
         String model = profileName != null ? profileName : defaultProfileName(ctx);
@@ -137,6 +137,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
         if (camera != null) Report.put(opt, "camera", camera);
         if (accel != null) Report.put(opt, "accel", accel);
         if (depth != null) Report.put(opt, "depth_backend", depth);
+        if (printable) Report.put(opt, "printable", true);
         try {
             JSONObject mk = marker != null ? marker : new JSONObject(DEFAULT_MARKER);
             for (java.util.Iterator<String> it = mk.keys(); it.hasNext();) {
@@ -171,6 +172,10 @@ final class ReconRunner implements NativeCapture.ReconListener {
                 Report.put(done, "status", "ok");
                 Report.put(done, "mesh_url", "bridge:" + outDir.getName() + "/mesh.glb");
                 Report.put(done, "ply_url", "bridge:" + outDir.getName() + "/mesh.ply");
+                Report.put(done, "stl_url", "bridge:" + outDir.getName() + "/mesh.stl");
+                JSONObject pj = r.optJSONObject("dense") == null ? null : r.optJSONObject("dense").optJSONObject("print");
+                if (pj != null && pj.optBoolean("stl"))
+                    Report.put(done, "print_stl_url", "bridge:" + outDir.getName() + "/mesh_print.stl");
                 Report.put(done, "metrics", metrics(r, seconds));
                 Report.put(done, "recon", r);
                 JSONArray w = r.optJSONArray("warnings");

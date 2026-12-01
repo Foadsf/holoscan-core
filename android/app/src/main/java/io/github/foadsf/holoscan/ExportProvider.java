@@ -44,6 +44,7 @@ public final class ExportProvider extends ContentProvider {
         String n = name.toLowerCase(java.util.Locale.US);
         if (n.endsWith(".glb")) return "model/gltf-binary";
         if (n.endsWith(".ply")) return "application/octet-stream";
+        if (n.endsWith(".stl")) return "model/stl";
         if (n.endsWith(".step") || n.endsWith(".stp")) return "model/step";
         if (n.endsWith(".json")) return "application/json";
         if (n.endsWith(".tum") || n.endsWith(".txt")) return "text/plain";

@@ -161,7 +161,9 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 // options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features", "mem_budget_mb",
 // "depth_backend": "auto" (default: Vulkan when its parity self-test passed here, else CPU) | "vulkan" | "cpu",
 // "marker": "off" (default here) | "4x4_50" | "5x5_100", "marker_size_mm" (60), "marker_ids" ([] = any),
-// "marker_apply" (true: metric scale from the marker when one is found)};
+// "marker_apply" (true: metric scale from the marker when one is found), "printable" (false: true also writes
+// mesh_print.stl, a closed solid for 3D printing)}. Outputs: trajectory.tum, recon.json, mesh.ply, mesh.glb,
+// mesh.stl, points.ply, points.step (+ mesh_print.stl).
 // profile JSON: rig profile or "".
 // listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
 // thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or
@@ -203,6 +205,7 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
             for (size_t i = 0; i < o["marker_ids"].size(); ++i)
                 opt.marker_ids.push_back(static_cast<int>(o["marker_ids"][i].num()));
         if (o.has("marker_apply")) opt.marker_apply = o["marker_apply"].boolean(true);
+        if (o.has("printable")) opt.printable = o["printable"].boolean(false);
     }
     if (!opt.marker_dict.empty()) {
         holoscan_core::MarkerDict md;
