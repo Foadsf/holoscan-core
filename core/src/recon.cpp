@@ -1224,6 +1224,11 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     report(progress, "fusion", 1.0);
     report(progress, "mesh", 0.0);
     Mesh mesh = tsdf.extract(2.0f);
+    if (mesh.faces.empty()) {  // no surface seen consistently by two keyframes: a failed scan, not an empty result
+        *error = fmt("dense: empty mesh: %lld depths agree between the %zu keyframes (scan a textured object and "
+                     "move the phone around it)", kept_total, refs.size());
+        return false;
+    }
     report(progress, "export", 0.0);
     if (!write_ply_mesh(join(out_dir, "mesh.ply").c_str(), mesh)) {
         *error = "cannot write mesh.ply";
