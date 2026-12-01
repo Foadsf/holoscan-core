@@ -88,15 +88,8 @@ def read_tum(path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def read_ply_vertices(path) -> np.ndarray:
-    with open(path, "rb") as f:
-        n = 0
-        while True:
-            line = f.readline().decode("ascii").strip()
-            if line.startswith("element vertex"):
-                n = int(line.split()[-1])
-            if line == "end_header":
-                break
-        return np.frombuffer(f.read(12 * n), dtype="<f4").reshape(n, 3).astype(np.float64)
+    """Vertex positions (n, 3) of a holoscan-core PLY, with or without vertex colours."""
+    return read_ply_vertex_colours(path)[0]
 
 
 def read_ply_vertex_colours(path) -> tuple[np.ndarray, np.ndarray | None]:

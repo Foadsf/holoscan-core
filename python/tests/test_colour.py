@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from holoscan_core.capture import CHROMA_CBCR8, ENC_JFIF, load_capture, rgb_to_y_cbcr
-from holoscan_core.evaluate import COLOUR_GATE, colour_metrics, read_ply_vertex_colours
+from holoscan_core.evaluate import COLOUR_GATE, colour_metrics, read_ply_vertex_colours, read_ply_vertices
 
 from test_host_gaps import _twin_inputs
 
@@ -61,6 +61,9 @@ def test_ply_colour_reader(tmp_path):
     _write_ply(tmp_path / "g.ply", xyz)
     V, C = read_ply_vertex_colours(tmp_path / "g.ply")
     assert np.allclose(V, xyz) and C is None
+    # the surface gate reads points.ply through read_ply_vertices: 15-byte coloured records must not be read as 12
+    assert np.allclose(read_ply_vertices(tmp_path / "c.ply"), xyz)
+    assert np.allclose(read_ply_vertices(tmp_path / "g.ply"), xyz)
 
 
 def test_colour_gate_separates_coloured_grey_and_swapped():
