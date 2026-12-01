@@ -64,6 +64,9 @@ struct FrameTiming {
         return (t_sensor_ns[f] - g.t0_ns) * 1e-9 + t_d + exposure_s[f] / 2 + skew_s[f] * v / (height - 1);
     }
     std::vector<double> anchors(const GyroIntegrator& g, double t_d) const;
+    // The same frames with every readout (skew) times `scale`, about each frame's centre row: the first-row stamps
+    // move by -(scale - 1) skew / 2 so that anchor() is unchanged (t_d keeps its meaning).
+    FrameTiming with_readout(double scale) const;
 };
 
 // ---------------------------------------------------------------------------------------------- tracks
@@ -122,6 +125,18 @@ std::vector<std::array<float, 2>> good_features(const GrayImage& img, const std:
                                                 int max_new, int min_dist, double quality, int block);
 
 // ---------------------------------------------------------------------------------------------- SfM
+// The rolling-shutter readout as fitted by the VI-BA: a factor on the prior readout (header skew or profile).
+struct ReadoutFit {
+    std::string mode = "off";    // ViBaOptions::readout
+    double scale = 1;            // estimate / prior (1 when held at the prior)
+    double prior_sigma = NAN;    // relative
+    double sigma = NAN;          // posterior (with the prior), relative; NaN when not computed
+    double sigma_data = NAN;     // from the data alone (prior row removed), relative, at the gate
+    double corr_td = NAN;        // correlation with t_d from the data alone, at the gate
+    bool freed = false;
+    std::string gate;            // why it was freed or held
+};
+
 struct SfmResult {
     std::vector<V3> positions;   // camera centres at frame anchors (arbitrary scale)
     std::vector<V3> points;
@@ -130,6 +145,7 @@ struct SfmResult {
     Tracks tracks;
     double rms_px = 0, inlier_ratio = 0;
     std::string info_json = "{}";
+    ReadoutFit readout;
 };
 
 struct LinearInitInfo {
@@ -208,6 +224,24 @@ struct ViBaOptions {
     // the second camera: its 1-D residual is the second camera's pixel error along the epipolar line between the
     // point (metric: s times its camera-frame position) and the measured match, so the rig baseline fixes s.
     StereoView stereo;
+    // Rolling-shutter readout as an unknown: a factor rho on tm's skew (about each frame's centre row, so the frame
+    // anchors and t_d keep their meaning), with a prior rho = 1 +- readout_prior_sigma.
+    //   "off"   no readout unknown (the readout is tm's);
+    //   "fixed" held at the prior; its data-only information is still evaluated and reported;
+    //   "auto"  freed after the first VI pass when the data alone pin it (ReadoutGate), else held;
+    //   "free"  freed from the first VI pass on.
+    // The intra-frame translation it implies is collinear with a per-frame velocity change, so only the rotation
+    // during readout (gyro) and the velocity ties (accelerometer, kinematic rows) make it observable.
+    // When it ends != 1, *intra is left invalid: build it on tm.with_readout(sfm->readout.scale).
+    std::string readout = "off";
+    double readout_prior_sigma = 0.1;
+};
+
+// Gate for freeing the readout ("auto"): the data alone must give it a relative sigma of at most max_sigma and a
+// correlation with t_d of at most max_corr in magnitude.
+struct ReadoutGate {
+    double max_sigma = 0.01;
+    double max_corr = 0.9;
 };
 
 // Tightly coupled VI-BA; refines sfm and sc in place; returns false on a numerical failure (inputs untouched).

@@ -46,6 +46,18 @@ std::string strip_braces(const std::string& obj) {
     return obj;
 }
 
+// recon.json "readout": the readout the outputs use and how the VI-BA got it
+std::string readout_json(const PoseEstimate& pr, const ReadoutFit& rf) {
+    const double p = pr.readout_prior_ms;
+    return "{\"prior_ms\": " + json_num(p) + ", \"prior_source\": " + json_quote(pr.readout_source) +
+           ", \"mode\": " + json_quote(rf.mode) + ", \"readout_ms\": " + json_num(p * rf.scale) +
+           ", \"sigma_ms\": " + json_num(p * rf.sigma) + ", \"scale\": " + json_num(rf.scale) +
+           ", \"prior_sigma\": " + json_num(rf.prior_sigma) + ", \"freed\": " + jbool(rf.freed) +
+           ", \"data_sigma\": " + json_num(rf.sigma_data) + ", \"corr_t_d\": " + json_num(rf.corr_td) +
+           ", \"stamp_shift_ms\": " + json_num(-0.5 * (rf.scale - 1.0) * p) + ", \"gate\": " + json_quote(rf.gate) +
+           "}";
+}
+
 std::string join(const std::string& dir, const char* name) {
     if (dir.empty()) return name;
     const char last = dir.back();
@@ -415,6 +427,9 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         tm.skew_s.push_back(f.header.rolling_shutter_skew_ns * 1e-9);
     }
     tm.height = frames[0].header.height;
+    out->readout_prior_ms = 0;
+    for (double k : tm.skew_s) out->readout_prior_ms += k * 1e3 / n;
+    out->readout_source = rs_src;
     report(progress, "gyro", 1.0);
 
     // tracks
@@ -611,6 +626,9 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         ViBaOptions vo;
         vo.outer = opt.vi_outer;
         if (stereo_in_ba) vo.stereo = sview;
+        // a global shutter (no skew from the header or the profile) has no readout to fit
+        vo.readout = out->readout_prior_ms > 0 ? opt.readout : "off";
+        vo.readout_prior_sigma = opt.readout_prior_sigma;
         const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
                                          [&](const std::string& s) { emit(log, s); }, cancel);
         if (cancelled(cancel)) {
@@ -620,6 +638,11 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         if (ok && std::isfinite(sc_vi.s) && sc_vi.s > 0) {
             sfm = std::move(sfm_vi);
             sc = sc_vi;
+            if (sfm.readout.scale != 1.0) {
+                // the fitted readout replaces the prior for every later stage (same anchors, see with_readout)
+                tm = tm.with_readout(sfm.readout.scale);
+                intra = IntraFrameMotion(sc.s, sc.v, sc.g_w, sc.b_a, tm, gyro, out->t_acc, out->acc, sfm.b_g, sfm.t_d);
+            }
             out->intra = intra;
             out->stereo_in_ba = stereo_in_ba;
         } else {
@@ -689,7 +712,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                      std::to_string(sfm.tracks.size()) + ", \"intrinsics_source\": " + json_quote(K.source) +
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
                      ", \"scale_sigma\": " + json_num(sc.sigma_s) + ", \"scale_loose\": " + json_num(sc0.s) +
-                     ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json + ", \"blur\": " +
+                     ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json +
+                     ", \"readout\": " + readout_json(*out, sfm.readout) + ", \"blur\": " +
                      blur_json + ", \"warnings\": " + warn_json +
                      (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) + "}";
     out->sfm = std::move(sfm);
@@ -1334,6 +1358,9 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
                     json_num(K.dist[1]) + ", " + json_num(K.dist[2]) + ", " + json_num(K.dist[3]) + ", " +
                     json_num(K.dist[4]) + "], \"dist_source\": " + json_quote(K.dist_source) + "},\n  \"frames\": " +
                     std::to_string(pr.anchor_ns.size()) + ",\n  \"t_d_s\": " + json_num(pr.sfm.t_d) +
+                    ",\n  \"readout_ms\": " + json_num(pr.readout_prior_ms * pr.sfm.readout.scale) +
+                    ",\n  \"readout_sigma_ms\": " + json_num(pr.readout_prior_ms * pr.sfm.readout.sigma) +
+                    ",\n  \"readout_freed\": " + jbool(pr.sfm.readout.freed) +
                     ",\n  \"b_g_extra_rad_s\": " + jv3(pr.sfm.b_g) + ",\n  \"reproj_rms_px\": " +
                     json_num(pr.sfm.rms_px) + ",\n  \"inlier_ratio\": " + json_num(pr.sfm.inlier_ratio) +
                     ",\n  \"scale\": " + json_num(pr.scale.s) + ",\n  \"scale_linear\": " +
