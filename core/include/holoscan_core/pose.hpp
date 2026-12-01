@@ -228,7 +228,8 @@ struct ViBaOptions {
 
 // ---------------------------------------------------------------------------------------------- keyframes
 // The adjustments above cost O(frames^3) per step once tracks outlive many frames (the reduced camera system is
-// dense), so the pose stage runs them on keyframes and places the other frames afterwards (keyframes.cpp).
+// dense). Keyframes make each step cheap without changing the problem: they carry the coarse level of the solver's
+// preconditioner (BaOptions::keyframe, lm.hpp) and the linear initialisation (keyframes.cpp).
 struct KeyframeOptions {
     // A frame becomes a keyframe when, against the last one, the median track has moved this far beyond what the
     // gyro rotation explains (parallax: 40x the tracker's ~0.5 px noise, ~2 % of the image width at 1280 px) ...
