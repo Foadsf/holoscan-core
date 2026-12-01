@@ -23,7 +23,7 @@ namespace {
 // Where an LM solve spends its time; printed to stderr per solve with HOLOSCAN_CORE_PROFILE set.
 struct Prof {
     double jac = 0, normal = 0, elim = 0, factor = 0, solve = 0, resid = 0;
-    int steps = 0, cg = 0;
+    int steps = 0, cg = 0, capped = 0, direct = 0;
 };
 thread_local Prof g_prof;
 double now_ms() {
@@ -63,6 +63,14 @@ void Structure::finalize() {
     }
     ext_ip.resize(ext_cols.size());
     for (size_t k = 0; k < ext_cols.size(); ++k) ext_ip[k] = perm[ext_cols[k]];
+    track_obs_off.assign(m + 1, 0);
+    for (int o = 0; o < nobs(); ++o) ++track_obs_off[obs_track[o] + 1];
+    for (int t = 0; t < m; ++t) track_obs_off[t + 1] += track_obs_off[t];
+    track_obs.resize(nobs());
+    {
+        std::vector<int> fill(track_obs_off.begin(), track_obs_off.end() - 1);
+        for (int o = 0; o < nobs(); ++o) track_obs[fill[obs_track[o]]++] = o;
+    }
     ProfileBuilder pb(na);
     std::vector<int> g;
     if (!two_level()) {
@@ -78,6 +86,16 @@ void Structure::finalize() {
     for (int e = 0; e < next(); ++e) pb.group(ext_ip.begin() + ext_off[e], ext_ip.begin() + ext_off[e + 1]);
     first = pb.first();
     if (!two_level()) return;
+    {
+        ProfileBuilder pf(na);
+        for (const auto& tc : track_cols) {
+            g.clear();
+            for (int c : tc) g.push_back(perm[c]);
+            pf.group(g);
+        }
+        for (int e = 0; e < next(); ++e) pf.group(ext_ip.begin() + ext_off[e], ext_ip.begin() + ext_off[e + 1]);
+        first_fill = pf.first();
+    }
 
     // The coarse problem's structure: every row with its camera columns replaced by the coarse columns they
     // interpolate (only its track lists and profile are used; its matrices are projected from this problem's).
@@ -202,8 +220,8 @@ void build_normal(const Structure& s, const Jacobian& J, const std::vector<doubl
     N->gx.assign(s.m, V3{});
     N->B.resize(s.m);
     for (int t = 0; t < s.m; ++t) N->B[t].assign(3 * s.track_cols[t].size(), 0.0);
-    std::vector<double> jv;
-    for (int o = 0; o < s.nobs(); ++o) {
+    // One observation's two rows into the camera block (A, ga) and its point's blocks.
+    auto add_obs = [&](int o, Skyline& A, std::vector<double>& ga, std::vector<double>& jv) {
         const int t = s.obs_track[o], nc = s.ncols(o), c0 = s.obs_off[o];
         const int* ip = &s.obs_ip[c0];
         jv.resize(nc);
@@ -218,9 +236,9 @@ void build_normal(const Structure& s, const Jacobian& J, const std::vector<doubl
             for (int a = 0; a < nc; ++a) jv[a] = w * jc[a];
             for (int a = 0; a < nc; ++a) {
                 if (jv[a] == 0.0) continue;
-                N->ga[ip[a]] += jv[a] * rr;
+                ga[ip[a]] += jv[a] * rr;
                 for (int b = 0; b < nc; ++b)
-                    if (ip[b] <= ip[a] && jv[b] != 0.0) N->A.add(ip[a], ip[b], jv[a] * jv[b]);
+                    if (ip[b] <= ip[a] && jv[b] != 0.0) A.add(ip[a], ip[b], jv[a] * jv[b]);
                 double* bl = &Bt[3 * static_cast<size_t>(s.obs_local[c0 + a])];
                 bl[0] += jv[a] * jx[0];
                 bl[1] += jv[a] * jx[1];
@@ -231,6 +249,33 @@ void build_normal(const Structure& s, const Jacobian& J, const std::vector<doubl
                 for (int j = 0; j < 3; ++j) C[3 * i + j] += jx[i] * jx[j];
             }
         }
+    };
+    if (s.two_level()) {
+        // Tracks in a FIXED number of contiguous partitions, each with its own camera block, summed in partition
+        // order (a point's blocks belong to one partition): the result does not depend on the worker count. The
+        // camera block of a two-level structure is a band, so a copy per partition is small.
+        const int P = std::max(1, std::min(kSchurPartitions, s.m));
+        N->part_A.resize(static_cast<size_t>(P));
+        N->part_ga.resize(static_cast<size_t>(P));
+        parallel_for(P, [&](int p) {
+            Skyline& A = N->part_A[static_cast<size_t>(p)];
+            if (A.first_vector() != s.first) A.init(s.first);
+            A.zero();
+            std::vector<double>& ga = N->part_ga[static_cast<size_t>(p)];
+            ga.assign(s.na, 0.0);
+            std::vector<double> jv;
+            const int t0 = static_cast<int>(static_cast<long long>(s.m) * p / P);
+            const int t1 = static_cast<int>(static_cast<long long>(s.m) * (p + 1) / P);
+            for (int k = s.track_obs_off[t0]; k < s.track_obs_off[t1]; ++k) add_obs(s.track_obs[k], A, ga, jv);
+        });
+        for (int p = 0; p < P; ++p) {
+            N->A.accumulate(N->part_A[static_cast<size_t>(p)]);
+            const std::vector<double>& ga = N->part_ga[static_cast<size_t>(p)];
+            for (int i = 0; i < s.na; ++i) N->ga[i] += ga[i];
+        }
+    } else {
+        std::vector<double> jv;
+        for (int o = 0; o < s.nobs(); ++o) add_obs(o, N->A, N->ga, jv);
     }
     const size_t e0 = 2 * static_cast<size_t>(s.nobs());
     for (int e = 0; e < s.next(); ++e) {
@@ -255,9 +300,13 @@ void build_normal(const Structure& s, const Jacobian& J, const std::vector<doubl
     if (s.two_level()) project_two_level(s, N);
 }
 
-bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci, std::vector<double>* rhs) {
+namespace {
+
+// reduced() on a camera block A0 (N.A, or N.A copied into a wider profile).
+bool reduced_on(const Structure& s, const Normal& N, const Skyline& A0, double lam, Skyline* S, std::vector<M3>* Ci,
+                std::vector<double>* rhs) {
     const double t_r0 = now_ms();
-    *S = N.A;
+    *S = A0;
     for (int i = 0; i < s.na; ++i) {
         const double d = S->diag(i);
         S->diag(i) += lam * std::max(d, 1e-9);
@@ -318,6 +367,12 @@ bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::v
     g_prof.factor += now_ms() - t_f;
     g_prof.elim += t_f - t_r0;
     return fok;
+}
+
+}  // namespace
+
+bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci, std::vector<double>* rhs) {
+    return reduced_on(s, N, N.A, lam, S, Ci, rhs);
 }
 
 // ----------------------------------------------------------------------------------------------- two-level solve
@@ -420,12 +475,12 @@ struct TwoLevel {
         }
     }
 
-    // Preconditioned conjugate gradients on S x = b. Stops when the residual's M^-1 norm has fallen by kTol, or
-    // after kMax iterations (the iterate so far is then still a descent direction, which the caller's cost test
-    // judges). False when S is not positive along a search direction.
+    // Preconditioned conjugate gradients on S x = b. *converged: the residual's M^-1 norm has fallen by kTol within
+    // cg_iteration_cap() iterations (otherwise the caller solves by factorisation). False when S is not positive
+    // along a search direction.
     static constexpr double kTol = 1e-6;
-    static constexpr int kMax = 500;
-    bool pcg(const std::vector<double>& b, std::vector<double>* x) {
+    bool pcg(const std::vector<double>& b, std::vector<double>* x, bool* converged) {
+        *converged = false;
         const size_t n = static_cast<size_t>(s.na);
         x->assign(n, 0.0);
         std::vector<double> r = b, z(n), p(n), Sp(n);
@@ -436,8 +491,12 @@ struct TwoLevel {
             rz += r[i] * z[i];
         }
         const double rz0 = rz;
-        if (!(rz0 > 0.0)) return rz0 == 0.0;
-        for (int k = 0; k < kMax; ++k) {
+        if (!(rz0 > 0.0)) {
+            *converged = rz0 == 0.0;
+            return *converged;
+        }
+        const int cap = cg_iteration_cap();
+        for (int k = 0; k < cap; ++k) {
             schur_mul(p.data(), Sp.data());
             double pSp = 0;
             for (size_t i = 0; i < n; ++i) pSp += p[i] * Sp[i];
@@ -451,7 +510,10 @@ struct TwoLevel {
             precond(r.data(), z.data());
             double rzn = 0;
             for (size_t i = 0; i < n; ++i) rzn += r[i] * z[i];
-            if (!(rzn > kTol * kTol * rz0)) break;
+            if (!(rzn > kTol * kTol * rz0)) {
+                *converged = true;
+                break;
+            }
             const double beta = rzn / rz;
             for (size_t i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
             rz = rzn;
@@ -460,18 +522,48 @@ struct TwoLevel {
     }
 };
 
+// The reduced camera system of a two-level structure, formed and factored (the direct solve): N.A copied into the
+// profile the elimination fills.
+bool reduced_filled(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci,
+                    std::vector<double>* rhs) {
+    Skyline A0;
+    A0.init(s.first_fill);
+    A0.zero();
+    for (int i = 0; i < s.na; ++i)
+        for (int j = std::max(N.A.first(i), s.first_fill[i]); j <= i; ++j) A0.add(i, j, N.A.get(i, j));
+    return reduced_on(s, N, A0, lam, S, Ci, rhs);
+}
+
+// Conjugate-gradient solves that missed their tolerance, per run, before the run turns to factorisation.
+constexpr int kMaxCapped = 2;
+
 bool step_two_level(const Structure& s, const Normal& N, double lam, std::vector<double>* dx) {
-    TwoLevel tl(s, N);
-    if (!tl.factor(lam)) return false;
-    const double t_b = now_ms();
-    std::vector<double> b(s.na), sol, px(3 * static_cast<size_t>(s.m));
-    for (int t = 0; t < s.m; ++t)
-        for (int k = 0; k < 3; ++k) px[3 * t + k] = N.gx[t][k];
-    for (int i = 0; i < s.na; ++i) b[i] = -N.ga[i];
-    tl.points_mul(nullptr, px.data(), 1.0, b.data());  // b = -(ga - B C^-1 gx)
-    const bool ok = tl.pcg(b, &sol);
-    g_prof.solve += now_ms() - t_b;
-    if (!ok) return false;
+    std::vector<double> sol;
+    std::vector<M3> Ci;
+    bool have = false;
+    if (g_prof.capped < kMaxCapped) {
+        TwoLevel tl(s, N);
+        if (!tl.factor(lam)) return false;
+        const double t_b = now_ms();
+        std::vector<double> b(s.na), px(3 * static_cast<size_t>(s.m));
+        for (int t = 0; t < s.m; ++t)
+            for (int k = 0; k < 3; ++k) px[3 * t + k] = N.gx[t][k];
+        for (int i = 0; i < s.na; ++i) b[i] = -N.ga[i];
+        tl.points_mul(nullptr, px.data(), 1.0, b.data());  // b = -(ga - B C^-1 gx)
+        const bool ok = tl.pcg(b, &sol, &have);
+        g_prof.solve += now_ms() - t_b;
+        if (!ok) return false;
+        if (have) Ci.swap(tl.Ci);
+        else ++g_prof.capped;
+    }
+    if (!have) {
+        Skyline S;
+        if (!reduced_filled(s, N, lam, &S, &Ci, &sol)) return false;
+        const double t_b = now_ms();
+        S.solve(sol.data());
+        g_prof.solve += now_ms() - t_b;
+        ++g_prof.direct;
+    }
     for (int c = 0; c < s.na; ++c) (*dx)[s.logical(c)] = sol[s.perm[c]];
     for (int t = 0; t < s.m; ++t) {  // dX = -C^-1 (gx + B^T d)
         V3 v = N.gx[t];
@@ -483,12 +575,17 @@ bool step_two_level(const Structure& s, const Normal& N, double lam, std::vector
             v[1] += B[3 * a + 1] * d;
             v[2] += B[3 * a + 2] * d;
         }
-        const V3 dX = tl.Ci[t] * v;
+        const V3 dX = Ci[t] * v;
         for (int k = 0; k < 3; ++k) (*dx)[s.pt0 + 3 * t + k] = -dX[k];
     }
     return true;
 }
 }  // namespace
+
+int& cg_iteration_cap() {
+    static int cap = 500;
+    return cap;
+}
 
 bool step(const Structure& s, const Normal& N, double lam, std::vector<double>* dx) {
     ++g_prof.steps;
@@ -530,11 +627,23 @@ bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int
     if (s.two_level()) {
         TwoLevel tl(s, N);
         if (!tl.factor(0.0)) return false;
+        bool all = true;
+        for (size_t i = 0; i < cam_cols.size() && all; ++i) {
+            std::fill(e.begin(), e.end(), 0.0);
+            e[s.perm[cam_cols[i]]] = 1.0;
+            if (!tl.pcg(e, &sol, &all)) return false;
+            (*entries)[i] = sol[s.perm[cam_cols[i]]];
+        }
+        if (all) return true;
+        Skyline S;  // the iteration missed its tolerance: by factorisation, all of them
+        std::vector<M3> Ci;
+        std::vector<double> rhs;
+        if (!reduced_filled(s, N, 0.0, &S, &Ci, &rhs)) return false;
         for (size_t i = 0; i < cam_cols.size(); ++i) {
             std::fill(e.begin(), e.end(), 0.0);
             e[s.perm[cam_cols[i]]] = 1.0;
-            if (!tl.pcg(e, &sol)) return false;
-            (*entries)[i] = sol[s.perm[cam_cols[i]]];
+            S.solve(e.data());
+            (*entries)[i] = e[s.perm[cam_cols[i]]];
         }
         return true;
     }
@@ -563,12 +672,13 @@ Info levenberg_marquardt(Problem& p, std::vector<double>* x, double huber_px, in
         Info* info;
         ~Report() {
             info->cg_iterations = g_prof.cg;
+            info->direct_steps = g_prof.direct;
             if (!std::getenv("HOLOSCAN_CORE_PROFILE")) return;
             std::fprintf(stderr,
-                         "LM na %d (coarse %d) m %d nobs %d next %d | it %d steps %d cg %d total %.0f ms: jac %.0f "
+                         "LM na %d (coarse %d) m %d nobs %d next %d | it %d steps %d cg %d direct %d total %.0f ms: jac %.0f "
                          "normal %.0f elim %.0f factor %.0f solve %.0f resid %.0f\n",
                          s.na, s.two_level() ? s.nco : s.na, s.m, s.nobs(), s.next(), info->iterations, g_prof.steps,
-                         g_prof.cg, now_ms() - t0, g_prof.jac, g_prof.normal, g_prof.elim, g_prof.factor, g_prof.solve,
+                         g_prof.cg, g_prof.direct, now_ms() - t0, g_prof.jac, g_prof.normal, g_prof.elim, g_prof.factor, g_prof.solve,
                          g_prof.resid);
         }
     };

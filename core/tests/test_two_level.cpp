@@ -5,11 +5,13 @@
 //  (3) one damped step of the VI problem solved by keyframe-preconditioned conjugate gradients equals the direct
 //      (Cholesky) step, and so do the diagonal entries of the inverse used for the scale's sigma;
 //  (4) the vision-only BA and the VI-BA give the same positions and scale with and without keyframes;
-//  (5) check_pose passes the figures of a converged phone scan and fails those of a diverged one.
+//  (5) with the iteration capped so that no solve converges, every step falls back to factorisation and the results
+//      equal the direct ones;
+//  (6) check_pose passes the figures of a converged phone scan and fails those of a diverged one.
 // --digest NAME writes the keyframe results to <dir>/two_level_NAME.bin; --compare A B requires two such files to be
 // identical byte for byte (ctest runs them under different HOLOSCAN_CORE_THREADS).
 // Negative control --perturb: the keyframe runs of (4) get one frame's observations shifted by 0.5 px, so (4) must
-// fail. --diverged: (5) is fed the diverged scan's figures as the converged ones, so (5) must fail.
+// fail. --diverged: (6) is fed the diverged scan's figures as the converged ones, so (6) must fail.
 // SPDX-License-Identifier: Apache-2.0
 #include <cmath>
 #include <cstdint>
@@ -314,6 +316,18 @@ int main(int argc, char** argv) {
     CHECK(d_vi < 1e-5);
     CHECK(std::fabs(keyed.s / direct.s - 1.0) < 1e-5);
     CHECK(std::fabs(keyed.sigma_s / direct.sigma_s - 1.0) < 1e-3);
+
+    // The fallback: with the iteration capped at 3 no solve converges, so every step (and the inverse diagonal) is
+    // solved by factorisation of the same reduced system.
+    lm::cg_iteration_cap() = 3;
+    const Solved forced = solve(S, mask, false);
+    lm::cg_iteration_cap() = 500;
+    const double f_ba = worst(direct.P_ba, forced.P_ba), f_vi = worst(direct.P_vi, forced.P_vi);
+    std::printf("fallback (cap 3): BA %.2e, VI-BA %.2e of the path's extent, sigma_s %.3e\n", f_ba, f_vi, forced.sigma_s);
+    CHECK(f_ba < 1e-8);
+    CHECK(f_vi < 1e-8);
+    CHECK(std::fabs(forced.s / direct.s - 1.0) < 1e-8);
+    CHECK(std::fabs(forced.sigma_s / direct.sigma_s - 1.0) < 1e-6);
 
     // The pose check on the figures the phone reported (SM-N950F, 2026-12-01): a converged 10 s scan and the 30 s scan
     // whose pose stage diverged (and was meshed into a 7 m wide box).

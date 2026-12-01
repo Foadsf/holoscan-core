@@ -33,6 +33,9 @@ struct Structure {
     // SAME reduced system by conjugate gradients, so the result is that of the direct solve; the coarse level only
     // preconditions it:
     //   M^-1 = P (P^T S P)^-1 P^T  +  (chain block of J^T W J)^-1
+// Every step is the exact one: when the iteration has not reached its tolerance within its cap, that step is
+// solved by factorisation instead, and after two such steps the rest of the run is (a truncated step is still a
+// descent step, but it makes the run stop early: +11 % of scale on a stereo scan whose steps all hit the cap).
     // P maps `nco` coarse unknowns (the keyframes' and the global ones) to all camera columns: a coarse column maps
     // to itself, a chain column (a frame between two keyframes) interpolates its two keyframes. P^T S P is the
     // reduced camera system of the same problem with the trajectory restricted to that interpolation: every row
@@ -49,11 +52,13 @@ struct Structure {
     std::vector<std::vector<int>> track_cols;          // sorted camera columns coupled to each point
     std::vector<int> first;                            // skyline profile
     std::vector<int> obs_ip, ext_ip;                   // skyline row of each obs_cols / ext_cols entry
+    std::vector<int> track_obs_off, track_obs;         // per track: its observations, ascending
     std::shared_ptr<Structure> coarse;                 // the problem on the coarse columns (two-level only)
     // per track, per entry of track_cols[t]: the entries of coarse->track_cols[t] it feeds, with weights
     std::vector<std::vector<int>> tmap_off, tmap_pos;
     std::vector<std::vector<double>> tmap_w;
     std::vector<int> chain_first;                      // skyline profile of the chain band
+    std::vector<int> first_fill;                       // profile of the reduced system itself (direct fallback)
     int n_chain = 0;
 
     bool two_level() const { return nco > 0 && static_cast<int>(pro_off.size()) == na + 1; }
@@ -103,6 +108,8 @@ struct Normal {
     // Two-level structures only (A's envelope then holds the rows' own couplings, not the fill of the points).
     Skyline chain;                   // chain block of A (chain_order)
     std::shared_ptr<Normal> coarse;  // P^T (normal equations) P on Structure::coarse
+    std::vector<Skyline> part_A;     // scratch of build_normal: A and ga per track partition
+    std::vector<std::vector<double>> part_ga;
 };
 
 void build_normal(const Structure& s, const Jacobian& J, const std::vector<double>& r, const std::vector<double>& sw,
@@ -117,11 +124,15 @@ bool step(const Structure& s, const Normal& N, double lam, std::vector<double>* 
 bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int>& cam_cols,
                       std::vector<double>* entries);
 
+// Cap on the conjugate-gradient iterations of one solve (500). Tests lower it to force the factorisation fallback.
+int& cg_iteration_cap();
+
 struct Info {
     int iterations = 0;
     double cost = 0, lambda = 0;
     bool cancelled = false;
     int cg_iterations = 0;  // two-level structures: conjugate-gradient iterations over all steps
+    int direct_steps = 0;   // ... and the steps solved by factorisation because the iteration did not converge
 };
 
 Info levenberg_marquardt(Problem& p, std::vector<double>* x, double huber_px, int max_iter,
