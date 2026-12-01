@@ -374,6 +374,15 @@ int VkSweep::run(const RowPoseView& ref, const RowPoseView* sources, int num_sou
 }
 
 std::string VkSweep::device_name() const { return impl_->props.deviceName; }
+std::string VkSweep::device_type() const {
+  switch (impl_->props.deviceType) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete";
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated";
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual";
+    case VK_PHYSICAL_DEVICE_TYPE_CPU: return "cpu";
+    default: return "other";
+  }
+}
 double VkSweep::last_gpu_ms() const { return impl_->gpu_ms; }
 double VkSweep::last_host_ms() const { return impl_->host_ms; }
 
@@ -461,7 +470,26 @@ std::string jstr(const std::string& s) {
 
 }  // namespace
 
-bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_depths, bool inject_error) {
+bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why) {
+  std::string r;
+  if (!s.parity) {
+    r = "parity self-test did not pass";
+  } else if (s.device_type == "cpu") {
+    r = "software Vulkan device (CPU type)";
+  } else if (s.device_type != "integrated" && s.device_type != "discrete" &&
+             s.gpu_wall_ms > kVkSweepAutoMaxSlowdown * s.cpu_ms) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "GPU sweep %.0f x slower than the CPU in the self-test",
+                  s.gpu_wall_ms / std::max(s.cpu_ms, 1e-3));
+    r = buf;
+  }
+  if (why) *why = r;
+  return r.empty();
+}
+
+bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_depths, bool inject_error,
+                       VkSweepSelftest* result) {
+  if (result) *result = VkSweepSelftest{};
   std::string err;
   std::unique_ptr<VkSweep> vk = VkSweep::create(&err);
   if (!vk) {
@@ -490,13 +518,23 @@ bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_dep
     if (dc[i] > 0 && dg[i] > 0 && std::fabs(dg[i] - dc[i]) <= 0.01f * dc[i]) ++agree;
   const double frac = nc > 0 ? static_cast<double>(agree) / nc : 0.0;
   const bool pass = ng >= 0 && nc > 0 && frac >= 0.97 && std::abs(ng - nc) <= 0.03 * nc;
+  VkSweepSelftest st;
+  st.parity = pass;
+  st.device_type = vk->device_type();
+  st.cpu_ms = cpu_ms;
+  st.gpu_wall_ms = gpu_wall_ms;
+  std::string why;
+  const bool auto_ok = vk_sweep_auto_ok(st, &why);
+  if (result) *result = st;
   if (json_out) {
-    char buf[512];
+    char buf[1024];
     std::snprintf(buf, sizeof buf,
-                  "{\"available\":true,\"device\":%s,\"parity\":\"%s\",\"size\":[%d,%d,%d],\"cpu_valid\":%d,"
-                  "\"gpu_valid\":%d,\"agree\":%.4f,\"cpu_ms\":%.1f,\"gpu_ms\":%.1f,\"gpu_wall_ms\":%.1f,\"error\":%s}",
-                  jstr(vk->device_name()).c_str(), pass ? "pass" : "fail", width, height, num_depths, nc, ng, frac,
-                  cpu_ms, vk->last_gpu_ms(), gpu_wall_ms, ng < 0 ? jstr(err).c_str() : "null");
+                  "{\"available\":true,\"device\":%s,\"device_type\":\"%s\",\"parity\":\"%s\",\"size\":[%d,%d,%d],"
+                  "\"cpu_valid\":%d,\"gpu_valid\":%d,\"agree\":%.4f,\"cpu_ms\":%.1f,\"gpu_ms\":%.1f,"
+                  "\"gpu_wall_ms\":%.1f,\"auto\":%s,\"auto_reason\":%s,\"error\":%s}",
+                  jstr(vk->device_name()).c_str(), st.device_type.c_str(), pass ? "pass" : "fail", width, height,
+                  num_depths, nc, ng, frac, cpu_ms, vk->last_gpu_ms(), gpu_wall_ms, auto_ok ? "true" : "false",
+                  auto_ok ? "null" : jstr(why).c_str(), ng < 0 ? jstr(err).c_str() : "null");
     *json_out = buf;
   }
   return pass;
