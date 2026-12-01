@@ -197,6 +197,12 @@ def detect(det, board, img: np.ndarray, min_corners: int, median: int = 5,
         np.fill_diagonal(d, np.inf)
         spacing = float(np.median(d.min(1)))
         win = int(np.clip(spacing / 4, 2, 5))
+        # a corner whose refinement window leaves the image cannot be refined (cornerSubPix asserts): drop it
+        h, w = img.shape[:2]
+        m = ((pts[:, 0] >= win + 1) & (pts[:, 0] <= w - win - 2) & (pts[:, 1] >= win + 1) & (pts[:, 1] <= h - win - 2))
+        pts, ci = pts[m], ci.ravel()[m]
+        if len(ci) < min_corners:
+            return None
         pts = cv2.cornerSubPix(img, pts.reshape(-1, 1, 2), (win, win), (-1, -1),
                                (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 40, 1e-3)).reshape(-1, 2)
     return ci.ravel().astype(int), pts.astype(np.float64)
