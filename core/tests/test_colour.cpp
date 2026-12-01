@@ -15,6 +15,7 @@
 
 #include "check.hpp"
 #include "holoscan_core/colour.hpp"
+#include "holoscan_core/recon.hpp"
 #include "synth.hpp"
 
 using namespace holoscan_core;
@@ -248,6 +249,61 @@ int main(int argc, char** argv) {
         if (f) std::fclose(f);
         std::printf("  colour hash %016llx, 1-thread run %016llx\n", static_cast<unsigned long long>(h), ref);
         CHECK(ref == h);
+    }
+
+    // 3b. exports: PLY with red/green/blue, GLB with a linear COLOR_0 that decodes back to the sRGB vertex colours;
+    // a mesh without colours writes the old layouts
+    {
+        const std::string dir = argc > 1 && argv[1][0] != '-' ? argv[1] : ".";
+        const std::string tag = no_vis ? "neg" : check::has_flag(argc, argv, "--write-hash") ? "1t" : "main";
+        const std::string ply = dir + "/test_colour_" + tag + ".ply", glb = dir + "/test_colour_" + tag + ".glb";
+        const size_t nf = mesh.faces.size() / 3;
+        CHECK(write_ply_mesh(ply.c_str(), mesh) && write_glb(glb, mesh));
+        auto slurp = [](const std::string& p) {
+            std::vector<uint8_t> b;
+            if (FILE* f = std::fopen(p.c_str(), "rb")) {
+                std::fseek(f, 0, SEEK_END);
+                b.resize(static_cast<size_t>(std::ftell(f)));
+                std::fseek(f, 0, SEEK_SET);
+                if (std::fread(b.data(), 1, b.size(), f) != b.size()) b.clear();
+                std::fclose(f);
+            }
+            return b;
+        };
+        const std::vector<uint8_t> pb = slurp(ply), gb = slurp(glb);
+        const std::string ptxt(pb.begin(), pb.begin() + std::min<size_t>(pb.size(), 400));
+        const size_t hdr = ptxt.find("end_header\n");
+        CHECK(hdr != std::string::npos && ptxt.find("property uchar red\nproperty uchar green\nproperty uchar blue\n") <
+                                                  hdr);
+        CHECK(pb.size() == hdr + 11 + 15 * nv + 13 * nf);
+        CHECK(std::memcmp(&pb[hdr + 11 + 12], mesh.colors.data(), 3) == 0);  // vertex 0: xyz then its colour
+        uint32_t total = 0, jlen = 0;
+        CHECK(gb.size() > 20);
+        std::memcpy(&total, &gb[8], 4);
+        std::memcpy(&jlen, &gb[12], 4);
+        CHECK(total == gb.size());
+        const std::string js(gb.begin() + 20, gb.begin() + 20 + jlen);
+        CHECK(js.find("\"COLOR_0\":3") != std::string::npos && js.find("\"normalized\":true") != std::string::npos &&
+              js.find("\"metallicFactor\":0") != std::string::npos);
+        const size_t bin = 20 + jlen + 8, col0 = bin + 24 * nv;
+        CHECK(gb.size() == bin + 24 * nv + 8 * nv + 12 * nf);
+        int bad = 0;
+        for (size_t i = 0; i < nv; i += 97)
+            for (int k = 0; k < 4; ++k) {
+                uint16_t v;
+                std::memcpy(&v, &gb[col0 + 8 * i + 2 * static_cast<size_t>(k)], 2);
+                if (k == 3) bad += v != 65535;
+                else bad += std::lround(255.0 * linear_to_srgb(v / 65535.0)) != mesh.colors[3 * i + k];
+            }
+        CHECK(bad == 0);
+        Mesh plain = mesh;
+        plain.colors.clear();
+        CHECK(write_ply_mesh(ply.c_str(), plain) && write_glb(glb, plain));
+        const std::vector<uint8_t> pb0 = slurp(ply), gb0 = slurp(glb);
+        const std::string p0(pb0.begin(), pb0.begin() + std::min<size_t>(pb0.size(), 400));
+        CHECK(p0.find("red") == std::string::npos && pb0.size() == p0.find("end_header\n") + 11 + 12 * nv + 13 * nf);
+        CHECK(std::string(gb0.begin(), gb0.end()).find("COLOR_0") == std::string::npos);
+        CHECK(write_ply_mesh(ply.c_str(), mesh) && write_glb(glb, mesh));  // leave the coloured files for inspection
     }
 
     // 4. luma only (an old capture): grey vertices at the scene's luma level
