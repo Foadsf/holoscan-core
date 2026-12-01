@@ -23,6 +23,9 @@ struct CaptureFrame {
     const uint8_t* tele = nullptr;
     double stereo_offset_us = 0;
     bool stereo_pair_ok = false;
+    // Chroma after the Y plane (FrameHeaderV1::chroma_format), resolved at load so it stays valid when stereo
+    // preparation narrows width/height to the wide half (the half's chroma is the left part of these samples).
+    ChromaPlane chroma;
 };
 
 struct SensorSample {

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Colour. Scans were grey because the app recorded only the luma plane of each camera image and nothing after it carried colour (the mesh files held positions only).
+  - Capture: a frame now stores the camera's chroma after the Y plane, Cb and Cr at one sample per 4 × 4 pixels (12.5 % more bytes per frame), described by three bytes that were reserved in the frame header (`docs/FORMAT.md`). Old scans read as before and reconstruct in grey; tools that only need luma read new scans unchanged.
+  - Reconstruction (native core): mesh vertices are coloured from up to 32 keyframes after meshing. Each vertex is projected with the keyframe's rolling-shutter row poses, kept where a z-buffer of the mesh says it is visible, and averaged in linear light, weighted by viewing angle, distance and sharpness; exposure × ISO is normalised across keyframes. `recon.json` gains `dense.colour`. The result does not depend on the thread count.
+  - Export: `mesh.ply` and `points.ply` carry `red green blue`; `mesh.glb` carries `COLOR_0` (linear, as glTF requires) and a non-metallic material, and the app's 3D view shows it.
+  - Twin: the twin writes chroma the same way and its ground truth gains the rendered colour of the visible points; `holoscan-core evaluate` adds a colour check when both are present.
+  - Tests: `test_colour` (C++) colours a synthetic checkerboard with an occluding sphere to within 1 level away from colour edges; without the visibility test the sphere's colour leaks onto the plane and the negative control fails. Not yet measured on the phone.
+
 - The pose stages run in parallel and on the fast cores. On the SM-N950F, the on-phone reconstruction of scan 123348 (measured profile, GPU depth) takes 140 s, down from 283 s in 0.4.1; the pose stages take 97 s (tracks 21.5, init 25.0, BA 26.0, VI-BA 22.5). The output is the same: the result does not depend on the thread count, and host outputs are byte-identical between 1 and 8 threads.
   - Schur elimination: 16 fixed track partitions, each with its own reduced matrix, summed in partition order.
   - Skyline Cholesky: blocks of 32 rows, the rows inside a block against earlier blocks in parallel. Bit-identical to the plain row loop.

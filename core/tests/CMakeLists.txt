@@ -19,3 +19,14 @@ set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negativ
                      test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative test_stereo_negative
                      test_stereo_ba_negative
                      PROPERTIES WILL_FAIL TRUE)
+
+# Mesh colour: a 1-thread run writes the colour hash, the default (all cores) run must reproduce it; without the
+# visibility test the sphere's colour leaks onto the plane behind it and the oracle must fail.
+add_executable(test_colour test_colour.cpp)
+target_link_libraries(test_colour PRIVATE holoscan_core_static)
+add_test(NAME test_colour_1thread COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --write-hash)
+set_tests_properties(test_colour_1thread PROPERTIES ENVIRONMENT HOLOSCAN_CORE_THREADS=1 FIXTURES_SETUP colour_hash)
+add_test(NAME test_colour COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --check-hash)
+set_tests_properties(test_colour PROPERTIES FIXTURES_REQUIRED colour_hash)
+add_test(NAME test_colour_negative COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --no-visibility)
+set_tests_properties(test_colour_negative PROPERTIES WILL_FAIL TRUE)
