@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- App UI decluttered around one path: scan, reconstruct, view, export. The web UI (`assets/scanner_ui.html`) now has two main tabs, Scan and 3D Model, plus an Advanced sheet. Not yet tried on a phone; checked in a desktop browser in demo mode at 375×812, 412×915 and 812×375.
+  - Scan: the camera view carries a torch button, one guidance line and the shutter, with the scan length (5/10/20/30 s) as a visible segmented control. The guidance shows only what changes what the user does: "Hold still", "Keep moving sideways", "Slow down" (blur over the limit) and "Move sideways more" (gyro rate under 0.08 rad/s for 1.5 s while recording, a rotation proxy because the telemetry has no translation). The coverage dome shows only when the app reports coverage. Cancel and the time left appear only while a scan runs; the shutter pauses and resumes.
+  - After a scan, one card: "Scan complete" with a blur tip when more than 15 % of frames were blurry, and one primary button. UI scans already start their on-phone reconstruction, so the button shows that run's progress and opens the 3D Model tab; it starts a run only when none is running or done for that scan.
+  - 3D Model: a progress card (percentage, the stage in plain words, Cancel), then the viewer with Measure, Export / Share and View (render modes, cut, zoom, size). Failures get a plain explanation; "dense: no keyframe has two sources with 4-25 % baseline" reads "Not enough sideways movement" with what to do, and the raw error stays under Technical details.
+  - Export sheet: GLB, STL and PLY as large cards, STEP points, raw MCAP and the report JSON under More formats. STL calls `exportFile("stl")`; until the STL backend lands, the app answers with its "unknown export" toast.
+  - Advanced sheet: the telemetry pills, the gyro and blur gauges, overlay switches, Reconstruction details, Rig & calibration, Device capabilities, share report, device report, theme and handedness. Nothing was removed; the disabled "n/a" overlay chips (stereo disparity, coarse TSDF) are gone, and the feature-track overlay is off by default because the app does not report tracks.
+  - Touch targets are at least 48 px. The bridge calls, the `holoscan_core.*` callbacks and demo mode are unchanged; `?demo=1&fail=1` replays the baseline failure.
+
 - The pose stages run in parallel and on the fast cores. On the SM-N950F, the on-phone reconstruction of scan 123348 (measured profile, GPU depth) takes 140 s, down from 283 s in 0.4.1; the pose stages take 97 s (tracks 21.5, init 25.0, BA 26.0, VI-BA 22.5). The output is the same: the result does not depend on the thread count, and host outputs are byte-identical between 1 and 8 threads.
   - Schur elimination: 16 fixed track partitions, each with its own reduced matrix, summed in partition order.
   - Skyline Cholesky: blocks of 32 rows, the rows inside a block against earlier blocks in parallel. Bit-identical to the plain row loop.
