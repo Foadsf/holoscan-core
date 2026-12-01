@@ -610,16 +610,16 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     const bool stereo_in_ba = sview.valid() && s_stereo > 0;
     ScaleResult sc = sc0;
     ScaleResult sc_init = sc0;
-    if (stereo_in_ba && !(std::fabs(sc0.s / s_stereo - 1.0) < 0.1)) {
-        // the IMU scale is far from the stereo one (or negative): start the VI-BA from the stereo scale, with
-        // velocities from the scaled positions, gravity from the mean specific force and no accelerometer bias
+    // A start for the VI-BA from a scale alone: velocities from the scaled positions, gravity from the mean
+    // specific force and no accelerometer bias.
+    auto start_from = [&](double s0) {
         const std::vector<double> an = tm.anchors(gyro, sfm.t_d);
         const std::vector<int64_t> ans = anchor_ns(sfm.t_d);
-        sc_init.s = s_stereo;
+        sc_init.s = s0;
         sc_init.v.assign(n, V3{});
         for (int k = 0; k < n; ++k) {
             const int a = std::max(k - 1, 0), b = std::min(k + 1, n - 1);
-            if (an[b] > an[a]) sc_init.v[k] = (s_stereo / (an[b] - an[a])) * (sfm.positions[b] - sfm.positions[a]);
+            if (an[b] > an[a]) sc_init.v[k] = (s0 / (an[b] - an[a])) * (sfm.positions[b] - sfm.positions[a]);
         }
         V3 fsum{};
         for (int k = 0; k < n; ++k)
@@ -627,8 +627,19 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         const double gn = norm(fsum);
         sc_init.g_w = gn > 0 ? (-9.80665 / gn) * fsum : v3(0, 9.80665, 0);
         sc_init.b_a = V3{};
+    };
+    if (stereo_in_ba && !(std::fabs(sc0.s / s_stereo - 1.0) < 0.1)) {
+        // the IMU scale is far from the stereo one (or negative): start the VI-BA from the stereo scale
+        start_from(s_stereo);
         emit(log, fmt("stereo BA: loose scale %.4f is %.0f %% off the stereo scale %.4f; VI-BA starts from stereo",
                       sc0.s, 100 * (sc0.s / s_stereo - 1.0), s_stereo));
+    } else if (!(sc0.s > 0) && sc0.linear_s > 0) {
+        // On long scans the loosely coupled estimate can come out negative (its velocities are then meaningless
+        // too). A negative scale is no start: the VI-BA would spend its first pass undoing it. The linear estimate
+        // understates the scale but has the right sign.
+        start_from(sc0.linear_s);
+        emit(log, fmt("loose scale %.4f is not positive; VI-BA starts from the linear estimate %.4f", sc0.s,
+                      sc0.linear_s));
     }
     if (!stereo_ba_json.empty())
         stereo_ba_json += ", \"init\": " + json_quote(stereo_in_ba ? (sc_init.s == sc0.s ? "loose" : "stereo") : "none");

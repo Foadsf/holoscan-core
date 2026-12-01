@@ -330,7 +330,6 @@ struct TwoLevel {
     double lam = 0;
     Skyline coarse, chain;                // factored: P^T S P and the damped chain band
     std::vector<M3> Ci;                   // inverted damped point blocks
-    std::vector<std::vector<double>> BC;  // per point: B C^-1
     std::vector<int> ip_off, ip;          // per point: skyline rows of its track columns
     std::vector<double> rc, tc;           // scratch
     std::vector<std::vector<double>> part;
@@ -347,27 +346,20 @@ struct TwoLevel {
             chain.diag(i) += lam * std::max(d, 1e-9);
         }
         if (!chain.factor()) return false;
-        BC.resize(s.m);
-        ip_off.assign(1, 0);
-        ip.clear();
-        for (int t = 0; t < s.m; ++t) {
-            const std::vector<double>& B = N.B[t];
-            const M3& Q = Ci[t];
-            const size_t L = s.track_cols[t].size();
-            BC[t].resize(3 * L);
-            for (size_t a = 0; a < L; ++a) {
-                ip.push_back(s.perm[s.track_cols[t][a]]);
-                for (int j = 0; j < 3; ++j)
-                    BC[t][3 * a + j] = B[3 * a] * Q[j] + B[3 * a + 1] * Q[3 + j] + B[3 * a + 2] * Q[6 + j];
+        if (ip_off.empty()) {
+            ip_off.assign(1, 0);
+            for (int t = 0; t < s.m; ++t) {
+                for (int c : s.track_cols[t]) ip.push_back(s.perm[c]);
+                ip_off.push_back(static_cast<int>(ip.size()));
             }
-            ip_off.push_back(static_cast<int>(ip.size()));
         }
         return true;
     }
 
-    // y += sign * sum over points of BC_t (B_t^T v), or with px (3 per point) of BC_t px_t. Points go into a FIXED
-    // number of contiguous partitions, each with its own accumulator, summed in partition order: the result does
-    // not depend on the worker count.
+    // y += sign * sum over points of B_t C_t^-1 (B_t^T v), or with px (3 per point) of B_t C_t^-1 px_t. Points go
+    // into a FIXED number of contiguous partitions, each with its own accumulator, summed in partition order: the
+    // result does not depend on the worker count. Each point's block B_t is read twice in a row (it stays in the
+    // cache): the product is bound by memory traffic, and a precomputed B_t C_t^-1 would double it.
     void points_mul(const double* v, const double* px, double sign, double* y) {
         const int P = std::max(1, std::min(kSchurPartitions, s.m));
         part.resize(static_cast<size_t>(P));
@@ -379,20 +371,22 @@ struct TwoLevel {
             for (int t = t0; t < t1; ++t) {
                 const int* rows = &ip[ip_off[t]];
                 const int L = ip_off[t + 1] - ip_off[t];
-                double q[3] = {0, 0, 0};
+                const double* B = N.B[t].data();
+                double b[3] = {0, 0, 0};
                 if (px) {
-                    for (int k = 0; k < 3; ++k) q[k] = px[3 * t + k];
+                    for (int k = 0; k < 3; ++k) b[k] = px[3 * t + k];
                 } else {
-                    const double* B = N.B[t].data();
                     for (int a = 0; a < L; ++a) {
                         const double d = v[rows[a]];
-                        q[0] += B[3 * a] * d;
-                        q[1] += B[3 * a + 1] * d;
-                        q[2] += B[3 * a + 2] * d;
+                        b[0] += B[3 * a] * d;
+                        b[1] += B[3 * a + 1] * d;
+                        b[2] += B[3 * a + 2] * d;
                     }
                 }
-                const double* bc = BC[t].data();
-                for (int a = 0; a < L; ++a) acc[rows[a]] += bc[3 * a] * q[0] + bc[3 * a + 1] * q[1] + bc[3 * a + 2] * q[2];
+                const M3& Q = Ci[t];
+                const double q[3] = {Q[0] * b[0] + Q[1] * b[1] + Q[2] * b[2], Q[3] * b[0] + Q[4] * b[1] + Q[5] * b[2],
+                                     Q[6] * b[0] + Q[7] * b[1] + Q[8] * b[2]};
+                for (int a = 0; a < L; ++a) acc[rows[a]] += B[3 * a] * q[0] + B[3 * a + 1] * q[1] + B[3 * a + 2] * q[2];
             }
         });
         for (int p = 0; p < P; ++p) {
