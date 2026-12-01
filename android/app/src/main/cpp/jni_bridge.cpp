@@ -65,16 +65,22 @@ JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring d
 }
 
 // Never blocks: false means the frame was dropped (queue full, bad shape, or no open capture).
+// u_plane / v_plane (the image's chroma planes, or null) add colour to the stored frame; see offer_frame.
 JNI(jboolean, offerFrame)(JNIEnv* env, jclass, jbyteArray header, jobject plane, jint width, jint height,
-                          jint row_stride, jint pixel_stride, jlong arrival_ns) {
+                          jint row_stride, jint pixel_stride, jobject u_plane, jobject v_plane, jint uv_row_stride,
+                          jint uv_pixel_stride, jlong arrival_ns) {
     hsc_app::NativeCapture* cap = g_cap.get();
     auto* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
     if (!cap || !p || !header || env->GetArrayLength(header) != 128) return JNI_FALSE;
     const size_t capacity = static_cast<size_t>(env->GetDirectBufferCapacity(plane));
+    auto* u = u_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(u_plane)) : nullptr;
+    auto* v = v_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(v_plane)) : nullptr;
+    const size_t u_cap = u ? static_cast<size_t>(env->GetDirectBufferCapacity(u_plane)) : 0;
+    const size_t v_cap = v ? static_cast<size_t>(env->GetDirectBufferCapacity(v_plane)) : 0;
     uint8_t hdr[128];
     env->GetByteArrayRegion(header, 0, 128, reinterpret_cast<jbyte*>(hdr));
-    return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride,
-                            static_cast<uint64_t>(arrival_ns)) ? JNI_TRUE : JNI_FALSE;
+    return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride, u, u_cap, v, v_cap,
+                            uv_row_stride, uv_pixel_stride, static_cast<uint64_t>(arrival_ns)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNI(jstring, startImu)(JNIEnv* env, jclass, jstring package_name) {

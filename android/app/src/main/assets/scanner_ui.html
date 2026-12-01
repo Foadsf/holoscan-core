@@ -464,8 +464,8 @@ html.demo #toast-container{top:34px}
       <div class="card" style="margin-top:14px">
         <div class="card-header"><h2 class="card-title">Export sheet</h2><span class="badge badge-cyan mono">FLOSS / Open</span></div>
         <div class="export-grid">
-          <button class="export-card" data-export="glb"><strong><span>glTF 2.0 mesh</span><span class="mono" style="color:var(--accent-cyan)">.glb</span></strong><span class="s">Metric mesh, colours, confidence</span></button>
-          <button class="export-card" data-export="ply"><strong><span>PLY</span><span class="mono" style="color:var(--accent-cyan)">.ply</span></strong><span class="s">Metric XYZ + normals</span></button>
+          <button class="export-card" data-export="glb"><strong><span>glTF 2.0 mesh</span><span class="mono" style="color:var(--accent-cyan)">.glb</span></strong><span class="s">Metric mesh, normals, vertex colours</span></button>
+          <button class="export-card" data-export="ply"><strong><span>PLY</span><span class="mono" style="color:var(--accent-cyan)">.ply</span></strong><span class="s">Metric XYZ + vertex colours</span></button>
           <button class="export-card" data-export="points_step"><strong><span>STEP points</span><span class="mono" style="color:var(--accent-cyan)">.step</span></strong><span class="s">Point cloud for CAD reverse engineering</span></button>
           <button class="export-card" data-export="mcap"><strong><span>Raw MCAP</span><span class="mono" style="color:var(--accent-cyan)">.mcap</span></strong><span class="s">Frames + IMU sensor bundle</span></button>
           <button class="export-card" data-export="report"><strong><span>Report</span><span class="mono" style="color:var(--accent-cyan)">.json</span></strong><span class="s">holoscan_core.report/1</span></button>
@@ -1378,7 +1378,9 @@ html.demo #toast-container{top:34px}
     if (at.NORMAL !== undefined) { m.nor = readAcc(json, bin, at.NORMAL); }
     if (at.COLOR_0 !== undefined) {
       var ca = json.accessors[at.COLOR_0], cn = ca.type === "VEC4" ? 4 : 3, cr = readAcc(json, bin, at.COLOR_0), c8 = new Uint8Array(n * 4), j, k;
-      for (j = 0; j < n; j++) { for (k = 0; k < 3; k++) { c8[j * 4 + k] = Math.round(clamp(cr[j * cn + k], 0, 1) * 255); } c8[j * 4 + 3] = cn === 4 ? Math.round(clamp(cr[j * cn + 3], 0, 1) * 255) : 255; }
+      /* glTF COLOR_0 is linear RGB; the shader writes display values, so encode to sRGB here */
+      var lin2s = function (x) { x = clamp(x, 0, 1); return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055; };
+      for (j = 0; j < n; j++) { for (k = 0; k < 3; k++) { c8[j * 4 + k] = Math.round(lin2s(cr[j * cn + k]) * 255); } c8[j * 4 + 3] = cn === 4 ? Math.round(clamp(cr[j * cn + 3], 0, 1) * 255) : 255; }
       m.col = c8;
     }
     if (at._CONFIDENCE !== undefined) { m.conf = readAcc(json, bin, at._CONFIDENCE); }
