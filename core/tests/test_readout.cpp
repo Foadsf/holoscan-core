@@ -2,7 +2,8 @@
 // scene with an 11 mm tele whose rows are read in 15 ms while the BA is told 18 ms (+20 %):
 //   (1) the readout column of the wide and tele rows matches central differences (at rho_ref != 1, rho != rho_ref);
 //   (2) turning at about 0.4 rad/s, "auto" frees the readout and recovers 15 ms within 2 %;
-//   (3) turning at 0.004 rad/s the data do not pin it, and "auto" keeps the prior (the gate holds it).
+//   (3) turning at 0.004 rad/s the data do not pin it, and "auto" keeps the prior (the gate holds it);
+//   (4) with a 4 % prior the data disagree with it by more than 3 sigma, and "auto" keeps the prior.
 // Negative control --off: (2) with the readout left out ("off") must fail.
 // SPDX-License-Identifier: Apache-2.0
 #include <cmath>
@@ -223,11 +224,12 @@ void jacobian_check(const Scene& S) {
     CHECK(held == 0.0);
 }
 
-ReadoutFit solve(double rate, const std::string& mode, double* s_ratio) {
+ReadoutFit solve(double rate, const std::string& mode, double* s_ratio, double prior_sigma = 0.1) {
     Scene S = make_scene(rate);
     ViBaOptions vo;
     vo.stereo = S.sv;
     vo.readout = mode;
+    vo.readout_prior_sigma = prior_sigma;
     IntraFrameMotion intra;
     const bool ok = vi_bundle_adjust(S.K, S.g, S.tm, S.t_acc, S.acc, &S.sfm, &S.sc, &intra, vo, nullptr);
     CHECK(ok);
@@ -256,5 +258,10 @@ int main(int argc, char** argv) {
     const ReadoutFit still = solve(0.004, "auto", &s);
     CHECK(!still.freed);
     CHECK(still.scale == 1.0);
+    // (4) the same turning scene with a 4 % prior: the data (-17 %) disagree with it by 4 sigma, so it is held.
+    const ReadoutFit clash = solve(0.4, "auto", &s, 0.04);
+    CHECK(!clash.freed);
+    CHECK(clash.scale == 1.0);
+    CHECK(clash.consistency > 3.0);
     return check::finish("test_readout");
 }

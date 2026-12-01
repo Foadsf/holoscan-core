@@ -80,12 +80,14 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     rf.mode = ro ? opt.readout : "off";
     rf.prior_sigma = ro ? opt.readout_prior_sigma : NAN;
     rf.gate = opt.readout == "free" ? "freed by option" : opt.readout == "fixed" ? "held by option" : "";
-    bool ro_free = opt.readout == "free";
+    bool ro_free = opt.readout == "free", ro_reverted = false;
+    const ReadoutGate gate;
     double rho = 1.0;
     std::vector<std::unique_ptr<FrameTiming>> tms;
     // Data-only covariance of (rho, t_d) at x: the readout's prior row weighted 0, everything else free, the scale
     // gauge hard; whitened by rms^2 like the scale posterior below. False when the reduced system is singular.
-    auto readout_cov = [&](double* var_r, double* var_td, double* cov) {
+    // *step: the Gauss-Newton step of rho on the data alone, so rho + *step is the data's own estimate.
+    auto readout_cov = [&](double* var_r, double* var_td, double* cov, double* step) {
         const int mode = prob->vi()->readout;
         prob->set_readout_mode(2);
         const lm::Structure& S = prob->structure();
@@ -103,6 +105,8 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         std::vector<M3> Ci;
         std::vector<double> rhs;
         if (!lm::reduced(S, N, 0.0, &F, &Ci, &rhs)) return false;
+        F.solve(rhs.data());
+        *step = rhs[S.perm[prob->cR()]];
         std::vector<double> e(S.na, 0.0);
         e[S.perm[prob->cR()]] = 1.0;
         F.solve(e.data());
@@ -112,7 +116,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         e[S.perm[prob->cTD()]] = 1.0;
         F.solve(e.data());
         *var_td = e[S.perm[prob->cTD()]] * rms * rms;
-        return std::isfinite(*var_r) && *var_r > 0 && std::isfinite(*var_td) && *var_td > 0;
+        return std::isfinite(*var_r) && *var_r > 0 && std::isfinite(*var_td) && *var_td > 0 && std::isfinite(*step);
     };
     int last = opt.outer - 1;
     for (int it = stereo_on ? -1 : 0; it <= last; ++it) {
@@ -247,19 +251,24 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         }
         if (ro && it == 0) {
             // the observability gate, after the first joint pass (at the prior readout unless "free")
-            double vr = NAN, vt = NAN, cv = NAN;
-            const bool info = readout_cov(&vr, &vt, &cv);
+            double vr = NAN, vt = NAN, cv = NAN, dr = NAN;
+            const bool info = readout_cov(&vr, &vt, &cv, &dr);
             rf.sigma_data = info ? std::sqrt(vr) : NAN;
             rf.corr_td = info ? cv / std::sqrt(vr * vt) : NAN;
-            const ReadoutGate gate;
-            const bool pass = info && rf.sigma_data <= gate.max_sigma && std::fabs(rf.corr_td) <= gate.max_corr;
+            rf.data_scale = info ? rho + dr : NAN;
+            rf.consistency = info ? std::fabs(rf.data_scale - 1.0) /
+                                        std::sqrt(rf.prior_sigma * rf.prior_sigma + vr) : NAN;
+            const bool pass = info && rf.sigma_data <= gate.max_sigma && std::fabs(rf.corr_td) <= gate.max_corr &&
+                              rf.consistency <= gate.max_consistency;
             if (opt.readout == "auto") {
                 if (!info)
                     std::snprintf(buf, sizeof buf, "held: the data alone do not determine it (singular)");
                 else
-                    std::snprintf(buf, sizeof buf, "%s: data-only sigma %.4f (gate %.4f), |corr t_d| %.3f (gate %.2f)",
+                    std::snprintf(buf, sizeof buf,
+                                  "%s: data-only sigma %.4f (gate %.4f), |corr t_d| %.3f (gate %.2f), data x%.4f is "
+                                  "%.1f sigma from the prior (gate %.1f)",
                                   pass ? "freed" : "held", rf.sigma_data, gate.max_sigma, std::fabs(rf.corr_td),
-                                  gate.max_corr);
+                                  gate.max_corr, rf.data_scale, rf.consistency, gate.max_consistency);
                 rf.gate = buf;
                 if (pass) {
                     ro_free = true;
@@ -267,10 +276,27 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
                 }
             }
             if (log) {
-                std::snprintf(buf, sizeof buf, "VI-BA: readout (%s) data-only sigma %.2f %%, corr(t_d) %.3f%s%s",
-                              opt.readout.c_str(), 100 * rf.sigma_data, rf.corr_td, rf.gate.empty() ? "" : " -> ",
-                              rf.gate.c_str());
+                std::snprintf(buf, sizeof buf,
+                              "VI-BA: readout (%s) data-only sigma %.2f %%, corr(t_d) %.3f, data x%.4f%s%s",
+                              opt.readout.c_str(), 100 * rf.sigma_data, rf.corr_td, rf.data_scale,
+                              rf.gate.empty() ? "" : " -> ", rf.gate.c_str());
                 log(buf);
+            }
+        }
+        if (ro && it == last && opt.readout == "auto" && ro_free && !ro_reverted) {
+            // The freed fit must stay consistent with the prior: a readout that runs off it is absorbing a model error
+            // the gate's linear step did not show. Hold it at the prior again and redo one pass.
+            const double zr = std::fabs(rho - 1.0) / std::sqrt(rf.prior_sigma * rf.prior_sigma +
+                                                               rf.sigma_data * rf.sigma_data);
+            if (!(zr <= gate.max_consistency)) {
+                std::snprintf(buf, sizeof buf, "held after fitting: x%.4f is %.1f sigma from the prior (gate %.1f)",
+                              rho, zr, gate.max_consistency);
+                rf.gate = buf;
+                if (log) log(std::string("VI-BA: readout ") + buf);
+                ro_free = false;
+                ro_reverted = true;
+                rho = 1.0;
+                ++last;
             }
         }
         if (it == last) break;

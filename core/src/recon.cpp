@@ -54,6 +54,7 @@ std::string readout_json(const PoseEstimate& pr, const ReadoutFit& rf) {
            ", \"sigma_ms\": " + json_num(p * rf.sigma) + ", \"scale\": " + json_num(rf.scale) +
            ", \"prior_sigma\": " + json_num(rf.prior_sigma) + ", \"freed\": " + jbool(rf.freed) +
            ", \"data_sigma\": " + json_num(rf.sigma_data) + ", \"corr_t_d\": " + json_num(rf.corr_td) +
+           ", \"data_scale\": " + json_num(rf.data_scale) + ", \"consistency_sigma\": " + json_num(rf.consistency) +
            ", \"stamp_shift_ms\": " + json_num(-0.5 * (rf.scale - 1.0) * p) + ", \"gate\": " + json_quote(rf.gate) +
            "}";
 }

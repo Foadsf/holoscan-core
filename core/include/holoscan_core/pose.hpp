@@ -133,6 +133,8 @@ struct ReadoutFit {
     double sigma = NAN;          // posterior (with the prior), relative; NaN when not computed
     double sigma_data = NAN;     // from the data alone (prior row removed), relative, at the gate
     double corr_td = NAN;        // correlation with t_d from the data alone, at the gate
+    double data_scale = NAN;     // the data's own estimate at the gate (one Gauss-Newton step without the prior)
+    double consistency = NAN;    // |data_scale - 1| / sqrt(prior_sigma^2 + sigma_data^2)
     bool freed = false;
     std::string gate;            // why it was freed or held
 };
@@ -237,11 +239,17 @@ struct ViBaOptions {
     double readout_prior_sigma = 0.1;
 };
 
-// Gate for freeing the readout ("auto"): the data alone must give it a relative sigma of at most max_sigma and a
-// correlation with t_d of at most max_corr in magnitude.
+// Gate for freeing the readout ("auto"). Information: the data alone must give it a relative sigma of at most
+// max_sigma (100x the information of the default 10 % prior) and a correlation with t_d of at most max_corr in
+// magnitude. Consistency: the data's own estimate must lie within max_consistency combined sigmas of the prior (a
+// 3-sigma chi-square test, one degree of freedom), and so must the freed fit, or it is held at the prior again. The
+// formal sigma treats every pixel as independent and on a scan with little rotation during readout it is far too
+// small: there the readout soaks up model errors and runs tens of percent off the prior, which the consistency test
+// catches.
 struct ReadoutGate {
     double max_sigma = 0.01;
     double max_corr = 0.9;
+    double max_consistency = 3.0;
 };
 
 // Tightly coupled VI-BA; refines sfm and sc in place; returns false on a numerical failure (inputs untouched).
