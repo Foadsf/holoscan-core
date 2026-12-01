@@ -130,7 +130,8 @@ bool prepare_stereo(CaptureFile* cap, ReconOptions* opt, std::string* json, std:
 bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const std::string& prep_json,
                   const ReconLog& log = nullptr);
 
-// Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object.
+// Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object. Fails (and
+// writes nothing) when no keyframe has two usable sources or when the fused volume gives an empty mesh.
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
                        const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
                        const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,

@@ -43,4 +43,8 @@ if(HOLOSCAN_CORE_BUILD_TESTS)
   set_tests_properties(vk_sweep_parity PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME vk_sweep_negative_control COMMAND test_vk_sweep --inject-error)
   set_tests_properties(vk_sweep_negative_control PROPERTIES WILL_FAIL TRUE SKIP_RETURN_CODE 77)
+  # "auto" backend choice (software and slow devices refused, real GPUs taken); no device needed.
+  add_test(NAME vk_sweep_auto_policy COMMAND test_vk_sweep --auto-policy)
+  add_test(NAME vk_sweep_auto_policy_negative_control COMMAND test_vk_sweep --auto-policy --inject-error)
+  set_tests_properties(vk_sweep_auto_policy_negative_control PROPERTIES WILL_FAIL TRUE)
 endif()
