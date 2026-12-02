@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from holoscan_core.charuco_truth import crop_intrinsics, similarity_scale
+from holoscan_core.charuco_truth import crop_intrinsics, quat_matrix, similarity_scale, twist_z
 
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 
@@ -29,3 +29,16 @@ def test_similarity_recovers_a_known_scale():
     s, rms = similarity_scale(A, B)
     assert abs(s - 1.0234) < 2e-3
     assert rms < 3e-4
+
+
+def test_heading_drift_helpers():
+    # TUM quaternion order (x, y, z, w) as scipy; the twist about z of a tilted rotation is its z part
+    q = Rotation.from_euler("zyx", [37, 12, -8], degrees=True)
+    assert np.allclose(quat_matrix(q.as_quat()), q.as_matrix())
+    Rz = Rotation.from_euler("z", 23, degrees=True).as_matrix()
+    assert abs(np.degrees(twist_z(Rz)) - 23) < 1e-9
+    # a path drifting 0.3 deg/s about z: the board in that world turns by the drift, R_wb_i R_wb_0^T = Rz(drift)
+    Rwb0 = Rotation.from_euler("xyz", [5, -3, 40], degrees=True).as_matrix()
+    drift = [np.degrees(twist_z(Rotation.from_euler("z", 0.3 * t, degrees=True).as_matrix() @ Rwb0 @ Rwb0.T))
+             for t in (0, 5, 10)]
+    assert np.allclose(drift, [0, 1.5, 3.0])

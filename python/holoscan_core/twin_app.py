@@ -60,6 +60,24 @@ FOCUS_WARN_DIOPTERS = 1.0  # same as ScanRunner.FOCUS_WARN_DIOPTERS
 PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
 # Android device frame <- camera frame for a back camera with SENSOR_ORIENTATION 90 (columns: camera x, y, z).
 R_DC_BACK_90 = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+# Uncalibrated magnetometer (type 14, as the app records it): Earth's field in the sim3d world (z up) of 49 uT with a
+# 67 deg dip (the Netherlands), north along +x; the phone's own hard iron, and a driver estimate of it that is off by
+# about 14 uT, as on the SM-N950F scans (docs/UNITS.md "Heading prior"). No steel nearby: the field is clean.
+TYPE_MAGNETIC_FIELD_UNCALIBRATED = 14
+MAG_FIELD_W = 49.0 * np.array([np.cos(np.radians(67.0)), 0.0, -np.sin(np.radians(67.0))])
+MAG_HARD_IRON_D = np.array([30.0, -12.0, 45.0])
+MAG_DRIVER_BIAS_D = MAG_HARD_IRON_D + np.array([8.0, -5.0, 10.0])
+MAG_NOISE_UT, MAG_DECIMATE = 0.4, 4  # every 4th IMU sample: 100 Hz at the twin's 400 Hz
+
+
+def magnetometer(traj, cam, t_s: np.ndarray, seed: int) -> np.ndarray:
+    """Raw uncalibrated magnetometer in the device frame at times t_s (s): R_wd^T m_w + hard iron + noise."""
+    rng = np.random.default_rng(seed + 1414)
+    out = np.empty((len(t_s), 3))
+    for k, t in enumerate(t_s):
+        R_wc, _ = traj.camera_pose(float(t), cam, None)
+        out[k] = (R_wc @ R_DC_BACK_90.T).T @ MAG_FIELD_W
+    return out + MAG_HARD_IRON_D + rng.normal(0.0, MAG_NOISE_UT, out.shape)
 
 
 def _clamp(v: Any, lo: int, hi: int, default: int) -> int:
@@ -141,7 +159,9 @@ def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
                 "physical_ids": list(physical_ids or [])}},
             "sensors": [{"type": TYPE_GYROSCOPE_UNCALIBRATED, "name": "twin gyroscope (uncalibrated)",
                          "rate_hz": p["imu_rate_hz"]},
-                        {"type": TYPE_ACCELEROMETER, "name": "twin accelerometer", "rate_hz": p["imu_rate_hz"]}]}
+                        {"type": TYPE_ACCELEROMETER, "name": "twin accelerometer", "rate_hz": p["imu_rate_hz"]},
+                        {"type": TYPE_MAGNETIC_FIELD_UNCALIBRATED, "name": "twin magnetometer (uncalibrated)",
+                         "rate_hz": p["imu_rate_hz"] / MAG_DECIMATE}]}
 
 
 def focus_hold_rule(calibration: Any) -> str:
@@ -300,7 +320,8 @@ def camera_clock_offset_ns(p: dict[str, Any]) -> int:
 
 
 def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, run_id: str, cam, frames, imu,
-                  to_boot) -> dict[str, Any]:
+                  to_boot, mag: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
+    """mag: (t_s, raw device-frame field uT) for the uncalibrated magnetometer stream, or None for none."""
     exp_ns, ro_ns = int(p["exposure_s"] * 1e9), int(p["rolling_shutter_s"] * 1e9)
     # The twin renders row r of the stream at t + r / (h - 1) * rolling_shutter_s. Like the phone (Camera2), the header
     # reports timestamp and skew for the active array's first and last rows; a stream of another aspect is its centre
@@ -341,6 +362,11 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
         msgs.append((int(t_ns[k]) + 2_000_000, 1, SensorEvent(int(t_ns[k]), TYPE_GYROSCOPE_UNCALIBRATED, 3,
                                                               (*gyro_d[k], 0.0, 0.0, 0.0))))
         msgs.append((int(t_ns[k]) + 2_000_000, 2, SensorEvent(int(t_ns[k]), TYPE_ACCELEROMETER, 3, tuple(acc_d[k]))))
+    if mag is not None:
+        t_mag = to_boot(np.asarray(mag[0]))
+        for k in range(len(t_mag)):
+            msgs.append((int(t_mag[k]) + 2_000_000, 3, SensorEvent(int(t_mag[k]), TYPE_MAGNETIC_FIELD_UNCALIBRATED, 3,
+                                                                   (*mag[1][k], *MAG_DRIVER_BIAS_D))))
     msgs.sort(key=lambda m: (m[0], m[1]))
     for arrival, kind, payload in msgs:
         if kind == 0:
@@ -511,8 +537,9 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         if unknown_clock:  # value to ADD to t_sensor_ns to get BOOTTIME
             session["camera_clock_offset_ns"] = camera_clock_offset_ns(p)
         mcap_dev = posixpath.join(self.files_dir, f"scan_{run_id}.mcap")
+        t_mag = imu["t_ns"][::MAG_DECIMATE] * 1e-9
         stats = write_capture(str(self.device.vfs.host(mcap_dev)), p, dev, session, run_id, cam, frames, imu,
-                              to_boot)
+                              to_boot, mag=(t_mag, magnetometer(traj, cam, t_mag, p["seed"])))
         gt = ground_truth(p, cam, frames, imu, traj, mesh, to_boot)
         buf = io.BytesIO()
         np.savez_compressed(buf, **gt)

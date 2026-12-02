@@ -48,6 +48,19 @@ def similarity_scale(A: np.ndarray, B: np.ndarray) -> tuple[float, float]:
     return s, float(np.sqrt(np.mean(np.sum(res ** 2, 1))))
 
 
+def quat_matrix(q: np.ndarray) -> np.ndarray:
+    """Rotation matrix of a TUM quaternion (x, y, z, w)."""
+    x, y, z, w = np.asarray(q, float) / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def twist_z(M: np.ndarray) -> float:
+    """Rotation angle about z of a rotation matrix (exact for a pure z rotation)."""
+    return float(np.arctan2(M[1, 0] - M[0, 1], M[0, 0] + M[1, 1]))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("mcap")
@@ -90,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     det = cv2.aruco.CharucoDetector(board)
     obj_all = board.getChessboardCorners()
     rows = []  # frame, true centre (3), reconstruction centre (3), reprojection px
+    rot = []  # board time, R_wb
     for fi, f in enumerate(cap.frames):
         cc, ci, _, _ = det.detectBoard(f.image)
         if ci is None or len(ci) < 12:
@@ -110,10 +124,18 @@ def main(argv: list[str] | None = None) -> int:
         R, _ = cv2.Rodrigues(rv)
         C_rec = [np.interp(tb, tum[:, 0], tum[:, j]) for j in (1, 2, 3)]
         rows.append((fi, *(-R.T @ tv).ravel(), *C_rec, e))
+        # board in the reconstruction's world (z up): R_wb = R_wc R_cb, constant for a perfect path
+        rot.append((tb, quat_matrix(tum[fi, 4:8]) @ R))
     if len(rows) < 10:
         print(f"only {len(rows)} usable board poses", file=sys.stderr)
         return 1
     Rr = np.array(rows)
+    # heading drift against the board: the twist about the world's z of R_wb against the first pose, a line through it
+    t_b = np.array([r[0] for r in rot])
+    yaw = np.unwrap([twist_z(r[1] @ rot[0][1].T) for r in rot])
+    line = np.polyfit(t_b - t_b[0], yaw, 1)
+    yaw_res = yaw - np.polyval(line, t_b - t_b[0])
+    tilt = [np.degrees(np.arccos(np.clip((r[1] @ rot[0][1].T)[2, 2], -1.0, 1.0))) for r in rot]
     A, B = Rr[:, 4:7], Rr[:, 1:4]
     s, rms = similarity_scale(A, B)
     rng = np.random.default_rng(0)
@@ -128,6 +150,10 @@ def main(argv: list[str] | None = None) -> int:
         "residual_rms_mm": 1000 * rms,
         "camera_span_mm": 1000 * float(np.linalg.norm(B.max(0) - B.min(0))),
         "median_distance_mm": 1000 * float(np.median(np.linalg.norm(B, axis=1))),
+        "yaw_drift_deg": float(np.degrees(line[0] * (t_b[-1] - t_b[0]))),
+        "yaw_resid_rms_deg": float(np.degrees(np.sqrt(np.mean(yaw_res ** 2)))),
+        "tilt_median_deg": float(np.median(tilt)),
+        "board_span_s": float(t_b[-1] - t_b[0]),
     }
     if a.json:
         print(json.dumps(out))
@@ -136,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"metric scale error {out['scale_error_pct']:+.2f} % (95 % {out['ci95_pct'][0]:+.2f}..{out['ci95_pct'][1]:+.2f})")
         print(f"position residual RMS {out['residual_rms_mm']:.2f} mm over a {out['camera_span_mm']:.0f} mm camera span "
               f"at {out['median_distance_mm']:.0f} mm")
+        print(f"heading drift against the board {out['yaw_drift_deg']:+.3f} deg over {out['board_span_s']:.1f} s "
+              f"(residual {out['yaw_resid_rms_deg']:.3f} deg RMS), tilt median {out['tilt_median_deg']:.3f} deg")
     return 0
 
 
