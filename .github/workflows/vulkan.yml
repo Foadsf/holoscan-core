@@ -39,8 +39,8 @@ jobs:
           grep -q 'FAIL: 1 total mismatches' ctest.log
           ./build/vulkan/test_vk_census --selftest | tee selftest.json
           grep -q '"parity":"pass"' selftest.json
-          grep -q 'PASS: 0 of 5 cases failed' ctest.log
-          grep -q 'FAIL: 5 of 5 cases failed' ctest.log
+          grep -q 'PASS: 0 of 10 cases failed' ctest.log
+          grep -q 'FAIL: 10 of 10 cases failed' ctest.log
           ./build/vulkan/test_vk_sweep --selftest | tee sweep.json
           grep -q '"parity":"pass"' sweep.json
           # lavapipe is a software device: parity passes, but the app's "auto" backend must not take it
@@ -61,4 +61,4 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           ! grep -Eqi 'skipped|SKIP:|Not Run' ctest2.log
           grep -q 'device: llvmpipe' ctest2.log
-          grep -q 'PASS: 0 of 5 cases failed' ctest2.log
+          grep -q 'PASS: 0 of 10 cases failed' ctest2.log
