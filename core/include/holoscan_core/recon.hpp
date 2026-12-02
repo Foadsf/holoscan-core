@@ -1,7 +1,7 @@
 // holoscan-core: on-device reconstruction of a capture file — a C++ port of python/holoscan_core/{pipeline,dense,
 // blur}.py. Pose stage (gyro, KLT, rolling-shutter BA, metric scale, VI-BA, gravity frame) then the dense stage
 // (keyframes, plane-sweep SGM, texture mask, multi-view consistency, TSDF, marching tetrahedra) and the exports
-// (trajectory.tum, recon.json, mesh.ply, mesh.glb, points.ply). The Python package stays the reference.
+// (trajectory.tum, recon.json, mesh.ply, mesh.glb, mesh.stl, points.ply). The Python package stays the reference.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -161,8 +161,9 @@ bool prepare_stereo(CaptureFile* cap, ReconOptions* opt, std::string* json, std:
 bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& opt, const std::string& prep_json,
                   const ReconLog& log = nullptr);
 
-// Dense stage; writes mesh.ply, mesh.glb, points.ply into out_dir and returns the "dense" JSON object. Fails (and
-// writes nothing) when no keyframe has two usable sources or when the fused volume gives an empty mesh.
+// Dense stage; writes mesh.ply, mesh.glb, mesh.stl, points.ply, points.step into out_dir and returns the "dense"
+// JSON object. Fails (and writes nothing) when no keyframe has two usable sources or when the fused volume gives an
+// empty mesh.
 bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std::string& out_dir,
                        const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
                        const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
@@ -206,6 +207,11 @@ bool write_tum(const std::string& path, const std::vector<int64_t>& t_ns, const 
                const std::vector<V3>& p);
 void quat_from_matrix(const M3& R, double q[4]);  // scipy as_quat order: x y z w
 bool write_glb(const std::string& path, const Mesh& m);  // false (nothing written) for an empty mesh
+// Binary STL (dense.write_stl): 80-byte header kStlHeader padded with spaces, uint32 facet count, then per facet
+// the unit normal (from the winding; zero for a zero-area facet), three vertices and a zero uint16. Coordinates in
+// millimetres (the mesh is in metres), z up. One facet per mesh face, in face order; an empty mesh gives 84 bytes.
+constexpr const char* kStlHeader = "holoscan_core mesh, binary STL, millimetres, z up";
+bool write_stl(const std::string& path, const Mesh& m);
 // ISO 10303-21 (AP214) point cloud for CAD: CARTESIAN_POINTs in millimetres inside a GEOMETRIC_CURVE_SET of one
 // product. More than max_points points are thinned with a uniform stride. Returns the number of points written,
 // or -1 on an I/O error (0 points writes nothing).

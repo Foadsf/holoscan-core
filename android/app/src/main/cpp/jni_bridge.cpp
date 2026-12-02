@@ -170,7 +170,8 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 // "depth_backend": "auto" (default: Vulkan when its self-test here passed parity on a real GPU, see
 // vk_sweep_auto_ok, else CPU) | "vulkan" (forced, software devices included) | "cpu",
 // "marker": "off" (default here) | "4x4_50" | "5x5_100", "marker_size_mm" (60), "marker_ids" ([] = any),
-// "marker_apply" (true: metric scale from the marker when one is found)};
+// "marker_apply" (true: metric scale from the marker when one is found)}. Outputs: trajectory.tum, recon.json,
+// mesh.ply, mesh.glb, mesh.stl, points.ply, points.step.
 // profile JSON: rig profile or "".
 // listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
 // thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or

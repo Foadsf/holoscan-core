@@ -77,5 +77,13 @@ The payload is the Y plane followed by `2 × ceil(width / s) × ceil(height / s)
 | `points.ply` | dense point cloud (binary little-endian PLY): `float x y z`, `uchar red green blue` (sRGB) |
 | `mesh.ply` | TSDF mesh (marching tetrahedra): vertices `float x y z`, `uchar red green blue` (sRGB), then the faces |
 | `mesh.glb` | the same mesh as glTF 2.0: `POSITION`, `NORMAL`, `COLOR_0` (linear RGB as the glTF specification requires, unsigned short normalized VEC4) and a non-metallic material |
+| `mesh.stl` | the same mesh as binary STL, in millimetres (see below) |
+| `points.step` | ISO 10303-21 point set in millimetres (thinned to at most 200 000 points) |
 
 Colour (native core, `core/src/colour.cpp`): after meshing, every vertex is projected into up to 32 keyframes with their rolling-shutter row poses, kept where a z-buffer of the mesh says it is visible, and averaged in linear light, weighted by viewing angle, distance and sharpness, with each keyframe's exposure × ISO normalised to the median keyframe. Vertices no keyframe sees take their neighbours' colour. A luma-only capture gives grey levels by the same path. The Python reference pipeline writes no colour.
+
+### `mesh.stl`
+
+Binary STL: an 80-byte header that starts with `holoscan_core mesh, binary STL, millimetres, z up` and is padded with spaces (it never starts with `solid`, which readers take for ASCII STL), the facet count as a little-endian uint32, then 50 bytes per facet: the unit normal from the winding (zero for a zero-area facet), three vertices (float32) and a zero uint16. There is one facet per `mesh.ply` face, in the same order. Coordinates are the reconstruction's metric frame (gravity along −z) times 1000, because slicers read a unitless STL as millimetres. It is the same surface as `mesh.ply`, unchanged, as geometry only: binary STL has no standard vertex colour, so the colours stay in `mesh.ply` and `mesh.glb`. It is written only when the dense stage produced a mesh (an empty mesh fails the reconstruction before any export). The C++ core (`write_stl`) and Python (`dense.write_stl`) write the same bytes.
+
+The app's reconstruction result (`onReconDone`, `status.json`, and the `recon` object of `report_<run>.json`) links the files as `mesh_url` (`mesh.glb`), `ply_url` (`mesh.ply`) and `stl_url` (`mesh.stl`). The web UI shares them with `exportFile("glb" | "ply" | "stl" | "points_step")`; the STL goes out as `model/stl`.

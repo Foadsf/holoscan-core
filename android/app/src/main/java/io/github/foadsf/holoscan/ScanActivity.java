@@ -451,7 +451,7 @@ public class ScanActivity extends Activity {
             if (r != null) r.cancel();
         }
 
-        /** kind: glb, ply, points_step, mcap or report. Opens the share sheet with a read grant for that one file. */
+        /** kind: glb, ply, stl, points_step, mcap or report. Opens the share sheet with a read grant for that one file. */
         @JavascriptInterface public void exportFile(final String kind) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { shareOutput(kind); }
@@ -625,6 +625,7 @@ public class ScanActivity extends Activity {
         switch (kind == null ? "" : kind) {
             case "glb": rel = rd == null ? null : rd + "/mesh.glb"; break;
             case "ply": rel = rd == null ? null : rd + "/mesh.ply"; break;
+            case "stl": rel = rd == null ? null : rd + "/mesh.stl"; break;
             case "points_step": rel = rd == null ? null : rd + "/points.step"; break;
             case "mcap": rel = lastScanRun == null ? null : "scan_" + lastScanRun + ".mcap"; break;
             case "report": rel = lastReportRun == null ? null : "report_" + lastReportRun + ".json"; break;

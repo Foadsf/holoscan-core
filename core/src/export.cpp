@@ -1,4 +1,4 @@
-// holoscan-core: trajectory and mesh exports (pipeline.write_tum, dense.write_glb).
+// holoscan-core: trajectory and mesh exports (pipeline.write_tum, dense.write_glb, dense.write_stl).
 // SPDX-License-Identifier: Apache-2.0
 #include <cmath>
 #include <cstdint>
@@ -122,6 +122,48 @@ bool write_glb(const std::string& path, const Mesh& m) {
               u32(0x004E4942);
     ok = ok && std::fwrite(m.vertices.data(), 4, 3 * nv, f) == 3 * nv && std::fwrite(Nf.data(), 4, 3 * nv, f) == 3 * nv &&
          std::fwrite(C.data(), 2, C.size(), f) == C.size() && std::fwrite(m.faces.data(), 4, 3 * nf, f) == 3 * nf;
+    return std::fclose(f) == 0 && ok;
+}
+
+bool write_stl(const std::string& path, const Mesh& m) {
+    const size_t nf = m.faces.size() / 3, nv = m.vertices.size() / 3;
+    if (nf > 0xFFFFFFFFull) return false;
+    std::vector<float> P(3 * nv);  // millimetres: what slicers assume for a unitless STL
+    for (size_t i = 0; i < P.size(); ++i) P[i] = static_cast<float>(1000.0 * static_cast<double>(m.vertices[i]));
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    char head[80];
+    std::memset(head, ' ', sizeof head);
+    std::memcpy(head, kStlHeader, std::strlen(kStlHeader));  // never "solid...": readers take that for ASCII STL
+    const uint32_t n32 = static_cast<uint32_t>(nf);
+    bool ok = std::fwrite(head, 1, 80, f) == 80 && std::fwrite(&n32, 4, 1, f) == 1;  // little-endian hosts
+    std::vector<unsigned char> buf;
+    buf.reserve(50 * 8192);
+    for (size_t t = 0; t < nf && ok; ++t) {
+        const int32_t* F = &m.faces[3 * t];
+        const float* a = &P[3 * static_cast<size_t>(F[0])];
+        const float* b = &P[3 * static_cast<size_t>(F[1])];
+        const float* c = &P[3 * static_cast<size_t>(F[2])];
+        const V3 n = cross(v3(double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]),
+                           v3(double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]));
+        const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        float rec[12] = {0, 0, 0};  // zero-area facet: zero normal (readers recompute from the winding)
+        if (len > 0 && std::isfinite(len))
+            for (int d = 0; d < 3; ++d) rec[d] = static_cast<float>(n[d] / len);
+        for (int d = 0; d < 3; ++d) {
+            rec[3 + d] = a[d];
+            rec[6 + d] = b[d];
+            rec[9 + d] = c[d];
+        }
+        const size_t at = buf.size();
+        buf.resize(at + 50, 0);  // 12 floats + uint16 attribute byte count (0)
+        std::memcpy(&buf[at], rec, 48);
+        if (buf.size() >= 50 * 8192) {
+            ok = std::fwrite(buf.data(), 1, buf.size(), f) == buf.size();
+            buf.clear();
+        }
+    }
+    if (ok && !buf.empty()) ok = std::fwrite(buf.data(), 1, buf.size(), f) == buf.size();
     return std::fclose(f) == 0 && ok;
 }
 

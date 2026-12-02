@@ -116,7 +116,7 @@ if [ "$API" -ge 24 ]; then
     adb shell run-as "$PKG" cp /data/local/tmp/fx.mcap "$D/scan_fx$API.mcap" \
       || adb shell cp /data/local/tmp/fx.mcap "$D/scan_fx$API.mcap"
     POLL_S=1800 run_action reconstruct "fx$API" --es source_run "fx$API" --es profile sm-n950f
-    check "$OUT/report_fx$API.json" 'd["recon"]["status"] == "ok" and d["recon"]["mesh_url"].endswith("mesh.glb")'
+    check "$OUT/report_fx$API.json" 'd["recon"]["status"] == "ok" and d["recon"]["mesh_url"].endswith("mesh.glb") and d["recon"]["stl_url"].endswith("mesh.stl")'
     check "$OUT/report_fx$API.json" 'd["recon"]["metrics"]["faces"] > 200000 and d["recon"]["metrics"]["reproj_rms_px"] < 1.5'
     check "$OUT/report_fx$API.json" 'abs(d["recon"]["metrics"]["scale"] / 0.3926 - 1) < 0.03'
     check "$OUT/report_fx$API.json" 'all(abs(a / b - 1) < 0.1 for a, b in zip(d["recon"]["metrics"]["bbox_m"], (0.5625, 0.549, 0.1785)))'

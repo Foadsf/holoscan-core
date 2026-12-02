@@ -337,8 +337,8 @@ def recon_done(summary: dict[str, Any], out_rel: str, seconds: float, error: str
         metrics.update({"path_length_m": summary.get("path_length_m"), "vertices": dense.get("mesh_vertices"),
                         "faces": dense.get("mesh_faces"), "points": dense.get("n_points"),
                         "bbox_m": dense.get("bbox_m"), "seconds": seconds})
-        d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply", recon=summary,
-                 metrics=metrics)
+        d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply",
+                 stl_url=f"bridge:{out_rel}/mesh.stl", recon=summary, metrics=metrics)
     return d
 
 
