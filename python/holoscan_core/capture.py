@@ -25,6 +25,9 @@ FRAME_MAGIC = 0x46443353
 FRAME_HEADER_BYTES = 128
 SENSOR_EVENT_BYTES = 40
 PIX_Y8 = 1
+CHROMA_NONE, CHROMA_CBCR8 = 0, 1  # chroma_format: interleaved Cb, Cr after the Y plane
+ENC_UNKNOWN, ENC_JFIF, ENC_BT601_LIMITED, ENC_BT709_LIMITED, ENC_BT709_FULL = 0, 1, 2, 3, 4
+CHROMA_SUBSAMPLE = 4  # what the app writes: one CbCr sample per 4 x 4 luma pixels
 FLAG_TORCH, FLAG_AE_LOCKED, FLAG_AF_LOCKED, FLAG_OIS_ON, FLAG_FLASH_FIRED, FLAG_INTRINSICS_CALIBRATED = (
     1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5)
 TS_UNKNOWN, TS_REALTIME = 0, 1
@@ -39,7 +42,9 @@ FRAME_SCHEMA_TEXT = (
     "f32 fx @60; f32 fy @64; f32 cx @68; f32 cy @72; f32 ois_shift_x_px @76; f32 ois_shift_y_px @80\n"
     "u16 width @84; u16 height @86; u32 row_stride @88; u32 pixel_format @92 (1=Y8); u32 flags @96\n"
     "u32 payload_bytes @100; f32 gyro_norm_rad_s @104; u32 timestamp_source @108 (0=unknown,1=realtime)\n"
-    "i64 t_arrival_ns @112; u8[8] reserved @120\n")
+    "i64 t_arrival_ns @112; u8 chroma_format @120 (0=none,1=CbCr8 interleaved after the Y plane)\n"
+    "u8 chroma_subsample @121; u8 colour_encoding @122 (0=unknown,1=JFIF,2=BT.601 limited,3=BT.709 limited,"
+    "4=BT.709 full); u8[5] reserved @123\n")
 SENSOR_SCHEMA_TEXT = (
     "# holoscan_core.SensorEventV1: little-endian, 40 bytes\n"
     "i64 t_ns @0; i32 type @8 (android.hardware.Sensor TYPE_*); i32 accuracy @12; f32 values[6] @16\n")
@@ -49,7 +54,7 @@ _SENSOR_NAMES = {1: "accelerometer", 2: "magnetic_field", 4: "gyroscope", 6: "pr
                  15: "game_rotation_vector", 16: "gyroscope_uncalibrated", 35: "accelerometer_uncalibrated"}
 
 # <magic u32><version u16><header_size u16> then the fields at their documented offsets (no padding).
-_HDR = struct.Struct("<IHHqqqqqiffffffffHHIIIIfIq8x")
+_HDR = struct.Struct("<IHHqqqqqiffffffffHHIIIIfIqBBB5x")
 assert _HDR.size == FRAME_HEADER_BYTES
 _EVT = struct.Struct("<qii6f")
 assert _EVT.size == SENSOR_EVENT_BYTES
@@ -84,6 +89,9 @@ class FrameHeader:
     gyro_norm_rad_s: float = math.nan
     timestamp_source: int = TS_UNKNOWN
     t_arrival_ns: int = 0
+    chroma_format: int = CHROMA_NONE
+    chroma_subsample: int = 0
+    colour_encoding: int = ENC_UNKNOWN
 
     def encode(self) -> bytes:
         return _HDR.pack(FRAME_MAGIC, 1, FRAME_HEADER_BYTES, *asdict(self).values())
@@ -149,11 +157,36 @@ class CaptureWriter:
         self.mcap.close()
 
 
+def chroma_bytes(width: int, height: int, s: int) -> int:
+    """Bytes of the CbCr plane after the Y plane at subsample s (core capture.cpp chroma_bytes)."""
+    return 0 if s <= 0 else 2 * (-(-width // s)) * (-(-height // s))
+
+
+def rgb_to_y_cbcr(rgb: np.ndarray, s: int = CHROMA_SUBSAMPLE) -> tuple[np.ndarray, np.ndarray]:
+    """sRGB codes (h, w, 3) -> JFIF luma (h, w) uint8 and CbCr (ceil(h/s), ceil(w/s), 2) uint8, Cb/Cr box-averaged
+    over s x s pixels: the payload the app writes (FramePairer / native_capture average the 4:2:0 planes 2 x 2)."""
+    c = np.asarray(rgb, dtype=np.float64)
+    r, g, b = c[..., 0], c[..., 1], c[..., 2]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    h, w = y.shape
+    ch, cw = -(-h // s), -(-w // s)
+    out = np.empty((ch, cw, 2))
+    for k, p in enumerate((cb, cr)):
+        pad = np.pad(p, ((0, ch * s - h), (0, cw * s - w)), mode="edge")  # edge blocks: mean of the pixels inside
+        n = np.pad(np.ones_like(p), ((0, ch * s - h), (0, cw * s - w)))
+        sums = (pad * (n > 0)).reshape(ch, s, cw, s).sum(axis=(1, 3))
+        out[..., k] = sums / n.reshape(ch, s, cw, s).sum(axis=(1, 3))
+    return (np.clip(np.round(y), 0, 255).astype(np.uint8), np.clip(np.round(out), 0, 255).astype(np.uint8))
+
+
 @dataclass
 class Frame:
     camera_id: str
     header: FrameHeader
     image: np.ndarray  # (height, width) uint8
+    chroma: np.ndarray | None = None  # (ceil(h/s), ceil(w/s), 2) uint8 Cb, Cr when the frame carries chroma
 
 
 @dataclass
@@ -199,10 +232,17 @@ def load_capture(path: str | Path, camera_id: str | None = None, load_images: bo
                 continue
             h = FrameHeader.decode(m.data)
             img = np.empty((0, 0), np.uint8)
+            chroma = None
             if load_images and h.pixel_format == PIX_Y8:
-                px = np.frombuffer(m.data, np.uint8, h.payload_bytes, FRAME_HEADER_BYTES)
+                y_bytes = h.row_stride * h.height
+                px = np.frombuffer(m.data, np.uint8, y_bytes, FRAME_HEADER_BYTES)
                 img = px.reshape(h.height, h.row_stride)[:, :h.width].copy()
-            frames.append(Frame(cam, h, img))
+                s = h.chroma_subsample
+                nc = chroma_bytes(h.width, h.height, s)
+                if h.chroma_format == CHROMA_CBCR8 and nc and y_bytes + nc <= h.payload_bytes:
+                    chroma = np.frombuffer(m.data, np.uint8, nc, FRAME_HEADER_BYTES + y_bytes).reshape(
+                        -(-h.height // s), -(-h.width // s), 2).copy()
+            frames.append(Frame(cam, h, img, chroma))
         elif kind == SENSOR_SCHEMA:
             t, typ, acc, *v = _EVT.unpack_from(m.data, 0)
             events.setdefault(typ, []).append((t, acc, *v))

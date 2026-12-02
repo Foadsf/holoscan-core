@@ -36,13 +36,22 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 | 76 | f32 ×2 | ois_shift_x_px, ois_shift_y_px | mean OIS sample shift, as reported (API 33+) |
 | 84 | u16 ×2 | width, height | payload size |
 | 88 | u32 | row_stride | bytes per payload row (the app writes compact rows: stride = width) |
-| 92 | u32 | pixel_format | 1 = Y8 (luma plane of YUV_420_888) |
+| 92 | u32 | pixel_format | 1 = Y8 (luma plane of YUV_420_888) at the start of the payload |
 | 96 | u32 | flags | bit 0 torch, 1 AE locked, 2 AF locked, 3 OIS on, 4 flash fired, 5 intrinsics from `LENS_INTRINSIC_CALIBRATION` |
-| 100 | u32 | payload_bytes | |
+| 100 | u32 | payload_bytes | Y plane (`row_stride × height`) plus the chroma plane when present |
 | 104 | f32 | gyro_norm_rad_s | NaN when unknown |
 | 108 | u32 | timestamp_source | 0 unknown, 1 realtime |
 | 112 | i64 | t_arrival_ns | `elapsedRealtimeNanos()` on arrival; diagnostics only |
-| 120 | — | reserved | zero |
+| 120 | u8 | chroma_format | 0 = none (every file written before colour: these bytes were reserved and zero); 1 = CbCr8, see below |
+| 121 | u8 | chroma_subsample | `s`: luma pixels per chroma sample along each axis (the app and the twin write 4) |
+| 122 | u8 | colour_encoding | YCbCr matrix and range: 0 unknown (decoded as JFIF), 1 JFIF (BT.601, full range), 2 BT.601 limited, 3 BT.709 limited, 4 BT.709 full |
+| 123 | — | reserved | zero |
+
+### Chroma plane (`chroma_format` 1)
+
+The payload is the Y plane followed by `2 × ceil(width / s) × ceil(height / s)` bytes: interleaved Cb, Cr, row-major, rows compact. Sample `(i, j)` is the mean of the camera's chroma over luma pixels `[s·i, s·i + s) × [s·j, s·j + s)` (the app averages 2 × 2 samples of the 4:2:0 planes), so its centre is at luma pixel `(s·i + (s − 1)/2, s·j + (s − 1)/2)`. At `s = 4` colour adds 12.5 % to a frame; on the phone one chroma sample still covers less surface than a TSDF voxel, so the mesh colour loses nothing to it. A reader that only needs luma reads `row_stride × height` bytes and ignores the rest, so luma-only tools keep working on colour scans, and colour-aware readers treat a frame with `chroma_format` 0 as grey.
+
+`colour_encoding` is what the camera said: Camera2 delivers `YUV_420_888` as JFIF unless the image's dataspace says otherwise (`Image.getDataSpace()`, API 33+); older devices record 1. R′G′B′ from the matrix is taken as sRGB-encoded.
 
 ## `holoscan_core.SensorEventV1` (40 bytes)
 
@@ -64,6 +73,9 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 | File | Content |
 |---|---|
 | `trajectory.tum` | `t_s tx ty tz qx qy qz qw` per frame anchor (mid-exposure of the middle row), metric, gravity along −z |
-| `recon.json` | schema `holoscan_core.recon/1`: intrinsics and their source, `t_d`, gyro and accel bias, scale, gravity, BA statistics, dense statistics |
-| `points.ply` | dense point cloud (binary little-endian PLY) |
-| `mesh.ply` | TSDF mesh (marching tetrahedra) |
+| `recon.json` | schema `holoscan_core.recon/1`: intrinsics and their source, `t_d`, gyro and accel bias, scale, gravity, BA statistics, dense statistics (`dense.colour`: source `chroma`, `luma` or `mixed`, encoding, keyframes used, vertices seen / filled / uncoloured, exposure gains) |
+| `points.ply` | dense point cloud (binary little-endian PLY): `float x y z`, `uchar red green blue` (sRGB) |
+| `mesh.ply` | TSDF mesh (marching tetrahedra): vertices `float x y z`, `uchar red green blue` (sRGB), then the faces |
+| `mesh.glb` | the same mesh as glTF 2.0: `POSITION`, `NORMAL`, `COLOR_0` (linear RGB as the glTF specification requires, unsigned short normalized VEC4) and a non-metallic material |
+
+Colour (native core, `core/src/colour.cpp`): after meshing, every vertex is projected into up to 32 keyframes with their rolling-shutter row poses, kept where a z-buffer of the mesh says it is visible, and averaged in linear light, weighted by viewing angle, distance and sharpness, with each keyframe's exposure × ISO normalised to the median keyframe. Vertices no keyframe sees take their neighbours' colour. A luma-only capture gives grey levels by the same path. The Python reference pipeline writes no colour.

@@ -145,7 +145,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | DEN-08 | DOC:17-66 | Fuse normals with depth into the TSDF | missing | none | none | |
 | DEN-09 | DOC:17-66 | 2D Gaussian splatting / `KHR_gaussian_splatting` | missing | `dense.py` `write_glb` writes POSITION/NORMAL/indices only | `test_host_gaps.py` (glb matches ply) | |
 | DEN-10 | DOC:3745-3792 Gate 4 | PLY and GLB mesh output | done | `dense.py:17` `write_ply`, `write_glb`; `points.ply`, `mesh.ply`, `mesh.glb` | `test_host_gaps.py` | |
-| DEN-11 | DOC:17-66 | Coloured or textured mesh | missing | `write_ply` takes V and F only (`dense.py:17`) | none | Parallax exports colour. |
+| DEN-11 | DOC:17-66 | Coloured or textured mesh | implemented (native core; vertex colour, no texture atlas) | Capture: Cb, Cr at one sample per 4 × 4 pixels after the Y plane (`FramePairer.java`, `native_capture.cpp`, header bytes 120–122, `docs/FORMAT.md`). Colour: `core/src/colour.cpp` (multi-view vertex colour with a mesh z-buffer), called from `reconstruct_dense` in `core/src/recon.cpp`. Export: `core/src/ply.cpp` (`red green blue`), `write_glb` in `core/src/export.cpp` (`COLOR_0`). The Python reference (`dense.py:17` `write_ply`) still takes V and F only. | `core/tests/test_colour.cpp` (synthetic checkerboard and occluding sphere, negative control `--no-visibility`, 1-thread hash pair), `python/tests/test_colour.py`, `test_capture_io.py` | Parallax exported coloured point clouds. Not yet scanned in colour on the phone. |
 | DEN-12 | DOC:88-377 sim3d gate | Surface accuracy and F-score against ground truth | done | `evaluate.py` (Umeyama at :14, surface metrics, `gate`) | twin e2e | Ground truth is synthetic. |
 | DEN-13 | DOC:3745-3792 Gate 4 | On-device reconstruction | missing | none; recon is host Python plus native lib | none | 800-1375 s per twin run on a workstation. |
 | DEN-14 | DOC:3745-3792 Gate 4 | Caliper-verified watertight mesh from a real scan | missing | none | none | Needs hardware plus a reference object. |
@@ -257,7 +257,7 @@ Source: READMEs, `docs/plan.md`, `docs/handoff-2026-11-15.md` and unit docs of t
 | parallax | Metric scale from `LENS_POSE_TRANSLATION` or a printed ArUco marker | POS-11, CAL-07 | partial | printed marker implemented (POS-11); a measured wide-tele baseline (ChArUco, not `LENS_POSE_TRANSLATION`) gives the reconstruction scale on rooted SM-N950F stereo captures |
 | parallax | Gravity-up export | POS-05 | done | `scale.py:308` |
 | parallax | COLMAP export | POS-10 | missing | none |
-| parallax | Coloured point cloud export | DEN-11 | missing | none |
+| parallax | Coloured point cloud export | DEN-11 | implemented (native core) | `points.ply` and `mesh.ply` with `red green blue` |
 | parallax | Adapt processing profile to RAM and cores (full / balanced / light) | CAP-22 | missing | none |
 | parallax | CI fails any build that adds INTERNET | PRV-01 | done | `android.yml:38-48` |
 | parallax | CI thresholds were 10 to 40 times looser than README claims (plan finding) | POS-07, FRM-11 | partial | gates are fixed in `docs/UNITS.md`; one run fails t_d at 0.609 ms against 0.5 |

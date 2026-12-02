@@ -27,7 +27,9 @@ const char* const kFrameSchemaText =
     "f32 fx @60; f32 fy @64; f32 cx @68; f32 cy @72; f32 ois_shift_x_px @76; f32 ois_shift_y_px @80\n"
     "u16 width @84; u16 height @86; u32 row_stride @88; u32 pixel_format @92 (1=Y8); u32 flags @96\n"
     "u32 payload_bytes @100; f32 gyro_norm_rad_s @104; u32 timestamp_source @108 (0=unknown,1=realtime)\n"
-    "i64 t_arrival_ns @112; u8[8] reserved @120\n";
+    "i64 t_arrival_ns @112; u8 chroma_format @120 (0=none,1=CbCr8 interleaved after the Y plane)\n"
+    "u8 chroma_subsample @121; u8 colour_encoding @122 (0=unknown,1=JFIF,2=BT.601 limited,3=BT.709 limited,"
+    "4=BT.709 full); u8[5] reserved @123\n";
 
 const char* const kSensorSchemaText =
     "# holoscan_core.SensorEventV1: little-endian, 40 bytes\n"
@@ -61,6 +63,9 @@ void encode_frame_header(const FrameHeaderV1& h, uint8_t out[kFrameHeaderBytes])
     put<float>(out, 104, h.gyro_norm_rad_s);
     put<uint32_t>(out, 108, h.timestamp_source);
     put<int64_t>(out, 112, h.t_arrival_ns);
+    put<uint8_t>(out, 120, h.chroma_format);
+    put<uint8_t>(out, 121, h.chroma_subsample);
+    put<uint8_t>(out, 122, h.colour_encoding);
 }
 
 bool decode_frame_header(const uint8_t* in, size_t n, FrameHeaderV1* h) {
@@ -90,7 +95,29 @@ bool decode_frame_header(const uint8_t* in, size_t n, FrameHeaderV1* h) {
     h->gyro_norm_rad_s = get<float>(in, 104);
     h->timestamp_source = get<uint32_t>(in, 108);
     h->t_arrival_ns = get<int64_t>(in, 112);
+    h->chroma_format = get<uint8_t>(in, 120);
+    h->chroma_subsample = get<uint8_t>(in, 121);
+    h->colour_encoding = get<uint8_t>(in, 122);
     return true;
+}
+
+size_t chroma_bytes(int width, int height, int s) {
+    if (s <= 0 || width <= 0 || height <= 0) return 0;
+    return 2 * static_cast<size_t>((width + s - 1) / s) * static_cast<size_t>((height + s - 1) / s);
+}
+
+ChromaPlane chroma_plane(const FrameHeaderV1& h, const uint8_t* payload) {
+    ChromaPlane c;
+    if (!payload || h.pixel_format != kPixY8 || h.chroma_format != kChromaCbCr8 || h.chroma_subsample == 0) return c;
+    const size_t y_bytes = static_cast<size_t>(h.row_stride) * h.height;
+    const int s = h.chroma_subsample;
+    if (y_bytes + chroma_bytes(h.width, h.height, s) > h.payload_bytes) return c;
+    c.cbcr = payload + y_bytes;
+    c.w = (h.width + s - 1) / s;
+    c.h = (h.height + s - 1) / s;
+    c.sub = s;
+    c.encoding = h.colour_encoding;
+    return c;
 }
 
 void encode_sensor_event(const SensorEventV1& e, uint8_t out[kSensorEventBytes]) {
