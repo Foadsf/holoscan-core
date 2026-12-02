@@ -493,7 +493,7 @@ bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why) {
 }
 
 bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_depths, bool inject_error,
-                       VkSweepSelftest* result) {
+                       VkSweepSelftest* result, bool check_census_handover) {
   if (result) *result = VkSweepSelftest{};
   std::string err;
   std::unique_ptr<VkSweep> vk = VkSweep::create(&err);
@@ -518,10 +518,11 @@ bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_dep
   t0 = std::chrono::steady_clock::now();
   const int ng = vk->run(ref.rpv(), srcs, 2, p, dg.data(), &err);
   const double gpu_wall_ms = ms_since(t0), gpu_ms = vk->last_gpu_ms();
-  // The same sweep with the census codes handed in (RowPoseView::census, as the dense stage does) must give the
-  // same depth map, bit for bit.
+  // Optionally, the same sweep with the census codes handed in (RowPoseView::census, as the dense stage does) must
+  // give the same depth map, bit for bit. Off in the app's self-test: on a software rasteriser every GPU sweep is
+  // slow, and the app runs this at two sizes.
   bool handover_same = true;
-  if (ng >= 0) {
+  if (check_census_handover && ng >= 0) {
     const size_t npx = static_cast<size_t>(width) * height;
     std::vector<uint32_t> codes(3 * npx);
     RowPoseView rc = ref.rpv(), sc[2] = {srcs[0], srcs[1]};

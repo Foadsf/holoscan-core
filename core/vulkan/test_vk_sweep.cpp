@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Parity of the Vulkan plane sweep + SGM (VkSweep) against holoscan_core::plane_sweep_sgm on synthetic rolling-
-// shutter views of a slanted plane, over several sizes and label counts (odd counts exercise the packed halves).
+// shutter views of a slanted plane, over several sizes and label counts (odd counts exercise the packed halves). Each
+// case also sweeps again with the census codes handed in (RowPoseView::census) and requires the same depth map.
 // Exit codes: 0 pass, 1 parity failure, 77 no Vulkan device (ctest SKIP_RETURN_CODE).
 // --inject-error scales the CPU oracle by 3 %; the run must then fail (negative control).
 // --selftest prints the JSON the Android app consumes for the default size.
@@ -70,7 +71,7 @@ int main(int argc, char** argv) {
   int failed = 0;
   for (const Case& c : cases) {
     std::string json;
-    const bool ok = holoscan_core::vk_sweep_selftest(&json, c.w, c.h, c.d, inject);
+    const bool ok = holoscan_core::vk_sweep_selftest(&json, c.w, c.h, c.d, inject, nullptr, true);
     std::printf("%s %dx%dx%d %s\n", ok ? "ok  " : "FAIL", c.w, c.h, c.d, json.c_str());
     if (json.find("\"available\":false") != std::string::npos) {
       std::printf("SKIP: no usable Vulkan device\n");
