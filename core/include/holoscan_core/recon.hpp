@@ -28,6 +28,8 @@ struct ReconOptions {
     // costs O(frames + keyframes^3) instead of O(frames^3)) and carry the linear initialisation. false: the direct
     // dense solves.
     bool pose_keyframes = true;
+    // false: the linear initialisation runs on every frame even when keyframes precondition the solves.
+    bool keyframe_init = true;
     KeyframeOptions keyframes;
     // false: a pose estimate that fails check_pose() is still returned (its failures become warnings).
     bool pose_check = true;

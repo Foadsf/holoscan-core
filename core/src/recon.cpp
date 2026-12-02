@@ -469,7 +469,11 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     LinearInitInfo li;
     DensifyInfo dens;
     bool keyed = false;
-    if (!kf.empty()) {
+    if (!kf.empty() && !opt.keyframe_init) {
+        kf_mask.assign(n, 0);
+        for (int f : kf) kf_mask[f] = 1;
+        emit(log, fmt("keyframes: %zu of %d frames (solver only)", kf.size(), n));
+    } else if (!kf.empty()) {
         const FrameTiming tm_kf = keyframe_timing(tm, kf);
         SfmResult sk, full;
         sk.tracks = keyframe_tracks(tr, kf, n);
