@@ -102,6 +102,8 @@ int main(int argc, char** argv) {
             opt.heading_inject_yaw_deg_s = std::atof(argv[++i]);
         } else if (a == "--heading-inject-step" && i + 1 < argc) {  // negative control: field step, uT
             opt.heading_inject_step_uT = std::atof(argv[++i]);
+        } else if (a == "--heading-consistency" && i + 1 < argc) {  // diagnostics: open the vision-consistency gate
+            opt.heading_max_consistency = std::atof(argv[++i]);
         } else if (a == "--accel" && i + 1 < argc) {
             opt.accel = argv[++i];
         } else if (a == "--gpu" || a == "--gpu-only") {

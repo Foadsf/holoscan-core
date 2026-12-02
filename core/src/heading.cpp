@@ -131,7 +131,14 @@ bool heading_prior(const GyroIntegrator& g, const HeadingSamples& hs, const V3& 
         int rm = 0, rd = 0, rh = 0;
         for (int round = 0; round < 3; ++round) {
             if (!fit_hard_iron(&resid)) {
-                fit->gate = "rejected: the hard-iron fit is singular";
+                if (decide) {
+                    fit->rej_magnitude = static_cast<double>(rm) / N;
+                    fit->rej_dip = static_cast<double>(rd) / N;
+                    fit->rej_horizontal = static_cast<double>(rh) / N;
+                }
+                const int left = static_cast<int>(std::count(ok.begin(), ok.end(), 1));
+                fit->gate = left < 10 ? "rejected: fewer than 10 samples pass the magnitude, dip and horizontal gates"
+                                      : "rejected: the hard-iron fit is singular";
                 return false;
             }
             for (int i = 0; i < N; ++i) {

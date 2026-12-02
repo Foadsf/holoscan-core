@@ -740,7 +740,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         vo.readout = out->readout_prior_ms > 0 ? opt.readout : "off";
         vo.readout_prior_sigma = opt.readout_prior_sigma;
         vo.heading_mode = opt.heading;
-        vo.heading = hsamp.empty() ? nullptr : &hsamp;
+        vo.heading = &hsamp;  // empty when off or when the capture has no samples of the source
+        vo.heading_gate.max_consistency = opt.heading_max_consistency;
         const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
                                          [&](const std::string& s) { emit(log, s); }, cancel);
         if (cancelled(cancel)) {

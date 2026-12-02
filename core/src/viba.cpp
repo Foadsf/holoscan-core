@@ -125,8 +125,9 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     const bool hd = (opt.heading_mode == "report" || opt.heading_mode == "auto") && opt.heading &&
                     !opt.heading->empty();
     HeadingFit hf;
-    hf.mode = hd ? opt.heading_mode : "off";
+    hf.mode = opt.heading_mode == "report" || opt.heading_mode == "auto" ? opt.heading_mode : "off";
     if (opt.heading) hf.source = opt.heading->source;
+    if (hf.mode != "off" && !hd) hf.gate = "rejected: the capture has no samples of the source";
     HeadingState hst;
     HeadingPrior hp;
     bool h_on = false, h_reverted = false;
