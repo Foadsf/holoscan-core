@@ -2,12 +2,14 @@
 #include <cstring>
 
 #include "holoscan_core/dense.hpp"
+#include "parallel.hpp"
 
 namespace holoscan_core {
 
 void census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
     std::memset(out, 0, sizeof(uint32_t) * static_cast<size_t>(w) * static_cast<size_t>(h));
-    for (int y = 2; y < h - 2; ++y) {
+    parallel_for(h - 4, [&](int yi) {  // rows are independent: the codes do not depend on the thread count
+        const int y = yi + 2;
         for (int x = 2; x < w - 2; ++x) {
             const uint8_t c = img[y * stride + x];
             uint32_t bits = 0;
@@ -22,7 +24,7 @@ void census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
             }
             out[y * w + x] = bits;
         }
-    }
+    }, 8);
 }
 
 }  // namespace holoscan_core
