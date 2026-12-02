@@ -14,8 +14,8 @@ import java.util.Map;
 
 /**
  * Pairs each YUV image with its capture result by SENSOR_TIMESTAMP (they arrive in either order), builds the
- * FrameV1 header and hands the Y plane to the native writer queue. Runs on the camera handler thread and never
- * blocks on the writer.
+ * FrameV1 header and hands the Y plane and the two chroma planes to the native writer queue (which stores the
+ * chroma at one sample per 4 x 4 pixels). Runs on the camera handler thread and never blocks on the writer.
  */
 final class FramePairer implements ImageReader.OnImageAvailableListener {
     private static final int MAX_PENDING_IMAGES = 4;
@@ -201,14 +201,39 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
                 }
             }
             if (!recording) return;
-            Image.Plane y = img.getPlanes()[0];
+            Image.Plane[] planes = img.getPlanes();
+            Image.Plane y = planes[0];
+            // YUV_420_888: planes 1 and 2 are Cb and Cr at half resolution with one shared row and pixel stride
+            Image.Plane u = planes.length >= 3 ? planes[1] : null, v = planes.length >= 3 ? planes[2] : null;
             FrameHeader h = header(r, img.getTimestamp());
+            h.colourEncoding = colourEncoding(img);
             offered++;
             NativeCapture.offerFrame(h.encode(), y.getBuffer(), width, height, y.getRowStride(),
-                    y.getPixelStride(), h.tArrivalNs);
+                    y.getPixelStride(), u == null ? null : u.getBuffer(), v == null ? null : v.getBuffer(),
+                    u == null ? 0 : u.getRowStride(), u == null ? 0 : u.getPixelStride(), h.tArrivalNs);
         } finally {
             img.close();
         }
+    }
+
+    /**
+     * YCbCr matrix and range of the image. Camera2 delivers YUV_420_888 as JFIF (BT.601, full range) unless a
+     * dataspace says otherwise; Image.getDataSpace() exists from API 33, so older devices record the default.
+     */
+    private static int colourEncoding(Image img) {
+        if (Build.VERSION.SDK_INT < 33) return FrameHeader.ENC_JFIF;
+        return encodingOfDataSpace(img.getDataSpace());
+    }
+
+    @android.annotation.TargetApi(33)
+    private static int encodingOfDataSpace(int ds) {
+        if (ds == android.hardware.DataSpace.DATASPACE_UNKNOWN) return FrameHeader.ENC_JFIF;
+        boolean limited = android.hardware.DataSpace.getRange(ds) == android.hardware.DataSpace.RANGE_LIMITED;
+        if (android.hardware.DataSpace.getStandard(ds) == android.hardware.DataSpace.STANDARD_BT709) {
+            return limited ? FrameHeader.ENC_BT709_LIMITED : FrameHeader.ENC_BT709_FULL;
+        }
+        // BT.601 (625 or 525 lines) and anything else: the BT.601 matrix, which is also JFIF's
+        return limited ? FrameHeader.ENC_BT601_LIMITED : FrameHeader.ENC_JFIF;
     }
 
     /** Every step-th luma pixel (absolute reads, the buffer position is untouched), rotated by the sensor orientation. */

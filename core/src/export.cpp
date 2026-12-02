@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 
+#include "holoscan_core/colour.hpp"
 #include "holoscan_core/json.hpp"
 #include "holoscan_core/recon.hpp"
 
@@ -73,21 +74,43 @@ bool write_glb(const std::string& path, const Mesh& m) {
             mn[d] = std::min(mn[d], m.vertices[3 * i + d]);
             mx[d] = std::max(mx[d], m.vertices[3 * i + d]);
         }
-    const size_t lp = 12 * nv, ln = 12 * nv, li = 12 * nf, lbin = lp + ln + li;
-    char buf[1024];
+    // COLOR_0 is linear RGB (glTF 2.0 3.7.2.1): the sRGB vertex colours are linearised into unsigned short normalized
+    // VEC4 (8 bytes, keeps the darks that 8-bit linear would band). Default material: dielectric, so viewers do not
+    // render the scan as bare metal (glTF's default metallicFactor is 1).
+    const bool col = m.colors.size() == 3 * nv;
+    const size_t lp = 12 * nv, ln = 12 * nv, lc = col ? 8 * nv : 0, li = 12 * nf, lbin = lp + ln + lc + li;
+    char buf[1536];
     std::snprintf(buf, sizeof buf,
                   "{\"asset\":{\"version\":\"2.0\",\"generator\":\"holoscan_core\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
-                  "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},"
-                  "\"indices\":2,\"mode\":4}]}],\"buffers\":[{\"byteLength\":%zu}],\"bufferViews\":["
+                  "\"nodes\":[{\"mesh\":0}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],"
+                  "\"metallicFactor\":0,\"roughnessFactor\":1},\"doubleSided\":true}],"
+                  "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1%s},"
+                  "\"indices\":2,\"material\":0,\"mode\":4}]}],\"buffers\":[{\"byteLength\":%zu}],\"bufferViews\":["
                   "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":%zu,\"target\":34962},"
                   "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34962},"
-                  "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}],\"accessors\":["
+                  "{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu,\"target\":34963}%s],\"accessors\":["
                   "{\"bufferView\":0,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\",\"min\":[%s,%s,%s],\"max\":[%s,%s,%s]},"
                   "{\"bufferView\":1,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\"},"
-                  "{\"bufferView\":2,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}]}",
-                  lbin, lp, lp, ln, lp + ln, li, nv, json_num(mn[0]).c_str(), json_num(mn[1]).c_str(),
-                  json_num(mn[2]).c_str(), json_num(mx[0]).c_str(), json_num(mx[1]).c_str(), json_num(mx[2]).c_str(), nv,
-                  3 * nf);
+                  "{\"bufferView\":2,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}%s]}",
+                  col ? ",\"COLOR_0\":3" : "", lbin, lp, lp, ln, lp + ln + lc, li,
+                  col ? (",{\"buffer\":0,\"byteOffset\":" + std::to_string(lp + ln) + ",\"byteLength\":" +
+                         std::to_string(lc) + ",\"target\":34962}").c_str()
+                      : "",
+                  nv, json_num(mn[0]).c_str(), json_num(mn[1]).c_str(), json_num(mn[2]).c_str(), json_num(mx[0]).c_str(),
+                  json_num(mx[1]).c_str(), json_num(mx[2]).c_str(), nv, 3 * nf,
+                  col ? (",{\"bufferView\":3,\"componentType\":5123,\"normalized\":true,\"count\":" + std::to_string(nv) +
+                         ",\"type\":\"VEC4\"}").c_str()
+                      : "");
+    std::vector<uint16_t> C;
+    if (col) {
+        uint16_t lut[256];
+        for (int k = 0; k < 256; ++k) lut[k] = static_cast<uint16_t>(std::lround(65535.0 * srgb_to_linear(k / 255.0)));
+        C.resize(4 * nv);
+        for (size_t i = 0; i < nv; ++i) {
+            for (int k = 0; k < 3; ++k) C[4 * i + k] = lut[m.colors[3 * i + k]];
+            C[4 * i + 3] = 65535;
+        }
+    }
     std::string js(buf);
     while (js.size() % 4) js.push_back(' ');
     const uint32_t total = static_cast<uint32_t>(12 + 8 + js.size() + 8 + lbin);
@@ -98,7 +121,7 @@ bool write_glb(const std::string& path, const Mesh& m) {
               std::fwrite(js.data(), 1, js.size(), f) == js.size() && u32(static_cast<uint32_t>(lbin)) &&
               u32(0x004E4942);
     ok = ok && std::fwrite(m.vertices.data(), 4, 3 * nv, f) == 3 * nv && std::fwrite(Nf.data(), 4, 3 * nv, f) == 3 * nv &&
-         std::fwrite(m.faces.data(), 4, 3 * nf, f) == 3 * nf;
+         std::fwrite(C.data(), 2, C.size(), f) == C.size() && std::fwrite(m.faces.data(), 4, 3 * nf, f) == 3 * nf;
     return std::fclose(f) == 0 && ok;
 }
 

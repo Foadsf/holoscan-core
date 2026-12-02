@@ -175,6 +175,9 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
         tsdf.integrate(views[r], depths[r], pixel_step=1, max_depth=3.0 * depth_med)
         pts.append(_backproject(views[r], depths[r], step=2))
     V, F = tsdf.extract(min_weight=2.0)
+    if len(F) == 0:  # as core/src/recon.cpp: no surface seen consistently by two keyframes is a failed scan
+        raise ValueError(f"dense: empty mesh: {kept_total} depths agree between the {len(refs)} keyframes "
+                         "(scan a textured object and move the phone around it)")
     points = np.concatenate(pts) if pts else np.zeros((0, 3))
     write_ply(out / "mesh.ply", V, F)
     glb = write_glb(out / "mesh.glb", V, F)

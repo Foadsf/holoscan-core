@@ -16,6 +16,7 @@
 
 #include <cstring>
 
+#include "holoscan_core/colour.hpp"
 #include "holoscan_core/marker.hpp"
 #include "holoscan_core/stereo.hpp"
 #include "parallel.hpp"
@@ -1199,8 +1200,40 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     }
     raw.clear();
     const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / pr.K.fx));
+    // Colour sources: the keyframes' raw frames (YCbCr when the capture carries chroma, else luma = grey), with
+    // exposure x ISO normalised to the median keyframe in linear light (AE may be unlocked; AWB is locked at capture).
+    std::vector<double> expo;
+    for (int r : refs) {
+        const FrameHeaderV1& h = cap.frames[r].header;
+        if (h.exposure_ns > 0 && h.iso > 0) expo.push_back(static_cast<double>(h.exposure_ns) * h.iso);
+    }
+    const double expo_ref = expo.empty() ? 0.0 : median(expo);
+    std::map<int, ColourSource> csrc;
+    int n_chroma = 0;
+    double gain_lo = 1.0, gain_hi = 1.0;
+    uint8_t col_enc = kEncUnknown;
+    for (int r : refs) {
+        const CaptureFrame& fr = cap.frames[r];
+        ColourSource s;
+        s.view = views[r]->v;
+        s.K = &pr.K;
+        s.luma = fr.pixels;
+        s.luma_stride = static_cast<int>(fr.header.row_stride);
+        s.chroma = fr.chroma;
+        const double e = static_cast<double>(fr.header.exposure_ns) * fr.header.iso;
+        s.gain = expo_ref > 0 && e > 0 ? expo_ref / e : 1.0;
+        s.weight = pr.blur_px.empty() ? 1.0 : 1.0 / (1.0 + pr.blur_px[r] * pr.blur_px[r]);
+        gain_lo = std::min(gain_lo, s.gain);
+        gain_hi = std::max(gain_hi, s.gain);
+        if (fr.chroma.cbcr) {
+            ++n_chroma;
+            col_enc = fr.chroma.encoding;
+        }
+        csrc.emplace(r, s);
+    }
     TsdfVolume tsdf(vox, 4.0 * vox);
     std::vector<float> pts;
+    std::vector<uint8_t> pts_rgb;
     for (size_t j = 0; j < refs.size(); ++j) {
         if (cancelled(cancel)) {
             *error = "cancelled";
@@ -1210,6 +1243,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         const RowPoseView& v = views[refs[j]]->v;
         const std::vector<float>& d = depths[refs[j]];
         tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med));
+        const ColourSource& cs = csrc.at(refs[j]);
         for (int row = 0; row < v.height; row += 2)
             for (int u = 0; u < v.width; u += 2) {
                 const double z = d[static_cast<size_t>(row) * v.width + u];
@@ -1219,11 +1253,41 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                 const double* C = v.C + 3 * row;
                 for (int a = 0; a < 3; ++a)
                     pts.push_back(static_cast<float>(R[3 * a] * xc[0] + R[3 * a + 1] * xc[1] + R[3 * a + 2] * xc[2] + C[a]));
+                float rgb[3] = {0.2140f, 0.2140f, 0.2140f};  // mid grey (sRGB 128) where the raw frame has no sample
+                sample_linear_rgb(cs, u, row, rgb);
+                for (int a = 0; a < 3; ++a)
+                    pts_rgb.push_back(static_cast<uint8_t>(std::lround(255.0 * linear_to_srgb(rgb[a]))));
             }
     }
     report(progress, "fusion", 1.0);
     report(progress, "mesh", 0.0);
     Mesh mesh = tsdf.extract(2.0f);
+    if (mesh.faces.empty()) {  // no surface seen consistently by two keyframes: a failed scan, not an empty result
+        *error = fmt("dense: empty mesh: %lld depths agree between the %zu keyframes (scan a textured object and "
+                     "move the phone around it)", kept_total, refs.size());
+        return false;
+    }
+    report(progress, "mesh", 0.5);
+    // Keyframes are 4 % of the depth apart, so neighbours see nearly the same surface: colour from at most
+    // kMaxColourViews of them, the sharpest of each run of consecutive keyframes (cost is vertices x views).
+    constexpr size_t kMaxColourViews = 32;
+    std::vector<ColourSource> cviews;
+    const size_t n_buckets = std::min(refs.size(), kMaxColourViews);
+    for (size_t b = 0; b < n_buckets; ++b) {
+        size_t best = b * refs.size() / n_buckets;
+        for (size_t j = best + 1; j < (b + 1) * refs.size() / n_buckets; ++j)
+            if (!pr.blur_px.empty() && pr.blur_px[refs[j]] < pr.blur_px[refs[best]]) best = j;
+        cviews.push_back(csrc.at(refs[best]));
+    }
+    ColourOptions copt;
+    copt.voxel = vox;
+    ColourStats cst;
+    colour_mesh(&mesh, cviews, copt, &cst);
+    const char* col_source = n_chroma == 0 ? "luma" : (n_chroma == static_cast<int>(refs.size()) ? "chroma" : "mixed");
+    emit(log, fmt("colour: %s from %d of %zu keyframes (%s), %zu of %zu vertices seen, %zu filled from neighbours "
+                  "(unseen: %zu out of frame, %zu grazing, %zu occluded), %.0f ms (z-buffers %.0f ms)",
+                  col_source, cst.views, refs.size(), colour_encoding_name(col_enc), cst.coloured, cst.vertices,
+                  cst.filled, cst.unseen_out_of_frame, cst.unseen_grazing, cst.unseen_occluded, cst.ms, cst.raster_ms));
     report(progress, "export", 0.0);
     if (!write_ply_mesh(join(out_dir, "mesh.ply").c_str(), mesh)) {
         *error = "cannot write mesh.ply";
@@ -1235,7 +1299,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         return false;
     }
     const size_t npts = pts.size() / 3;
-    if (!write_ply_points(join(out_dir, "points.ply").c_str(), pts.data(), npts)) {
+    if (!write_ply_points(join(out_dir, "points.ply").c_str(), pts.data(), npts, pts_rgb.data())) {
         *error = "cannot write points.ply";
         return false;
     }
@@ -1281,7 +1345,17 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                   ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + ", \"depth_backend\": " +
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
-                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true}";
+                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
+                  ", \"colour\": {\"source\": " +
+                  json_quote(col_source) + ", \"encoding\": " +
+                  json_quote(n_chroma ? colour_encoding_name(col_enc) : "none") + ", \"keyframes\": " +
+                  std::to_string(cst.views) + ", \"keyframes_with_chroma\": " + std::to_string(n_chroma) +
+                  ", \"vertices_seen\": " + std::to_string(cst.coloured) + ", \"vertices_filled\": " +
+                  std::to_string(cst.filled) + ", \"vertices_uncoloured\": " + std::to_string(cst.uncoloured) +
+                  ", \"unseen\": {\"out_of_frame\": " + std::to_string(cst.unseen_out_of_frame) + ", \"grazing\": " +
+                  std::to_string(cst.unseen_grazing) + ", \"occluded\": " + std::to_string(cst.unseen_occluded) + "}" +
+                  ", \"exposure_gain\": [" + json_num(gain_lo) + ", " + json_num(gain_hi) + "], \"ms\": " +
+                  json_num(cst.ms) + "}}";
     if (mesh_out) *mesh_out = std::move(mesh);
     return true;
 }

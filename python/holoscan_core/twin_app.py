@@ -32,8 +32,9 @@ from typing import Any
 import numpy as np
 
 from . import PACKAGE, __version__
-from .capture import (FLAG_AE_LOCKED, FLAG_AF_LOCKED, TS_REALTIME, TS_UNKNOWN, TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED,
-                      CaptureWriter, FrameHeader, SensorEvent)
+from .capture import (CHROMA_CBCR8, CHROMA_SUBSAMPLE, ENC_JFIF, FLAG_AE_LOCKED, FLAG_AF_LOCKED, TS_REALTIME, TS_UNKNOWN,
+                      TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED, CaptureWriter, FrameHeader, SensorEvent,
+                      rgb_to_y_cbcr)
 from .geom import center_crop
 
 try:  # sim3d is only present where the twin runs; importing this module elsewhere must still work
@@ -146,8 +147,12 @@ def _render_one(cfg, cam, renderer, i: int, t: float):
     fr = renderer.render_camera_stream(cam, np.array([t]), OisOscillator(OisSpec(enabled=False), dt=0.001))[0]
     rgb = apply_cmos_and_optics(fr.rgb_linear.reshape(cam.height, cam.width, 3), cam, cfg.faults,
                                 cfg.master_seed, i)
-    gray = np.clip(np.round(rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114), 0, 255)
-    return float(fr.t_true_s), gray.astype(np.uint8), fr.depth_m
+    # like the app: the Y plane plus Cb, Cr at one sample per 4 x 4 pixels (JFIF; the luma is the grey the twin
+    # always wrote, 0.299 R + 0.587 G + 0.114 B)
+    gray, cbcr = rgb_to_y_cbcr(rgb)
+    # every 4th pixel's rendered colour goes to the ground truth (visible_rgb), never into the capture
+    rgb_gt = np.clip(np.round(rgb[::4, ::4]), 0, 255).astype(np.uint8)
+    return float(fr.t_true_s), gray, fr.depth_m, cbcr, rgb_gt
 
 
 def _worker_init(p: dict[str, Any]) -> None:
@@ -170,7 +175,7 @@ def render_workers(p: dict[str, Any], n_frames: int) -> int:
 
 
 def render_scan(p: dict[str, Any], stop=lambda: False):
-    """Render frames and IMU. Returns (cam, frames [(t_true_s, gray, depth)], imu dict, traj, mesh)."""
+    """Render frames and IMU. Returns (cam, frames [(t_true_s, gray, depth, cbcr, rgb_gt)], imu dict, traj, mesh)."""
     from sim3d.sensors import synthesize_imu
 
     cfg, cam, traj, mesh, renderer = build_sim(p)
@@ -210,12 +215,15 @@ def ground_truth(p, cam, frames, imu, traj, mesh, to_boot) -> dict[str, np.ndarr
     for k, t in enumerate(t_s):
         R[k], P[k] = traj.camera_pose(float(t), cam, None)
     # visible surface: back-project every 4th depth pixel of every frame with its row pose
-    pts = []
+    pts, cols = [], []
     h, w = cam.height, cam.width
     vv, uu = np.mgrid[0:h:4, 0:w:4]
-    for t_true, _g, depth in frames:
+    for fr in frames:
+        t_true, depth = fr[0], fr[2]
         d = depth.reshape(h, w)[vv, uu]
         ok = d > 0
+        if len(fr) > 4:  # rendered colour of the same pixels, in the order the points are appended (row-major)
+            cols.append(fr[4][ok])
         rows = vv[ok]
         x = (uu[ok] + 0.5 - cam.cx) / cam.fx * d[ok]
         y = (vv[ok] + 0.5 - cam.cy) / cam.fy * d[ok]
@@ -224,10 +232,13 @@ def ground_truth(p, cam, frames, imu, traj, mesh, to_boot) -> dict[str, np.ndarr
             m = rows == r
             pts.append(np.stack([x[m], y[m], d[ok][m]], 1) @ Rr.T + pr)
     from sim3d.math_se3 import GRAVITY_W
-    return {"t_ns": to_boot(t_s), "R_wc": R, "p_wc": P, "visible_points": np.concatenate(pts).astype(np.float32),
-            "mesh_vertices": mesh.vertices.astype(np.float32), "mesh_faces": mesh.faces.astype(np.int32),
-            "gravity_w": np.asarray(GRAVITY_W, dtype=np.float64), "t_d_s": np.float64(p["t_d_s"]),
-            "K_opencv": np.array([cam.fx, cam.fy, cam.cx - 0.5, cam.cy - 0.5]), "R_dc": R_DC_BACK_90}
+    gt = {"t_ns": to_boot(t_s), "R_wc": R, "p_wc": P, "visible_points": np.concatenate(pts).astype(np.float32),
+          "mesh_vertices": mesh.vertices.astype(np.float32), "mesh_faces": mesh.faces.astype(np.int32),
+          "gravity_w": np.asarray(GRAVITY_W, dtype=np.float64), "t_d_s": np.float64(p["t_d_s"]),
+          "K_opencv": np.array([cam.fx, cam.fy, cam.cx - 0.5, cam.cy - 0.5]), "R_dc": R_DC_BACK_90}
+    if cols and len(cols) == len(frames):
+        gt["visible_rgb"] = np.concatenate(cols).astype(np.uint8)  # sRGB codes, one row per visible point
+    return gt
 
 
 def header_gyro_norms(t_sensor_ns: np.ndarray, window_ns: int, t_gyro_ns: np.ndarray, gyro: np.ndarray,
@@ -270,15 +281,20 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
     t_sens = to_boot(np.array([f[0] for f in frames]) - p["exposure_s"] / 2 - p["t_d_s"] - lead_s)
     # the twin's uncalibrated gyro reports a zero bias estimate (values[3:6]), so the correction is zero
     gnorm = header_gyro_norms(t_sens, exp_ns + ro_ns, t_ns, gyro_d, np.zeros(3))
-    for i, (t_true, gray, _d) in enumerate(frames):
+    for i, fr in enumerate(frames):
+        gray = fr[1]
+        cbcr = fr[3] if len(fr) > 3 else None  # (t_true, gray, depth) frames stay luma-only
         t_sensor = int(t_sens[i])
         hd = FrameHeader(t_sensor_ns=t_sensor, exposure_ns=exp_ns, frame_duration_ns=int(1e9 / p["fps"]),
                          rolling_shutter_skew_ns=ro_ns, frame_number=i, iso=100, focus_distance_diopters=4.0,
                          focal_length_mm=4.3, width=cam.width, height=cam.height, row_stride=cam.width,
-                         payload_bytes=cam.width * cam.height, flags=FLAG_AE_LOCKED | FLAG_AF_LOCKED,
+                         payload_bytes=cam.width * cam.height + (0 if cbcr is None else cbcr.size),
+                         flags=FLAG_AE_LOCKED | FLAG_AF_LOCKED,
                          gyro_norm_rad_s=float(gnorm[i]), timestamp_source=TS_REALTIME if ts_known else TS_UNKNOWN,
                          t_arrival_ns=t_sensor + exp_ns + ro_ns + 30_000_000)
-        msgs.append((hd.t_arrival_ns, 0, (hd, gray.tobytes())))
+        if cbcr is not None:
+            hd.chroma_format, hd.chroma_subsample, hd.colour_encoding = CHROMA_CBCR8, CHROMA_SUBSAMPLE, ENC_JFIF
+        msgs.append((hd.t_arrival_ns, 0, (hd, gray.tobytes() + (b"" if cbcr is None else cbcr.tobytes()))))
     for k in range(len(t_ns)):
         msgs.append((int(t_ns[k]) + 2_000_000, 1, SensorEvent(int(t_ns[k]), TYPE_GYROSCOPE_UNCALIBRATED, 3,
                                                               (*gyro_d[k], 0.0, 0.0, 0.0))))

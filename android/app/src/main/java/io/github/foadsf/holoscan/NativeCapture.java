@@ -19,9 +19,19 @@ final class NativeCapture {
     static native boolean open(String path, String cameraId, String deviceJson, String sessionJson,
                                long createNs, String runId, int payloadBytes, int frameSlots, int sensorCapacity);
 
-    /** Copies the Y plane into a queue slot and returns at once; false = dropped. Never blocks. */
+    /**
+     * Copies the Y plane into a queue slot and returns at once; false = dropped. Never blocks. With the image's U and
+     * V planes (direct buffers of YUV_420_888, or null) the frame also stores colour: Cb, Cr averaged over 4 x 4 luma
+     * pixels after the Y plane, and the stored header's payload_bytes / chroma fields are set to match.
+     */
     static native boolean offerFrame(byte[] header128, ByteBuffer plane, int width, int height, int rowStride,
-                                     int pixelStride, long arrivalNs);
+                                     int pixelStride, ByteBuffer uPlane, ByteBuffer vPlane, int uvRowStride,
+                                     int uvPixelStride, long arrivalNs);
+
+    /** Largest payload of a width x height frame: the Y plane plus Cb, Cr at one sample per 4 x 4 pixels. */
+    static int payloadBytes(int width, int height) {
+        return width * height + 2 * ((width + 3) / 4) * ((height + 3) / 4);
+    }
 
     /** Starts the NDK sensor thread; returns a JSON description of the chosen sensors. */
     static native String startImu(String packageName);
