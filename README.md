@@ -38,7 +38,7 @@ holoscan-core inspect scan_demo.mcap
 holoscan-core recon scan_demo.mcap -o out            # add --profile profiles/<phone>.json if the phone has no intrinsics
 ```
 
-`out/` then holds `trajectory.tum`, `recon.json`, `points.ply`, `mesh.ply` and `mesh.glb`.
+`out/` then holds `trajectory.tum`, `recon.json`, `points.ply`, `mesh.ply`, `mesh.glb` and `mesh.stl` (binary STL in millimetres, for slicers and CAD; [docs/FORMAT.md](docs/FORMAT.md)).
 
 In the app, the scanner HUD (a WebView over the camera preview) shows live gyro rate, predicted motion blur, exposure, ISO and frame count, waits for the phone to be held steady before recording, and shows a result card (gates, blurry frames, thermal state) when the scan ends. On devices whose WebView is missing or older than Chromium 49 the app falls back to a plain native screen.
 

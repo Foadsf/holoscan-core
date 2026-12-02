@@ -171,6 +171,7 @@ final class ReconRunner implements NativeCapture.ReconListener {
                 Report.put(done, "status", "ok");
                 Report.put(done, "mesh_url", "bridge:" + outDir.getName() + "/mesh.glb");
                 Report.put(done, "ply_url", "bridge:" + outDir.getName() + "/mesh.ply");
+                Report.put(done, "stl_url", "bridge:" + outDir.getName() + "/mesh.stl");
                 Report.put(done, "metrics", metrics(r, seconds));
                 Report.put(done, "recon", r);
                 JSONArray w = r.optJSONArray("warnings");

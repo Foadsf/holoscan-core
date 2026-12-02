@@ -30,6 +30,32 @@ def write_ply(path: Path, V: np.ndarray, F: np.ndarray | None = None) -> None:
             f.write(rec.tobytes())
 
 
+STL_HEADER = b"holoscan_core mesh, binary STL, millimetres, z up"   # core recon.hpp kStlHeader
+STL_FACET = np.dtype([("n", "<f4", (3,)), ("v", "<f4", (3, 3)), ("attr", "<u2")])  # 50 bytes, packed
+
+
+def write_stl(path: Path, V: np.ndarray, F: np.ndarray) -> None:
+    """Binary STL, one facet per face in face order, coordinates in millimetres (V in metres), z up. Header: STL_HEADER
+    padded with spaces to 80 bytes (never "solid...", which readers take for ASCII STL), then the uint32 facet count.
+    Normals: unit, from the winding; zero for a zero-area facet. Same bytes as the core's write_stl."""
+    P = (np.asarray(V, np.float32).astype(np.float64) * 1000.0).astype(np.float32)
+    F = np.asarray(F, np.int64).reshape(-1, 3)
+    tri = P[F]                                                             # (n, 3, 3) float32 mm
+    t = tri.astype(np.float64)
+    a, b = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    n = np.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1], a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2],
+                  a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], 1)
+    ln = np.sqrt(n[:, 0] * n[:, 0] + n[:, 1] * n[:, 1] + n[:, 2] * n[:, 2])
+    ok = (ln > 0) & np.isfinite(ln)
+    n[ok] /= ln[ok, None]
+    n[~ok] = 0.0
+    rec = np.zeros(len(F), STL_FACET)
+    rec["n"], rec["v"] = n, tri
+    with open(path, "wb") as f:
+        f.write(STL_HEADER.ljust(80, b" ") + struct.pack("<I", len(F)))
+        f.write(rec.tobytes())
+
+
 def pinhole_image(pr, cap, i: int) -> np.ndarray:
     """Frame i in the ideal pinhole geometry of pr.intr (lens distortion removed; no-op without distortion)."""
     return pr.intr.undistort_image(cap.frames[i].image)
@@ -155,12 +181,13 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
     points = np.concatenate(pts) if pts else np.zeros((0, 3))
     write_ply(out / "mesh.ply", V, F)
     glb = write_glb(out / "mesh.glb", V, F)
+    write_stl(out / "mesh.stl", V, F)
     write_ply(out / "points.ply", points)
     log(f"dense: {kept_total} consistent depths, {len(points)} points, mesh {len(V)} vertices / {len(F)} faces, "
         f"voxel {vox * 1e3:.1f} mm")
     return {"keyframes": refs, "voxel_m": vox, "n_points": int(len(points)), "mesh_vertices": int(len(V)),
             "mesh_faces": int(len(F)), "consistent_depths": int(kept_total), "median_depth_m": depth_med,
-            "mesh_glb": glb, "keyframe_blur_px": _blur_summary(pr, refs)}
+            "mesh_glb": glb, "mesh_stl": True, "keyframe_blur_px": _blur_summary(pr, refs)}
 
 
 def _blur_summary(pr, refs: list[int]) -> dict | None:

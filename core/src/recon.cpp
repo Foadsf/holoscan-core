@@ -1319,6 +1319,10 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         return false;
     }
     const bool glb = write_glb(join(out_dir, "mesh.glb"), mesh);
+    if (!write_stl(join(out_dir, "mesh.stl"), mesh)) {
+        *error = "cannot write mesh.stl";
+        return false;
+    }
     const size_t npts = pts.size() / 3;
     if (!write_ply_points(join(out_dir, "points.ply").c_str(), pts.data(), npts, pts_rgb.data())) {
         *error = "cannot write points.ply";
@@ -1366,7 +1370,8 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                   ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + ", \"depth_backend\": " +
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
-                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"colour\": {\"source\": " +
+                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
+                  ", \"colour\": {\"source\": " +
                   json_quote(col_source) + ", \"encoding\": " +
                   json_quote(n_chroma ? colour_encoding_name(col_enc) : "none") + ", \"keyframes\": " +
                   std::to_string(cst.views) + ", \"keyframes_with_chroma\": " + std::to_string(n_chroma) +
