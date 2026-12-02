@@ -193,12 +193,19 @@ def focus_hold_rule(calibration: Any) -> str:
 
 
 def focus_controls(model: str | None, camera: str, diopters: float, calibration: Any = None,
-                   profiles_dir: Path = PROFILES_DIR) -> dict[str, Any]:
+                   profiles_dir: Path = PROFILES_DIR, stereo_bridge: bool = False) -> dict[str, Any]:
     """controls.focus of session.json as the app's ScanRunner.focus(): focus held manually at ``diopters`` (judged by
     ``focus_hold_rule(calibration)``), and how far that is from the focus the bundled profile's intrinsics were
-    measured at (``cameras.<id>.focus_diopters``)."""
-    f: dict[str, Any] = {"mode": "manual", "held": True, "af_diopters": round(diopters, 4),
-                         "diopters": round(diopters, 4), "hold_rule": focus_hold_rule(calibration)}
+    measured at (``cameras.<id>.focus_diopters``). ``stereo_bridge``: the stream is the wide | tele stereo bridge,
+    which echoes the requested focus and AF mode without applying them, so the hold is unverified (the twin itself
+    always records mono)."""
+    f: dict[str, Any] = {"mode": "unverified" if stereo_bridge else "manual", "held": not stereo_bridge,
+                         "af_diopters": round(diopters, 4), "diopters": round(diopters, 4),
+                         "hold_rule": focus_hold_rule(calibration)}
+    if stereo_bridge:
+        f["requested_mode"] = "manual"
+        f["note"] = ("the wide | tele stereo bridge reports the requested focus and AF mode back without applying "
+                     "them: whether focus held is not known")
 
     def path(name: str) -> Path:
         return profiles_dir / (re.sub(r"[^a-z0-9._-]", "_", name.lower()) + ".json")
@@ -212,7 +219,7 @@ def focus_controls(model: str | None, camera: str, diopters: float, calibration:
     k: dict[str, Any] = {"profile": name.lower(), "focus_diopters": cal,
                          "delta_diopters": round(diopters - cal, 3)}
     if abs(diopters - cal) > FOCUS_WARN_DIOPTERS:
-        k["warning"] = (f"focus held at {diopters:.2f} D but the {name.lower()} intrinsics were measured at "
+        k["warning"] = (f"focus {'near' if stereo_bridge else 'held'} at {diopters:.2f} D but the {name.lower()} intrinsics were measured at "
                         f"{cal:.2f} D: the focal length may differ from the profile")
     f["calibration"] = k
     return f

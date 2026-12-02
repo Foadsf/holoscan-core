@@ -608,12 +608,21 @@ final class ScanRunner {
     /** controls.focus of session.json: how focus is held, and how far from the profile's calibration focus. */
     private JSONObject focus(CameraCapture cam, String id) {
         JSONObject f = new JSONObject();
-        Report.put(f, "mode", cam.focusMode);
-        Report.put(f, "held", cam.focusHeld);
+        // a wide | tele stereo stream: the bridge echoes the requested focus and AF off without applying them, so
+        // its results cannot show that focus held (mode "unverified", held false; the frames' bit 2 stays clear)
+        boolean bridge = cam.pairer().focusUnverified();
+        Report.put(f, "mode", bridge ? "unverified" : cam.focusMode);
+        Report.put(f, "held", FocusHold.reportedHeld(cam.focusHeld, bridge));
+        if (bridge) Report.put(f, "requested_mode", cam.focusMode);
         Report.put(f, "af_diopters", finite(cam.afFocusDiopters));
         Report.put(f, "diopters", finite(cam.focusDiopters));
         Report.put(f, "hold_rule", cam.focusRule == null ? JSONObject.NULL : (Object) cam.focusRule);
-        if (cam.focusNote != null) Report.put(f, "note", cam.focusNote);
+        if (bridge) {
+            Report.put(f, "note", "the wide | tele stereo bridge reports the requested focus and AF mode back without "
+                    + "applying them: whether focus held is not known");
+        } else if (cam.focusNote != null) {
+            Report.put(f, "note", cam.focusNote);
+        }
         String name = ReconRunner.defaultProfileName(ctx);
         String prof = ReconRunner.bundledProfile(ctx, name);
         double cal = Double.NaN;
@@ -628,13 +637,14 @@ final class ScanRunner {
         JSONObject k = new JSONObject();
         Report.put(k, "profile", name.toLowerCase(java.util.Locale.US));
         Report.put(k, "focus_diopters", cal);
-        double d = cam.focusHeld ? cam.focusDiopters : cam.afFocusDiopters;
+        boolean held = FocusHold.reportedHeld(cam.focusHeld, bridge);
+        double d = held ? cam.focusDiopters : cam.afFocusDiopters;
         if (!Double.isNaN(d)) {
             Report.put(k, "delta_diopters", Math.round((d - cal) * 1000) / 1000.0);
             if (Math.abs(d - cal) > FOCUS_WARN_DIOPTERS) {
                 Report.put(k, "warning", String.format(java.util.Locale.US, "focus %s at %.2f D but the %s intrinsics "
                         + "were measured at %.2f D: the focal length may differ from the profile",
-                        cam.focusHeld ? "held" : "near", d, name.toLowerCase(java.util.Locale.US), cal));
+                        held ? "held" : "near", d, name.toLowerCase(java.util.Locale.US), cal));
             }
         }
         Report.put(f, "calibration", k);

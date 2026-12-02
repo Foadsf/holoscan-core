@@ -45,4 +45,18 @@ public class FocusHoldTest {
         assertFalse(FocusHold.held(r, OFF, MOVING, 3.6f, 3.6f));
         assertFalse(FocusHold.held(r, AUTO, STATIONARY, 3.6f, 3.6f));
     }
+
+    @Test
+    public void stereoBridgeNeverReportsAHeldFocus() {
+        // flag bits (docs/FORMAT.md): 1 AE locked, 2 focus held, 3 OIS on; literal, as above
+        final int ae = 1 << 1, focus = 1 << 2, ois = 1 << 3;
+        // the bridge echoes AF off and the requested distance: bit 2 is cleared, the other bits stay
+        assertEquals(ae | ois, FocusHold.frameFlags(ae | focus | ois, true));
+        assertEquals(0, FocusHold.frameFlags(focus, true));
+        assertFalse(FocusHold.reportedHeld(true, true));
+        // negative controls: a mono stream keeps what its results showed
+        assertEquals(ae | focus | ois, FocusHold.frameFlags(ae | focus | ois, false));
+        assertTrue(FocusHold.reportedHeld(true, false));
+        assertFalse(FocusHold.reportedHeld(false, false));
+    }
 }

@@ -126,6 +126,14 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         return stereoHeaders >= 3 && 2 * stereoHeaders >= stereoChecked;
     }
 
+    /**
+     * True once a frame carried the stereo pair header: the stream comes from the wide | tele bridge, whose capture
+     * results echo the requested focus and AF mode without applying them, so a held focus cannot be confirmed.
+     */
+    boolean focusUnverified() {
+        return stereoHeaders > 0;
+    }
+
     // android-instruments' stereo shim header (core/src/stereo.cpp decode_stereo_header): "ISTR", version 1, ...,
     // half width / height at bytes 56 / 58, FNV-1a of bytes 0-59 at byte 60; little-endian
     private static final int STEREO_MAGIC = 0x52545349, STEREO_VERSION = 1, STEREO_HEADER_BYTES = 64;
@@ -340,7 +348,9 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         float bp = blurPx(h.gyroNormRadS, h.exposureNs);
         if (!Float.isNaN(bp) && bp > BLUR_PX_LIMIT) blurryFrames++;
         if (oisCapable) ois(h, r);
-        h.flags |= flags(r);
+        // the wide | tele stereo bridge echoes the requested AF mode and focus without applying them, so "focus
+        // cannot move" is not known on its frames: bit 2 stays clear (docs/FORMAT.md)
+        h.flags = FocusHold.frameFlags(h.flags | flags(r), focusUnverified());
         return h;
     }
 

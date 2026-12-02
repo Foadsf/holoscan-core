@@ -41,4 +41,17 @@ final class FocusHold {
         if (RULE_DISTANCE.equals(rule)) return !moving && Math.abs(reported - requested) <= TOL_DIOPTERS;
         return lensState != null && !moving;
     }
+
+    /**
+     * A frame's header flags on a stream whose capture results cannot show focus (the wide | tele stereo bridge
+     * echoes the requested AF mode and focus without applying them): bit 2 "focus held" is cleared, other bits kept.
+     */
+    static int frameFlags(int flags, boolean focusUnverified) {
+        return focusUnverified ? flags & ~FrameHeader.FLAG_AF_LOCKED : flags;
+    }
+
+    /** Whether controls.focus reports the hold: never on such a stream, else what the capture results showed. */
+    static boolean reportedHeld(boolean held, boolean focusUnverified) {
+        return held && !focusUnverified;
+    }
 }
