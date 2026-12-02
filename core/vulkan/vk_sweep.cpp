@@ -241,10 +241,15 @@ struct VkSweep::Impl : VkBase {
         !ensure(kSum, vol, false, err) || !ensure(kDepth, px * 4, true, err))
       return -1;
     if (!bound) bind_all();
-    // census codes, reference first
+    // census codes, reference first: copied when the views carry them (computed ahead, while the previous sweep
+    // ran on the GPU), else computed here
     uint32_t* cp = static_cast<uint32_t*>(b[kCensus].map);
-    census5x5(ref.image, w, h, ref.stride, cp);
-    for (int s = 0; s < ns; ++s) census5x5(src[s].image, w, h, src[s].stride, cp + px * (s + 1));
+    for (int v = 0; v <= ns; ++v) {
+      const RowPoseView& rv = v == 0 ? ref : src[v - 1];
+      uint32_t* dst = cp + px * v;
+      if (rv.census) std::memcpy(dst, rv.census, static_cast<size_t>(px) * sizeof(uint32_t));
+      else census5x5(rv.image, w, h, rv.stride, dst);
+    }
     // row poses, centres relative to the reference's middle row (fp32)
     const double* O = ref.C + 3 * (h / 2);
     float* pp = static_cast<float*>(b[kPoses].map);

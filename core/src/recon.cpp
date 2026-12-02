@@ -1288,7 +1288,8 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     }
 
     // Depth, consistency filter and fusion as a pipeline. The main thread drives the sweep (the GPU when opt.sweep
-    // is set); a serial CPU lane prepares keyframe j + 1 (undistorted views, texture mask) while keyframe j sweeps,
+    // is set); a serial CPU lane prepares keyframe j + 1 (undistorted views, census codes, texture mask) while
+    // keyframe j sweeps,
     // and filters and fuses keyframe j - 2 once j's raw depths exist (each map is checked against its two
     // neighbours on either side). Every step gets the inputs it had in the serial order and the lane runs its
     // tasks in that order (TSDF updates included), so the output is the serial one; HOLOSCAN_CORE_OVERLAP=0 runs
@@ -1297,6 +1298,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         std::shared_ptr<ViewData> ref;
         std::vector<std::shared_ptr<ViewData>> src;
         std::vector<uint8_t> tex;
+        std::vector<uint32_t> census;  // census5x5 of the reference, then of each source
         double lo = 0, hi = 0;
         ColourSource cs;
     };
@@ -1327,6 +1329,12 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         P.ref = view(r);
         for (int k : sources[r]) P.src.push_back(view(k));
         const RowPoseView& rv = P.ref->v;
+        const size_t px = static_cast<size_t>(rv.width) * rv.height;
+        P.census.resize(px * (1 + P.src.size()));
+        for (size_t v = 0; v <= P.src.size(); ++v) {
+            const RowPoseView& cv = v == 0 ? rv : P.src[v - 1]->v;
+            census5x5(cv.image, cv.width, cv.height, cv.stride, P.census.data() + px * v);
+        }
         P.tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
         double med;
         depth_range(pr, r, &P.lo, &med, &P.hi);
@@ -1385,12 +1393,17 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         prepared_f[j].wait();
         if (j + 1 < nr) post_prepare(j + 1);
         Prep& P = preps[j];
+        RowPoseView rv = P.ref->v;
+        const size_t npx = static_cast<size_t>(rv.width) * rv.height;
+        rv.census = P.census.data();
         std::vector<RowPoseView> srcs;
-        for (const auto& s : P.src) srcs.push_back(s->v);
+        for (const auto& s : P.src) {
+            srcs.push_back(s->v);
+            srcs.back().census = P.census.data() + npx * srcs.size();
+        }
         SweepParams spj = sp;
         spj.depth_min = P.lo;
         spj.depth_max = P.hi;
-        const RowPoseView& rv = P.ref->v;
         std::vector<float> d(static_cast<size_t>(rv.width) * rv.height, 0.0f);
         const auto t_sw = std::chrono::steady_clock::now();
         int got = -1;
@@ -1403,6 +1416,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         }
         sweep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw).count();
         P.src.clear();
+        std::vector<uint32_t>().swap(P.census);
         lane.post([&, j, dj = std::move(d)]() mutable {
             Prep& Q = preps[j];
             for (size_t p = 0; p < dj.size(); ++p)

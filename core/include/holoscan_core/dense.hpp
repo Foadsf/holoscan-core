@@ -29,6 +29,9 @@ struct RowPoseView {
     int stride = 0;
     const double* R = nullptr;  // height * 9
     const double* C = nullptr;  // height * 3
+    // Optional: census5x5(image) (width * height codes), computed ahead so that a sweep need not compute it; a
+    // sweep computes the codes of a view without them. It must equal what census5x5 gives for image.
+    const uint32_t* census = nullptr;
 };
 
 // Projects world point X into view v, solving for the row whose pose sees it (fixed-point iterations

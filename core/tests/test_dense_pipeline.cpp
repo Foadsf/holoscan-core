@@ -5,6 +5,7 @@
 //     bytes as the serial schedule (HOLOSCAN_CORE_OVERLAP=0). The scene has 12 keyframes, so the consistency
 //     filter's +-2 window and the lens remap are exercised; an "accelerated" sweep (the CPU sweep behind a short
 //     wait, as a GPU would block) takes most maps and declines every third, which then runs on the CPU fallback.
+//     The census codes the lane computes ahead (RowPoseView::census) must be census5x5 of each view.
 // --digest NAME writes the overlapped run's export bytes to <dir>/dense_pipeline_NAME.bin; --compare A B requires two
 // such files to be identical (ctest runs NAME under 1 and 3 workers: results may not depend on the thread count).
 // --quantise16: the oracle of 1 quantises to 1/16 px instead of OpenCV's 1/32, so it must differ (negative control).
@@ -117,7 +118,8 @@ std::string read_file(const std::filesystem::path& p) {
 }
 
 // the export bytes of one run, or "" when it failed
-std::string run(const Scene& s, bool overlap, const std::filesystem::path& dir, int* accel, int* cpu, int* keyframes) {
+std::string run(const Scene& s, bool overlap, const std::filesystem::path& dir, int* accel, int* cpu, int* keyframes,
+                int* census_bad) {
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);
@@ -125,7 +127,15 @@ std::string run(const Scene& s, bool overlap, const std::filesystem::path& dir, 
     ReconOptions opt;
     opt.num_depths = 48;
     int calls = 0;
-    opt.sweep = [&calls](const RowPoseView& r, const RowPoseView* src, int ns, const SweepParams& p, float* d) {
+    *census_bad = 0;
+    opt.sweep = [&calls, census_bad](const RowPoseView& r, const RowPoseView* src, int ns, const SweepParams& p,
+                                      float* d) {
+        for (int v = 0; v <= ns; ++v) {  // the codes handed over must be census5x5 of the view
+            const RowPoseView& rv = v == 0 ? r : src[v - 1];
+            std::vector<uint32_t> want(static_cast<size_t>(rv.width) * rv.height);
+            census5x5(rv.image, rv.width, rv.height, rv.stride, want.data());
+            if (!rv.census || !std::equal(want.begin(), want.end(), rv.census)) ++*census_bad;
+        }
         if (calls++ % 3 == 2) return -1;  // declined: this map runs on the CPU fallback
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
         return plane_sweep_sgm(r, src, ns, p, d);
@@ -195,9 +205,11 @@ int main(int argc, char** argv) {
     // 2. overlapped vs serial schedule
     Scene s;
     make_scene(&s);
-    int acc_o = 0, cpu_o = 0, kf_o = 0, acc_s = 0, cpu_s = 0, kf_s = 0;
-    const std::string over = run(s, true, base / "dense_pipeline_overlap", &acc_o, &cpu_o, &kf_o);
-    const std::string ser = run(s, false, base / "dense_pipeline_serial", &acc_s, &cpu_s, &kf_s);
+    int acc_o = 0, cpu_o = 0, kf_o = 0, bad_o = 0, acc_s = 0, cpu_s = 0, kf_s = 0, bad_s = 0;
+    const std::string over = run(s, true, base / "dense_pipeline_overlap", &acc_o, &cpu_o, &kf_o, &bad_o);
+    const std::string ser = run(s, false, base / "dense_pipeline_serial", &acc_s, &cpu_s, &kf_s, &bad_s);
+    std::printf("  census handed to the sweep: %d / %d views wrong or missing (overlapped / serial)\n", bad_o, bad_s);
+    CHECK(bad_o == 0 && bad_s == 0);
     std::printf("  overlapped: %zu bytes, %d keyframes (%d accelerated, %d CPU); serial: %zu bytes; %s\n",
                 over.size(), kf_o, acc_o, cpu_o, ser.size(), !over.empty() && over == ser ? "identical" : "DIFFERENT");
     CHECK(!over.empty());
