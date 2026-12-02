@@ -64,6 +64,7 @@ using SweepFn = std::function<int(const RowPoseView&, const RowPoseView*, int, c
 struct CoarseToFineParams {
     int levels = 3;            // 1 = full resolution only (the texture-gated sweep); 3 adds 1/2 and 1/4
     float level_tol = 0.02f;   // a coarse depth must agree with the finer depths around it within this (relative)
+    double texture_n_sigma = 3.0;  // texture mask at every level (texture_mask n_sigma)
 };
 struct CoarseToFineStats {
     long long px_level[4] = {0, 0, 0, 0};  // depths taken from each level (0 = full resolution)

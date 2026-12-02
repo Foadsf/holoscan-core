@@ -99,7 +99,7 @@ int depth_coarse_to_fine(const RowPoseView& ref, const RowPoseView* sources, int
     st.maps_accel += accel;
     st.maps_cpu += !accel;
     {
-        const std::vector<uint8_t> tex = texture_mask(ref.image, W, H, ref.stride);
+        const std::vector<uint8_t> tex = texture_mask(ref.image, W, H, ref.stride, 5, cp.texture_n_sigma);
         for (size_t i = 0; i < N; ++i)
             if (!tex[i]) fine[i] = 0.f;
     }
@@ -118,7 +118,7 @@ int depth_coarse_to_fine(const RowPoseView& ref, const RowPoseView* sources, int
         run_sweep(sweep, cr, cs.data(), num_sources, p, dc.data(), &accel);
         st.maps_accel += accel;
         st.maps_cpu += !accel;
-        const std::vector<uint8_t> tex = texture_mask(cr.image, w, h, cr.stride);
+        const std::vector<uint8_t> tex = texture_mask(cr.image, w, h, cr.stride, 5, cp.texture_n_sigma);
         // a coarse depth is usable where it is textured at its own scale and agrees with the finer depths in its
         // 3x3 neighbourhood (in full-resolution pixels), if there are any: at a depth edge the coarse depth blends
         // both sides and the finer ones disagree with it
