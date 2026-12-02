@@ -19,14 +19,14 @@ Caveat on twin evidence: it is a simulator (640x480 render, no specular, ideal m
 
 ## Status counts
 
-134 requirement rows: **done 59, partial 25, missing 38, deviation 12.**
+134 requirement rows: **done 60, partial 24, missing 38, deviation 12.**
 
-"done" is implementation only. Of the 59, nine have verification "none": CAP-05, CAP-09, CAP-12, FUS-01, UIX-06, UIX-07, UIX-11, PKG-05, PKG-06. Many more are verified only by the local twin e2e (not in CI) or by an emulator that exercises flow, not quality. No row is verified on a physical phone.
+"done" is implementation only. Of the 60, nine have verification "none": CAP-05, CAP-09, CAP-12, FUS-01, UIX-06, UIX-07, UIX-11, PKG-05, PKG-06. Many more are verified only by the local twin e2e (not in CI) or by an emulator that exercises flow, not quality. No row is verified on a physical phone.
 
 | Area | done | partial | missing | deviation |
 |---|---|---|---|---|
 | CAP capture/edge | 10 | 5 | 5 | 3 |
-| FUS fusion/timing | 9 | 1 | 7 | 1 |
+| FUS fusion/timing | 10 | 0 | 7 | 1 |
 | CAL calibration | 2 | 3 | 3 | 1 |
 | POS pose/SfM | 6 | 1 | 4 | 0 |
 | DEN dense/output | 6 | 1 | 5 | 2 |
@@ -94,7 +94,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | FUS-10 | DOC:17-66 | Metric scale from IMU | done | `python/holoscan_core/scale.py:175` `estimate_scale`, refined in VI-BA | `test_scale.py` (noise density, survives noise, exact); twin scale error 0.76 / 0.79 / 3.05 % | |
 | FUS-11 | DOC:17-66, Lean `RollingShutter.lean` | Rolling-shutter-aware projection in BA | done | `core/src/geometry.cpp:9,17` (`backproject_rs`, `project_rs`); `python/holoscan_core/sfm.py` | `test_ba.py::test_visual_jacobian`; twin e2e | Row-pose model. Skew from header or profile fallback (`pipeline.py:104`). |
 | FUS-12 | DOC:17-66 | Intra-frame motion during readout | done | `scale.py:238` `IntraFrameMotion` | `test_scale.py` (intra-frame motion) | |
-| FUS-13 | DOC:17-66 | Online self-calibration of readout time | partial | offline, from a ChArUco target: `python -m holoscan_core.rs_calib` (readout, t_d, gyro bias and gain); the recon still takes the header skew or the profile (`pipeline.py:104`) | `test_rs_calib.py` (24 and 32 ms recovered, negative control); rsclose1 on the phone: 27.08 ms (even/odd 25.86 / 26.65), now 26.5 ms in `sm-n950f-stereo.json`; ChArUco scale stcal4 −6.37 → −1.03 %, stcal5 −2.70 → −1.31 % | Not estimated online during a scan. It needs the board to fill about half the rows: at 27 % coverage the readout trades against t_d. |
+| FUS-13 | DOC:17-66 | Online self-calibration of readout time | done | online: a readout factor in the native VI-BA (`core/src/viba.cpp`, `sfm.cpp` `RsProblem`), prior from header or profile, freed by an observability and prior-consistency gate (`ReadoutGate`, `holoscan_recon --readout`); offline reference: `python -m holoscan_core.rs_calib` (readout, t_d, gyro bias and gain) | `test_readout` (15 ms recovered from an 18 ms prior at 0.4 rad/s; held at 0.004 rad/s and against a contradicting 4 % prior; analytic Jacobian; negative control); `test_rs_calib.py`; recorded phone scans on a Kaggle host, online against rs_calib: rsclose1 27.57 / 27.08 ms, rsclose0 32.47 / 31.72, rsclose720 24.22 / 24.18; ChArUco scale with `auto`: stcal4 −0.94 % (held), stcal5 −1.27 → −1.18 % (freed) | Native recon only (the Python pipeline still takes the prior). Observable on a close board turned during readout; on hand-held stcal scans the gate holds it, so a wrong prior (32 ms on stcal4, −6.37 %) is not corrected online. A freed estimate is not a calibration: stcal5 freed at 31.7 ms against 27.08. |
 | FUS-14 | DOC:17-66 | Online OIS state estimation | missing | none | none | Ties to CAP-06. |
 | FUS-15 | DOC:17-66 | Focus-breathing / focal length versus focus distance model | missing | focus distance is recorded per frame, never used | none | |
 | FUS-16 | DOC:17-66 | Real-time sliding-window VIO at 30-60 Hz | deviation | `pipeline.py:122-183` is a batch solve | twin e2e (800-1375 s) | Split-phase design assumed an online front end; batch only here. |
@@ -304,7 +304,7 @@ Each is a missing or partial row. Size: S under 2 days, M under 2 weeks, L over 
 4. **CAP-14 / DEN-07 / DEN-08: flash photometric stereo has no capture path, no robust solver and no fusion.** The library function and Lean proofs exist, but nothing feeds or consumes them. Size: L.
 5. **DEN-13 / CMP-02: reconstruction runs only on the host and Vulkan covers only the census kernel.** A scan cannot become a mesh on the phone; Gate 4 and the "no cloud, local" promise depend on this. Size: L.
 6. **FUS-16 / FUS-17 / FUS-18: no real-time or windowed VIO, no loop closure.** The pipeline is a batch solve taking minutes to tens of minutes; live feedback and drift control are not possible. Size: L.
-7. **CAL-05 / CAL-04: no on-repo calibration tool and the measured profile fails its own check.** Intrinsics from the profile have a principal point uncertain by a few pixels, and the readout time is not estimated online (FUS-13). Size: M.
+7. **CAL-05 / CAL-04: no on-repo calibration tool and the measured profile fails its own check.** Intrinsics from the profile have a principal point uncertain by a few pixels, and the readout time is estimated online only when a scan makes it observable (FUS-13). Size: M.
 8. **CAP-04 / FUS-15: exposure is AE-locked rather than manual, and focus is neither locked in distance nor modelled.** Sister repo data shows AF reporting errors of 0.8 diopter on the Note8, which silently moves intrinsics. Size: S to M.
 9. **CAP-10 / CAP-21: live keyframe selection and thermal control exist only as unused library code or logged status.** Both are small to wire in (`GyroBlurGate`, `KeyframeSelector` are tested already). Size: S.
 10. **FUS-02 / FUS-04: no IMU DirectChannel, no magnetometer or barometer.** DirectChannel gives sustained high-rate gyro timing; mag/baro would help heading and height drift. Size: M.
