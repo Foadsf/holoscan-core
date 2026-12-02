@@ -34,7 +34,7 @@ jobs:
             "build-tools;$BUILD_TOOLS" "platforms;android-37.0"
       - name: Build debug and release (debug-key signed) APKs
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug assembleRelease
+        run: ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest
       - name: Manifest checks (package, SDK levels, ABIs, no INTERNET)
         run: |
           AAPT2="$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2"

@@ -144,12 +144,22 @@ def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
                         {"type": TYPE_ACCELEROMETER, "name": "twin accelerometer", "rate_hz": p["imu_rate_hz"]}]}
 
 
-def focus_controls(model: str | None, camera: str, diopters: float,
+def focus_hold_rule(calibration: Any) -> str:
+    """FocusHold.rule() in the app: judge the hold by the reported distance only where LENS_FOCUS_DISTANCE is in
+    diopters (LENS_INFO_FOCUS_DISTANCE_CALIBRATION APPROXIMATE = 1 or CALIBRATED = 2, as int or name), else by the
+    lens state (UNCALIBRATED or not reported)."""
+    if isinstance(calibration, str):
+        return "distance" if calibration.upper() in ("APPROXIMATE", "CALIBRATED") else "lens_state"
+    return "distance" if calibration in (1, 2) else "lens_state"
+
+
+def focus_controls(model: str | None, camera: str, diopters: float, calibration: Any = None,
                    profiles_dir: Path = PROFILES_DIR) -> dict[str, Any]:
-    """controls.focus of session.json as the app's ScanRunner.focus(): focus held manually at ``diopters``, and how
-    far that is from the focus the bundled profile's intrinsics were measured at (``cameras.<id>.focus_diopters``)."""
+    """controls.focus of session.json as the app's ScanRunner.focus(): focus held manually at ``diopters`` (judged by
+    ``focus_hold_rule(calibration)``), and how far that is from the focus the bundled profile's intrinsics were
+    measured at (``cameras.<id>.focus_diopters``)."""
     f: dict[str, Any] = {"mode": "manual", "held": True, "af_diopters": round(diopters, 4),
-                         "diopters": round(diopters, 4)}
+                         "diopters": round(diopters, 4), "hold_rule": focus_hold_rule(calibration)}
 
     def path(name: str) -> Path:
         return profiles_dir / (re.sub(r"[^a-z0-9._-]", "_", name.lower()) + ".json")
@@ -491,7 +501,9 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                    "controls": {"ae_lock": True, "af_lock": True, "awb_lock": True, "ois": "off",
                                 "noise_reduction": "off", "edge": "off",
                                 "exposure_ns": int(p["exposure_s"] * 1e9), "iso": 100,
-                                "focus": focus_controls(dev.get("model"), p["camera"], TWIN_FOCUS_DIOPTERS)},
+                                "focus": focus_controls(
+                                    dev.get("model"), p["camera"], TWIN_FOCUS_DIOPTERS,
+                                    dev["cameras"][p["camera"]].get("focus_distance_calibration"))},
                    "preview": False, "thermal_status": None}
         fcal = session["controls"]["focus"].get("calibration") or {}
         warnings = [fcal["warning"]] if "warning" in fcal else []

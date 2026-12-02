@@ -65,8 +65,8 @@ final class CameraCapture {
     float afFocusDiopters = Float.NaN, focusDiopters = Float.NaN;
     boolean focusHeld;
     String focusNote;
-    /** Reported focus within this of the requested one counts as held (the rule of the camera-0 calibration). */
-    static final float FOCUS_TOL_DIOPTERS = 0.05f;
+    /** FocusHold rule that judged the hold ("distance" or "lens_state"); null when no manual focus was requested. */
+    String focusRule;
 
     CameraCapture(CameraManager cm, String cameraId, int reqW, int reqH, int fps) throws CameraAccessException {
         this.cm = cm;
@@ -427,11 +427,12 @@ final class CameraCapture {
         if (!afLocked) focusNote = "AF did not report a lock: the lens is held where it was";
         Float min = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
         focusDiopters = Math.min(afFocusDiopters, min);
+        focusRule = FocusHold.rule(chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION));
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
         builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiopters);
         session.setRepeatingRequest(builder.build(), callback, handler);
-        // held = three consecutive results at the requested distance with AF off and the lens stationary
+        // held = three consecutive results that pass the FocusHold rule (distance where calibrated, else lens state)
         long t0 = System.nanoTime();
         int since = -1;
         while (elapsedMs(t0) < 1500) {
@@ -444,15 +445,14 @@ final class CameraCapture {
         focusMode = focusHeld ? "manual" : "manual_requested_not_seen";
         if (!focusHeld) {
             focusNote = "requested " + focusDiopters + " D with AF off; the HAL reports " + pairer.lastFocusDiopters
-                    + " D, AF mode " + pairer.lastAfMode + ", lens state " + pairer.lastLensState + " after 1.5 s";
+                    + " D, AF mode " + pairer.lastAfMode + ", lens state " + pairer.lastLensState + " after 1.5 s ("
+                    + focusRule + " rule)";
         }
     }
 
     private boolean focusSeen() {
-        Integer mode = pairer.lastAfMode, lens = pairer.lastLensState;
-        return mode != null && mode == CaptureRequest.CONTROL_AF_MODE_OFF
-                && Math.abs(pairer.lastFocusDiopters - focusDiopters) <= FOCUS_TOL_DIOPTERS
-                && (lens == null || lens == CaptureResult.LENS_STATE_STATIONARY);
+        return FocusHold.held(focusRule, pairer.lastAfMode, pairer.lastLensState, pairer.lastFocusDiopters,
+                focusDiopters);
     }
 
     /** The capture results report the manual exposure (within 2 %), so frames from here on use it. */

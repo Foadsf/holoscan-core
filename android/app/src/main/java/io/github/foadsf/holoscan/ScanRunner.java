@@ -510,6 +510,7 @@ final class ScanRunner {
         Report.put(f, "held", cam.focusHeld);
         Report.put(f, "af_diopters", finite(cam.afFocusDiopters));
         Report.put(f, "diopters", finite(cam.focusDiopters));
+        Report.put(f, "hold_rule", cam.focusRule == null ? JSONObject.NULL : (Object) cam.focusRule);
         if (cam.focusNote != null) Report.put(f, "note", cam.focusNote);
         String name = ReconRunner.defaultProfileName(ctx);
         String prof = ReconRunner.bundledProfile(ctx, name);

@@ -25,6 +25,16 @@ def test_far_focus_warns_and_threshold_is_exclusive():
     assert "warning" not in edge
 
 
+def test_hold_rule_follows_focus_distance_calibration():
+    # mirrors FocusHold.rule() (android/app/src/test/.../FocusHoldTest.java): distance only where it is in diopters
+    for cal, rule in ((0, "lens_state"), (1, "distance"), (2, "distance"), (None, "lens_state"),
+                      ("UNCALIBRATED", "lens_state"), ("APPROXIMATE", "distance"), ("CALIBRATED", "distance"),
+                      ("unknown", "lens_state")):
+        assert twin_app.focus_hold_rule(cal) == rule, cal
+    assert twin_app.focus_controls("SM-N950F", "0", 3.6, 0)["hold_rule"] == "lens_state"
+    assert twin_app.focus_controls("SM-N950F", "0", 3.6, 2)["hold_rule"] == "distance"
+
+
 def test_no_calibration_block_without_a_profile_focus(tmp_path):
     # negative controls: a camera the profile lacks, a model with no profile, a profile without focus_diopters
     assert "calibration" not in twin_app.focus_controls("SM-N950F", "2", 6.0)
