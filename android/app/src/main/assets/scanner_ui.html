@@ -625,7 +625,7 @@ html.demo #toast-container{top:34px}
     <p class="note" id="export-note" style="font-size:14px;margin:12px 0 2px">Pick a format. Android's share menu opens so you can save the file or send it to another app.</p>
     <button class="exp-card" data-export="glb"><span class="exp-ext">GLB</span><span class="exp-txt"><strong>3D model with colour</strong><span>Viewers, AR, Blender, the web</span></span></button>
     <button class="exp-card" data-export="stl"><span class="exp-ext">STL</span><span class="exp-txt"><strong>For 3D printing</strong><span>Slicers such as Cura or PrusaSlicer</span></span></button>
-    <button class="exp-card" data-export="ply"><span class="exp-ext">PLY</span><span class="exp-txt"><strong>Mesh with normals</strong><span>MeshLab, CloudCompare</span></span></button>
+    <button class="exp-card" data-export="ply"><span class="exp-ext">PLY</span><span class="exp-txt"><strong>Mesh with vertex colours</strong><span>MeshLab, CloudCompare</span></span></button>
     <details><summary>More formats</summary>
       <button class="exp-card" data-export="points_step"><span class="exp-ext">STEP</span><span class="exp-txt"><strong>Point cloud for CAD</strong><span>Reverse engineering in a CAD tool</span></span></button>
       <button class="exp-card" data-export="mcap"><span class="exp-ext">MCAP</span><span class="exp-txt"><strong>Raw scan</strong><span>Frames and IMU, for host reconstruction</span></span></button>
@@ -1632,7 +1632,9 @@ html.demo #toast-container{top:34px}
     if (at.NORMAL !== undefined) { m.nor = readAcc(json, bin, at.NORMAL); }
     if (at.COLOR_0 !== undefined) {
       var ca = json.accessors[at.COLOR_0], cn = ca.type === "VEC4" ? 4 : 3, cr = readAcc(json, bin, at.COLOR_0), c8 = new Uint8Array(n * 4), j, k;
-      for (j = 0; j < n; j++) { for (k = 0; k < 3; k++) { c8[j * 4 + k] = Math.round(clamp(cr[j * cn + k], 0, 1) * 255); } c8[j * 4 + 3] = cn === 4 ? Math.round(clamp(cr[j * cn + 3], 0, 1) * 255) : 255; }
+      /* glTF COLOR_0 is linear RGB; the shader writes display values, so encode to sRGB here */
+      var lin2s = function (x) { x = clamp(x, 0, 1); return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055; };
+      for (j = 0; j < n; j++) { for (k = 0; k < 3; k++) { c8[j * 4 + k] = Math.round(lin2s(cr[j * cn + k]) * 255); } c8[j * 4 + 3] = cn === 4 ? Math.round(clamp(cr[j * cn + 3], 0, 1) * 255) : 255; }
       m.col = c8;
     }
     if (at._CONFIDENCE !== undefined) { m.conf = readAcc(json, bin, at._CONFIDENCE); }

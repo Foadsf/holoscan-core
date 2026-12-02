@@ -5,7 +5,7 @@ holoscan-core splits scanning into a thin, portable capture step on the phone an
 ```
 phone (android/)                          host (python/ + core/)
 ┌──────────────────────────────┐          ┌───────────────────────────────────────────────────┐
-│ Camera2 YUV (Y plane) ──┐    │          │ capture.py   load MCAP, frames + IMU              │
+│ Camera2 YUV (Y, CbCr) ──┐    │          │ capture.py   load MCAP, frames + IMU              │
 │ NDK ASensorEventQueue ──┼─► bounded     │ tracks.py    KLT tracks, gyro-predicted           │
 │   gyro_uncal, accel     │   queues ──►  │ sfm.py       rolling-shutter SfM: gyro rotations, │
 │ CaptureResult metadata ─┘   writer      │              linear init + bundle adjustment      │
@@ -22,7 +22,7 @@ phone (android/)                          host (python/ + core/)
 | Path | Language | Role |
 |---|---|---|
 | `android/` | Java + C++ (NDK) | Capture app: Camera2 + IMU into MCAP. minSdk 21, targetSdk 35, ABIs arm64-v8a, armeabi-v7a, x86, x86_64, 16 KB page aligned, no INTERNET permission, no AndroidX or Play Services |
-| `core/` | C++17, C ABI | MCAP capture writer, frame/sensor encoding, Census 5×5, rolling-shutter-aware plane sweep, TSDF (voxel hash) with marching tetrahedra, PLY. Builds on Linux, Windows, macOS and the NDK; no dependencies |
+| `core/` | C++17, C ABI | MCAP capture writer, frame/sensor encoding, Census 5×5, rolling-shutter-aware plane sweep, TSDF (voxel hash) with marching tetrahedra, vertex colour from the keyframes, PLY and GLB. Builds on Linux, Windows, macOS and the NDK; no dependencies |
 | `core/vulkan/` | C++ + GLSL | Optional Vulkan compute backend loaded at runtime (no link-time Vulkan dependency): Census 5×5 (bit-exact) and the rolling-shutter plane sweep + 8-path SGM (fp32; ≥ 97 % of pixels within 1 % depth of the CPU). Parity tests with negative controls run in CI on Mesa lavapipe; the app re-checks parity on the phone before using the GPU, and does not use a software Vulkan device (SwiftShader on emulators) |
 | `python/holoscan_core/` | Python ≥ 3.10 | Capture I/O, pose estimation, scale, dense driver (ctypes to `core/`), evaluation, CLI, and the sim3d twin model of the app |
 | `lean/` | Lean 4 | Machine-checked algebra behind the pipeline (projection, rolling shutter, IMU preintegration, TSDF invariants); no Mathlib, axiom-audited in CI |

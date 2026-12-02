@@ -20,6 +20,22 @@ constexpr const char* kSensorSchemaName = "holoscan_core.SensorEventV1";
 // Pixel formats of the frame payload.
 enum PixelFormat : uint32_t { kPixY8 = 1 };
 
+// Optional chroma after the Y plane (header byte 120). Old files carry 0 there (the reserved bytes are zero).
+enum ChromaFormat : uint8_t {
+    kChromaNone = 0,
+    kChromaCbCr8 = 1,  // interleaved Cb, Cr bytes, ceil(w/s) x ceil(h/s) samples, s = chroma_subsample; rows compact
+};
+
+// How Y, Cb, Cr map to R'G'B' (header byte 122). Camera2 YUV_420_888 streams are JFIF unless a dataspace says
+// otherwise, so 0 (unknown) is decoded as JFIF.
+enum ColourEncoding : uint8_t {
+    kEncUnknown = 0,
+    kEncJfif = 1,          // BT.601 matrix, full range (Android DATASPACE_JFIF)
+    kEncBt601Limited = 2,  // BT.601 matrix, video range 16-235 / 16-240
+    kEncBt709Limited = 3,
+    kEncBt709Full = 4,
+};
+
 // FrameHeaderV1 flag bits.
 enum FrameFlags : uint32_t {
     kFlagTorch = 1u << 0,          // torch/flash was requested on for this frame
@@ -53,7 +69,21 @@ struct FrameHeaderV1 {
     float gyro_norm_rad_s = 0;          // |omega| at frame time when known, else NaN
     uint32_t timestamp_source = kTsUnknown;
     int64_t t_arrival_ns = 0;           // elapsedRealtimeNanos() when the image reached the app
+    uint8_t chroma_format = kChromaNone;  // chroma plane after the Y plane (ChromaFormat)
+    uint8_t chroma_subsample = 0;         // luma pixels per chroma sample along each axis
+    uint8_t colour_encoding = kEncUnknown;
 };
+
+// Chroma plane of a frame payload: interleaved Cb, Cr at w x h samples (row stride 2 w bytes), each covering
+// `sub` x `sub` luma pixels. Returns nullptr when the frame has none or the payload is too short for it.
+struct ChromaPlane {
+    const uint8_t* cbcr = nullptr;
+    int w = 0, h = 0, sub = 0;
+    uint8_t encoding = kEncUnknown;
+};
+ChromaPlane chroma_plane(const FrameHeaderV1& h, const uint8_t* payload);
+// Bytes of the CbCr plane a frame of this size carries at subsample s (0 when s is 0).
+size_t chroma_bytes(int width, int height, int s);
 
 constexpr size_t kFrameHeaderBytes = 128;
 constexpr uint32_t kFrameMagic = 0x46443353u;  // "S3DF" read as little-endian u32
