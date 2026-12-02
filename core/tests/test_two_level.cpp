@@ -4,7 +4,8 @@
 //  (2) pose_keyframes keeps the first and the last frame and respects the maximum gap;
 //  (3) one damped step of the VI problem solved by keyframe-preconditioned conjugate gradients equals the direct
 //      (Cholesky) step, and so do the diagonal entries of the inverse used for the scale's sigma;
-//  (4) the vision-only BA and the VI-BA give the same positions and scale with and without keyframes;
+//  (4) the vision-only BA and the VI-BA give the same positions and scale with and without keyframes, also with the
+//      rolling-shutter readout as a free unknown;
 //  (5) with the iteration capped so that no solve converges, every step falls back to factorisation and the results
 //      equal the direct ones;
 //  (6) check_pose passes the figures of a converged phone scan and fails those of a diverged one.
@@ -218,7 +219,7 @@ struct Solved {
     double s = 0, sigma_s = 0, rms = 0;
 };
 
-Solved solve(const Scene& S0, const std::vector<char>& mask, bool perturb) {
+Solved solve(const Scene& S0, const std::vector<char>& mask, bool perturb, const char* readout = "off") {
     Scene S = S0;
     const int n = S.tm.n();
     if (perturb)
@@ -238,6 +239,7 @@ Solved solve(const Scene& S0, const std::vector<char>& mask, bool perturb) {
     sc.s = 1.1 * kS * norm(S.sfm.positions[n - 1]) / std::max(norm(ba.positions[n - 1]), 1e-12);
     ViBaOptions vo;
     vo.keyframe = mask;
+    vo.readout = readout;
     IntraFrameMotion intra;
     CHECK(vi_bundle_adjust(S.K, S.g, S.tm, S.t_acc, S.acc, &ba, &sc, &intra, vo, nullptr));
     out.P_vi = ba.positions;
@@ -316,6 +318,15 @@ int main(int argc, char** argv) {
     CHECK(d_vi < 1e-5);
     CHECK(std::fabs(keyed.s / direct.s - 1.0) < 1e-5);
     CHECK(std::fabs(keyed.sigma_s / direct.sigma_s - 1.0) < 1e-3);
+
+    // With the rolling-shutter readout as a free unknown (online readout): one more global column in the coarse
+    // level, same answer.
+    const Solved direct_ro = solve(S, {}, false, "free"), keyed_ro = solve(S, mask, false, "free");
+    const double r_vi = worst(direct_ro.P_vi, keyed_ro.P_vi);
+    std::printf("readout free: VI-BA keyframes vs direct %.2e of the path's extent, s %.6f vs %.6f\n", r_vi,
+                keyed_ro.s / kS, direct_ro.s / kS);
+    CHECK(r_vi < 1e-5);
+    CHECK(std::fabs(keyed_ro.s / direct_ro.s - 1.0) < 1e-5);
 
     // The fallback: with the iteration capped at 3 no solve converges, so every step (and the inverse diagonal) is
     // solved by factorisation of the same reduced system.

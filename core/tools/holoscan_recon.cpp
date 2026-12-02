@@ -1,6 +1,6 @@
 // holoscan_recon: native reconstruction of a capture (same outputs as `python -m holoscan_core.cli recon`).
 // usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] [--vi-outer N]
-//                       [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
+//                       [--readout auto|fixed|free|off] [--readout-sigma REL] [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
 //                       [--marker-ids 0,3] [--marker-report-only]] [--quiet]
 // --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
 // --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
@@ -31,7 +31,8 @@ int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
-                     "[--all-frames] [--no-pose-check] [--vi-outer N] [--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
+                     "[--all-frames] [--no-pose-check] [--vi-outer N] [--readout auto|fixed|free|off] [--readout-sigma REL] "
+                     "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
                      "[--quiet]\n");
@@ -66,6 +67,18 @@ int main(int argc, char** argv) {
             opt.keyframes.max_gap_s = std::atof(argv[++i]);
         } else if (a == "--vi-outer" && i + 1 < argc) {
             opt.vi_outer = std::atoi(argv[++i]);
+        } else if (a == "--readout" && i + 1 < argc) {
+            opt.readout = argv[++i];
+            if (opt.readout != "auto" && opt.readout != "fixed" && opt.readout != "free" && opt.readout != "off") {
+                std::fprintf(stderr, "--readout: auto, fixed, free or off\n");
+                return 2;
+            }
+        } else if (a == "--readout-sigma" && i + 1 < argc) {
+            opt.readout_prior_sigma = std::atof(argv[++i]);
+            if (!(opt.readout_prior_sigma > 0)) {
+                std::fprintf(stderr, "--readout-sigma: a positive relative sigma\n");
+                return 2;
+            }
         } else if (a == "--accel" && i + 1 < argc) {
             opt.accel = argv[++i];
         } else if (a == "--gpu" || a == "--gpu-only") {

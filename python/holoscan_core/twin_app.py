@@ -327,14 +327,18 @@ def recon_done(summary: dict[str, Any], out_rel: str, seconds: float, error: str
                          "warnings": warnings + list(summary.get("warnings", []))}
     if ok:
         dense = summary.get("dense") or {}
+        metrics = {"frames": summary.get("frames"), "n_tracks": summary.get("n_tracks"),
+                   "reproj_rms_px": summary.get("reproj_rms_px"), "inlier_ratio": summary.get("inlier_ratio"),
+                   "scale": summary.get("scale"), "scale_sigma": summary.get("scale_sigma"),
+                   "t_d_ms": None if summary.get("t_d_s") is None else 1e3 * summary["t_d_s"]}
+        if "readout_ms" in summary:  # as ReconRunner.metrics: the readout the outputs use
+            metrics.update(readout_ms=summary.get("readout_ms"), readout_sigma_ms=summary.get("readout_sigma_ms"),
+                           readout_freed=bool(summary.get("readout_freed")))
+        metrics.update({"path_length_m": summary.get("path_length_m"), "vertices": dense.get("mesh_vertices"),
+                        "faces": dense.get("mesh_faces"), "points": dense.get("n_points"),
+                        "bbox_m": dense.get("bbox_m"), "seconds": seconds})
         d.update(mesh_url=f"bridge:{out_rel}/mesh.glb", ply_url=f"bridge:{out_rel}/mesh.ply", recon=summary,
-                 metrics={"frames": summary.get("frames"), "n_tracks": summary.get("n_tracks"),
-                          "reproj_rms_px": summary.get("reproj_rms_px"), "inlier_ratio": summary.get("inlier_ratio"),
-                          "scale": summary.get("scale"), "scale_sigma": summary.get("scale_sigma"),
-                          "t_d_ms": None if summary.get("t_d_s") is None else 1e3 * summary["t_d_s"],
-                          "path_length_m": summary.get("path_length_m"), "vertices": dense.get("mesh_vertices"),
-                          "faces": dense.get("mesh_faces"), "points": dense.get("n_points"),
-                          "bbox_m": dense.get("bbox_m"), "seconds": seconds})
+                 metrics=metrics)
     return d
 
 

@@ -1,10 +1,11 @@
 // holoscan-core (internal): the rolling-shutter bundle-adjustment problem (sfm._Problem) and, with a ViSetup, the
 // tightly coupled visual-inertial problem (viba._VIProblem) on the same unknown layout.
 //
-// logical x = [P[1:] (3(n-1)), X (3m), b_g (3), t_d, | VI: s, v (3n), g (3), b_a (3)]
+// logical x = [P[1:] (3(n-1)), X (3m), b_g (3), t_d, | VI: s, v (3n), g (3), b_a (3), | readout: rho]
 // residuals = 2 per observation (pixels), | VI with a stereo view: 2 per observation that has a depth (the second
 //             camera's pixel error along the epipolar line, then 0), | gauge, b_g prior (3), t_d prior, | VI: per
-//             interval rp (3), rv (3), then b_a prior (3) and |g| (1), all inertial rows times w_in.
+//             interval rp (3), rv (3), then b_a prior (3) and |g| (1), all inertial rows times w_in, | kinematic
+//             rows (3 per interval), | readout: its prior (1).
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -31,6 +32,13 @@ struct ViSetup {
     // Without them a down-weighted accelerometer leaves v free, and v drives the intra-frame (rolling-shutter)
     // motion, which vision then uses: the rolling-shutter degeneracy.
     double kin_jerk = 0;
+    // Readout unknown rho (last camera column, logical last), a factor on the readout of the FrameTiming the problem
+    // was built with, which carries rho_ref already (FrameTiming::with_readout): an observation's row time is
+    // anchor + (rho / rho_ref) (row_time - anchor) and its intra-frame offset (rho / rho_ref) off (the velocity part
+    // is exact, the accelerometer part first order; each VI pass re-linearises at the new rho). One extra row at the
+    // very end: (rho - 1) / sig_rho. readout: 0 none, 1 held (its data Jacobian is zero, so LM keeps it), 2 free.
+    int readout = 0;
+    double rho_ref = 1, sig_rho = 0.1;
 };
 
 // keyframe (one flag per frame, first and last set; null: none): gives lm a coarse level (lm::Structure), so each step
@@ -53,6 +61,7 @@ public:
         double s = 1;
         const double* v = nullptr;
         V3 g{}, ba{};
+        double rho = 1;
     };
     State unpack(const std::vector<double>& x) const;
     // Pixel projection of observation o (after set_offsets for VI); z = camera depth.
@@ -84,8 +93,13 @@ public:
     int cV(int k) const { return cS() + 1 + 3 * k; }
     int cG() const { return cS() + 1 + 3 * n_; }
     int cBA() const { return cG() + 3; }
+    int cR() const { return cBA() + 3; }        // readout (when vi()->readout > 0)
+    int lR() const { return lS() + 1 + 3 * n_ + 6; }
     int n_inertial() const { return vi_ ? 6 * (n_ - 1) + 4 : 0; }
     int n_kin() const { return vi_ && vis_.kin_jerk > 0 ? 3 * (n_ - 1) : 0; }
+    bool has_readout() const { return vi_ && vis_.readout > 0; }
+    // 2: the data rows see the readout (free), 1: they do not (held); the gate evaluates it at 2 and goes back.
+    void set_readout_mode(int m) { vis_.readout = m; }
     const ViSetup* vi() const { return vi_ ? &vis_ : nullptr; }
 
 private:
@@ -101,7 +115,7 @@ private:
     std::vector<double> tu_, tv_, eu_, ev_;  // stereo: measured second-camera pixel, unit epipolar direction
     std::vector<int> k0_;          // BA: left anchor of each observation's interpolation pair
     std::vector<int> kk_;          // VI: left anchor of the interval holding the row
-    std::vector<double> dtr_;      // VI: row time - frame anchor
+    std::vector<double> dtr_;      // VI: row time - frame anchor (at rho_ref)
     std::vector<V3> D0_, off_;     // VI: metric offsets at td_ref; current offsets (visual units)
     std::vector<V3> v0_;
     lm::Structure st_;
@@ -110,6 +124,7 @@ private:
         const int tk = tr_.track[o];
         return v3(st.X[3 * tk], st.X[3 * tk + 1], st.X[3 * tk + 2]);
     }
+    double readout_ratio(const State& st) const { return has_readout() ? st.rho / vis_.rho_ref : 1.0; }
     void obs_residual(const State& st, const std::vector<double>& anchors, int o, double* r2) const {
         obs_residual(st, st.bg, st.td, anchors, o, r2);
     }

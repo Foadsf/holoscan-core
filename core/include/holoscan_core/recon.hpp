@@ -30,6 +30,11 @@ struct ReconOptions {
     KeyframeOptions keyframes;
     // false: a pose estimate that fails check_pose() is still returned (its failures become warnings).
     bool pose_check = true;
+    // Rolling-shutter readout in the VI-BA (ViBaOptions::readout): "auto" frees it when the data alone pin it,
+    // "fixed" keeps the header / profile value, "free" always fits it, "off" leaves the unknown out. The prior is
+    // the header skew (or the profile's rolling_shutter_ms) with a relative sigma readout_prior_sigma.
+    std::string readout = "auto";
+    double readout_prior_sigma = 0.1;
     bool dense = true;
     int num_depths = 96;
     // > 0: cap the plane-sweep cost volume (width x height x depths x 7 bytes) to this many bytes by lowering
@@ -88,6 +93,8 @@ struct PoseEstimate {
     int gyro_type = 0, accel_type = 0;  // Android sensor types the pose stage used
     SfmResult sfm;
     ScaleResult scale;
+    double readout_prior_ms = 0;     // mean stream readout before the VI-BA (header skew or profile, crop-timed)
+    std::string readout_source;      // "header", "profile" or "none"
     double scale_loose = 0;
     M3 R_align = eye3();
     std::vector<int64_t> anchor_ns;
