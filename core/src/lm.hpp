@@ -114,8 +114,8 @@ struct Normal {
 
 void build_normal(const Structure& s, const Jacobian& J, const std::vector<double>& r, const std::vector<double>& sw,
                   Normal* N);
-// Reduced camera system A + lam diag(A) - sum B C^-1 B^T, factored in *S; *rhs = -(ga - sum B C^-1 gx). Not for
-// two-level structures (use it on Structure::coarse / Normal::coarse).
+// Reduced camera system A + lam diag(A) - sum B C^-1 B^T, factored in *S; *rhs = -(ga - sum B C^-1 gx). On a
+// two-level structure it is formed in the profile the elimination fills (the direct solve, O(na^3)).
 bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci, std::vector<double>* rhs);
 // Damped Gauss-Newton step in the logical layout; false when the reduced system is not positive definite.
 bool step(const Structure& s, const Normal& N, double lam, std::vector<double>* dx);

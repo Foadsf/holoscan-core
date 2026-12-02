@@ -217,6 +217,7 @@ void step_check(Scene& S, const std::vector<char>& mask) {
 struct Solved {
     std::vector<V3> P_ba, P_vi;
     double s = 0, sigma_s = 0, rms = 0;
+    ReadoutFit ro;
 };
 
 Solved solve(const Scene& S0, const std::vector<char>& mask, bool perturb, const char* readout = "off") {
@@ -243,6 +244,7 @@ Solved solve(const Scene& S0, const std::vector<char>& mask, bool perturb, const
     IntraFrameMotion intra;
     CHECK(vi_bundle_adjust(S.K, S.g, S.tm, S.t_acc, S.acc, &ba, &sc, &intra, vo, nullptr));
     out.P_vi = ba.positions;
+    out.ro = ba.readout;
     for (V3& p : out.P_vi) p = sc.s * p;
     out.s = sc.s;
     out.sigma_s = sc.sigma_s;
@@ -321,12 +323,22 @@ int main(int argc, char** argv) {
 
     // With the rolling-shutter readout as a free unknown (online readout): one more global column in the coarse
     // level, same answer.
-    const Solved direct_ro = solve(S, {}, false, "free"), keyed_ro = solve(S, mask, false, "free");
-    const double r_vi = worst(direct_ro.P_vi, keyed_ro.P_vi);
-    std::printf("readout free: VI-BA keyframes vs direct %.2e of the path's extent, s %.6f vs %.6f\n", r_vi,
-                keyed_ro.s / kS, direct_ro.s / kS);
-    CHECK(r_vi < 1e-5);
-    CHECK(std::fabs(keyed_ro.s / direct_ro.s - 1.0) < 1e-5);
+    // "auto": the gate's data-only covariance and the posterior sigma must be the direct ones too.
+    for (const char* mode : {"free", "auto"}) {
+        const Solved direct_ro = solve(S, {}, false, mode), keyed_ro = solve(S, mask, false, mode);
+        const double r_vi = worst(direct_ro.P_vi, keyed_ro.P_vi);
+        std::printf("readout %s: VI-BA keyframes vs direct %.2e of the path's extent, s %.6f vs %.6f, readout x%.6f "
+                    "+- %.3e vs x%.6f +- %.3e, data sigma %.3e vs %.3e, freed %d vs %d\n",
+                    mode, r_vi, keyed_ro.s / kS, direct_ro.s / kS, keyed_ro.ro.scale, keyed_ro.ro.sigma,
+                    direct_ro.ro.scale, direct_ro.ro.sigma, keyed_ro.ro.sigma_data, direct_ro.ro.sigma_data,
+                    keyed_ro.ro.freed, direct_ro.ro.freed);
+        CHECK(r_vi < 1e-5);
+        CHECK(std::fabs(keyed_ro.s / direct_ro.s - 1.0) < 1e-5);
+        CHECK(keyed_ro.ro.freed == direct_ro.ro.freed);
+        CHECK(std::isfinite(keyed_ro.ro.sigma) && std::fabs(keyed_ro.ro.sigma / direct_ro.ro.sigma - 1.0) < 1e-3);
+        if (std::string(mode) == "auto")
+            CHECK(std::fabs(keyed_ro.ro.sigma_data / direct_ro.ro.sigma_data - 1.0) < 1e-6);
+    }
 
     // The fallback: with the iteration capped at 3 no solve converges, so every step (and the inverse diagonal) is
     // solved by factorisation of the same reduced system.

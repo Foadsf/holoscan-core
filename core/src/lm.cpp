@@ -369,9 +369,22 @@ bool reduced_on(const Structure& s, const Normal& N, const Skyline& A0, double l
     return fok;
 }
 
+// The reduced camera system of a two-level structure, formed and factored (the direct solve): N.A copied into the
+// profile the elimination fills.
+bool reduced_filled(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci,
+                    std::vector<double>* rhs) {
+    Skyline A0;
+    A0.init(s.first_fill);
+    A0.zero();
+    for (int i = 0; i < s.na; ++i)
+        for (int j = std::max(N.A.first(i), s.first_fill[i]); j <= i; ++j) A0.add(i, j, N.A.get(i, j));
+    return reduced_on(s, N, A0, lam, S, Ci, rhs);
+}
+
 }  // namespace
 
 bool reduced(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci, std::vector<double>* rhs) {
+    if (s.two_level()) return reduced_filled(s, N, lam, S, Ci, rhs);
     return reduced_on(s, N, N.A, lam, S, Ci, rhs);
 }
 
@@ -522,17 +535,6 @@ struct TwoLevel {
     }
 };
 
-// The reduced camera system of a two-level structure, formed and factored (the direct solve): N.A copied into the
-// profile the elimination fills.
-bool reduced_filled(const Structure& s, const Normal& N, double lam, Skyline* S, std::vector<M3>* Ci,
-                    std::vector<double>* rhs) {
-    Skyline A0;
-    A0.init(s.first_fill);
-    A0.zero();
-    for (int i = 0; i < s.na; ++i)
-        for (int j = std::max(N.A.first(i), s.first_fill[i]); j <= i; ++j) A0.add(i, j, N.A.get(i, j));
-    return reduced_on(s, N, A0, lam, S, Ci, rhs);
-}
 
 // Conjugate-gradient solves that missed their tolerance, per run, before the run turns to factorisation.
 constexpr int kMaxCapped = 2;

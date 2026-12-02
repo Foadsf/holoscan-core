@@ -335,13 +335,17 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         // each entry is an iterative solve here, so the position sigma (a diagnostic, reported as a median) is
         // sampled at 16 frames
         std::vector<int> cols{prob->cS()};
+        const bool want_r = ro && prob->vi()->readout > 1;
+        if (want_r) cols.push_back(prob->cR());
+        const size_t p0 = cols.size();
         const int stride = std::max(1, (n - 1) / 16);
         for (int f = 1; f < n; f += stride)
             for (int c = 0; c < 3; ++c) cols.push_back(prob->cP(f) + c);
         std::vector<double> q;
         if (lm::inverse_diagonal(S, N, cols, &q)) {
             var_s = q[0] * rms * rms;
-            for (size_t i = 1; i + 2 < q.size(); i += 3)
+            if (want_r) rf.sigma = std::sqrt(std::max(q[1], 0.0)) * rms;
+            for (size_t i = p0; i + 2 < q.size(); i += 3)
                 sig_p.push_back(std::sqrt((std::max(q[i], 0.0) + std::max(q[i + 1], 0.0) + std::max(q[i + 2], 0.0)) *
                                           rms * rms / 3.0));
         }
