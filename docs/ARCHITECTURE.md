@@ -22,7 +22,7 @@ phone (android/)                          host (python/ + core/)
 | Path | Language | Role |
 |---|---|---|
 | `android/` | Java + C++ (NDK) | Capture app: Camera2 + IMU into MCAP. minSdk 21, targetSdk 35, ABIs arm64-v8a, armeabi-v7a, x86, x86_64, 16 KB page aligned, no INTERNET permission, no AndroidX or Play Services |
-| `core/` | C++17, C ABI | MCAP capture writer, frame/sensor encoding, Census 5×5, rolling-shutter-aware plane sweep, TSDF (voxel hash) with marching tetrahedra, vertex colour from the keyframes, PLY and GLB. Builds on Linux, Windows, macOS and the NDK; no dependencies |
+| `core/` | C++17, C ABI | MCAP capture writer, frame/sensor encoding, Census 5×5, rolling-shutter-aware plane sweep, TSDF (voxel hash) with marching tetrahedra, vertex colour from the keyframes, PLY and GLB. Ships through the NDK; also built on Linux (host unit tests) and Windows (twin, host tools); no dependencies |
 | `core/vulkan/` | C++ + GLSL | Optional Vulkan compute backend loaded at runtime (no link-time Vulkan dependency): Census 5×5 (bit-exact) and the rolling-shutter plane sweep + 8-path SGM (fp32; ≥ 97 % of pixels within 1 % depth of the CPU). Parity tests with negative controls run in CI on Mesa lavapipe; the app re-checks parity on the phone before using the GPU, and does not use a software Vulkan device (SwiftShader on emulators) |
 | `python/holoscan_core/` | Python ≥ 3.10 | Capture I/O, pose estimation, scale, dense driver (ctypes to `core/`), evaluation, CLI, and the sim3d twin model of the app |
 | `lean/` | Lean 4 | Machine-checked algebra behind the pipeline (projection, rolling shutter, IMU preintegration, TSDF invariants); no Mathlib, axiom-audited in CI |
@@ -51,7 +51,7 @@ The native core solves steps 5 and 7 with keyframes (`core/src/keyframes.cpp`, `
 
 | Layer | Where | What it shows |
 |---|---|---|
-| Core unit tests | `core/tests` (ctest, 3 OSes) | encoding, MCAP structure, Census, plane sweep and TSDF on synthetic scenes |
+| Core unit tests | `core/tests` (ctest, Linux x86_64) | encoding, MCAP structure, Census, plane sweep and TSDF on synthetic scenes |
 | Vulkan parity | `vulkan.yml` on lavapipe | GPU and CPU Census agree bit for bit; a broken shader is detected |
 | Python | `python/tests` | capture I/O byte-identical to C++; scale estimator unbiased and calibrated over seeds; BA Jacobians against finite differences; VI-BA recovering scale and `t_d` on a synthetic rolling-shutter capture where the loosely coupled scale is biased (negative control) |
 | Twin end-to-end | `holoscan-core twin-e2e` against sim3d's SM-N950F twin over real adb | the APK installs, the intent contract works, the capture reconstructs and passes the gates in [UNITS.md](UNITS.md) |
