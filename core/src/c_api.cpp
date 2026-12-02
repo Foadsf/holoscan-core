@@ -34,7 +34,8 @@ struct TsdfHandle {
 
 extern "C" {
 
-int hsc_abi_version(void) { return 1; }
+// 2: hsc_depth_coarse_to_fine, hsc_filter_visibility, hsc_tsdf_integrate_levels
+int hsc_abi_version(void) { return 2; }
 
 void hsc_census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
     holoscan_core::census5x5(img, w, h, stride, out);
@@ -63,11 +64,64 @@ int hsc_filter_consistency(const hsc_view* ref, float* ref_depth, const hsc_view
                                             min_agree);
 }
 
+int hsc_depth_coarse_to_fine(const hsc_view* ref, const hsc_view* sources, int num_sources,
+                             const hsc_sweep_params* params, int levels, float level_tol, float* depth_out,
+                             uint8_t* level_out, long long* px_level) {
+    std::vector<holoscan_core::RowPoseView> src;
+    for (int i = 0; i < num_sources; ++i) src.push_back(to_view(sources[i]));
+    holoscan_core::SweepParams p;
+    p.num_depths = params->num_depths;
+    p.depth_min = params->depth_min;
+    p.depth_max = params->depth_max;
+    p.p1 = params->p1;
+    p.p2 = params->p2;
+    p.uniqueness = params->uniqueness;
+    p.min_valid_sources = params->min_valid_sources;
+    holoscan_core::CoarseToFineParams cp;
+    cp.levels = levels;
+    cp.level_tol = level_tol;
+    holoscan_core::CoarseToFineStats st;
+    const int n = holoscan_core::depth_coarse_to_fine(to_view(*ref), src.data(), num_sources, p, cp, nullptr,
+                                                      depth_out, level_out, &st);
+    if (px_level)
+        for (int l = 0; l < 4; ++l) px_level[l] = st.px_level[l];
+    return n;
+}
+
+int hsc_filter_visibility(const hsc_view* ref, float* ref_depth, const uint8_t* ref_level, const hsc_view* others,
+                          const float* const* other_depths, const uint8_t* const* other_levels, int num_others,
+                          float rel_tol, float free_space_tol, int min_agree, double inv_tol,
+                          long long* removed_free_space) {
+    std::vector<holoscan_core::RowPoseView> o;
+    for (int i = 0; i < num_others; ++i) o.push_back(to_view(others[i]));
+    holoscan_core::VisibilityParams vp;
+    vp.rel_tol = rel_tol;
+    vp.free_space_tol = free_space_tol;
+    vp.min_agree = min_agree;
+    vp.inv_tol = inv_tol;
+    return holoscan_core::filter_depth_visibility(to_view(*ref), ref_depth, ref_level, o.data(), other_depths,
+                                                  other_levels, num_others, vp, removed_free_space);
+}
+
+int hsc_filter_speckles(float* depth, int w, int h, float rel_tol, int min_px, double inv_tol) {
+    return holoscan_core::filter_depth_speckles(depth, w, h, rel_tol, min_px, inv_tol);
+}
+
+long long hsc_tsdf_carve(void* tsdf, const hsc_view* view, const float* depth, int pixel_step, float max_depth,
+                         float weight) {
+    return static_cast<TsdfHandle*>(tsdf)->volume.carve(to_view(*view), depth, pixel_step, max_depth, weight);
+}
+
 void* hsc_tsdf_create(double voxel_size, double truncation) { return new TsdfHandle(voxel_size, truncation); }
 void hsc_tsdf_destroy(void* tsdf) { delete static_cast<TsdfHandle*>(tsdf); }
 
 void hsc_tsdf_integrate(void* tsdf, const hsc_view* view, const float* depth, int pixel_step, float max_depth) {
     static_cast<TsdfHandle*>(tsdf)->volume.integrate(to_view(*view), depth, pixel_step, max_depth);
+}
+
+void hsc_tsdf_integrate_levels(void* tsdf, const hsc_view* view, const float* depth, int pixel_step, float max_depth,
+                               const uint8_t* level) {
+    static_cast<TsdfHandle*>(tsdf)->volume.integrate(to_view(*view), depth, pixel_step, max_depth, level);
 }
 
 long long hsc_tsdf_extract(void* tsdf, float min_weight, long long* num_vertices) {

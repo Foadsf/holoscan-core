@@ -1,5 +1,5 @@
-foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics test_marker test_parallel test_stereo test_stereo_ba
-          test_dense_empty test_readout test_stl test_two_level)
+foreach(t test_capture test_sensing test_sweep test_dense_fill test_tsdf test_intrinsics test_marker test_parallel test_stereo
+          test_stereo_ba test_dense_empty test_readout test_stl test_two_level)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
@@ -14,6 +14,8 @@ target_link_libraries(stl_from_ply PRIVATE holoscan_core_static)
 add_test(NAME test_capture_negative COMMAND test_capture ${CMAKE_CURRENT_BINARY_DIR} --corrupt)
 add_test(NAME test_sweep_negative COMMAND test_sweep ${CMAKE_CURRENT_BINARY_DIR} --wrong-baseline)
 add_test(NAME test_tsdf_negative COMMAND test_tsdf ${CMAKE_CURRENT_BINARY_DIR} --wrong-radius)
+add_test(NAME test_dense_fill_coarse_negative COMMAND test_dense_fill ${CMAKE_CURRENT_BINARY_DIR} --no-coarse)
+add_test(NAME test_dense_fill_free_space_negative COMMAND test_dense_fill ${CMAKE_CURRENT_BINARY_DIR} --no-free-space)
 add_test(NAME test_sensing_negative COMMAND test_sensing ${CMAKE_CURRENT_BINARY_DIR} --no-ambient-subtraction)
 add_test(NAME test_intrinsics_negative COMMAND test_intrinsics ${CMAKE_CURRENT_BINARY_DIR} --stretch)
 add_test(NAME test_marker_negative COMMAND test_marker ${CMAKE_CURRENT_BINARY_DIR} --mirror)
@@ -26,7 +28,8 @@ add_test(NAME test_dense_empty_negative COMMAND test_dense_empty ${CMAKE_CURRENT
 add_test(NAME test_stl_negative COMMAND test_stl ${CMAKE_CURRENT_BINARY_DIR} --metres)
 add_test(NAME test_two_level_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --perturb)
 add_test(NAME test_pose_check_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --diverged)
-set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_sensing_negative
+set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_dense_fill_coarse_negative
+                     test_dense_fill_free_space_negative test_sensing_negative
                      test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative test_stereo_negative
                      test_stereo_ba_negative test_readout_negative test_dense_empty_negative test_stl_negative
                      test_two_level_negative test_pose_check_negative

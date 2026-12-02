@@ -43,11 +43,30 @@ HSC_API int hsc_plane_sweep(const hsc_view* ref, const hsc_view* sources, int nu
                             const hsc_sweep_params* params, float* depth_out);
 HSC_API int hsc_filter_consistency(const hsc_view* ref, float* ref_depth, const hsc_view* others,
                                    const float* const* other_depths, int num_others, float rel_tol, int min_agree);
+/* depth_coarse_to_fine with the CPU sweep: level_out (w*h, may be NULL) gets each depth's level (255 = none);
+ * px_level (4 entries, may be NULL) the depths taken from each level. Returns the valid count. */
+HSC_API int hsc_depth_coarse_to_fine(const hsc_view* ref, const hsc_view* sources, int num_sources,
+                                     const hsc_sweep_params* params, int levels, float level_tol, float* depth_out,
+                                     uint8_t* level_out, long long* px_level);
+/* filter_depth_visibility; levels may be NULL (all full resolution). Returns the kept count; *removed_free_space
+ * (may be NULL) is incremented by the depths outvoted by free space. */
+HSC_API int hsc_filter_visibility(const hsc_view* ref, /* inv_tol: agreement floor in 1/m, 0 = rel_tol only */ float* ref_depth, const uint8_t* ref_level,
+                                  const hsc_view* others, const float* const* other_depths,
+                                  const uint8_t* const* other_levels, int num_others, float rel_tol,
+                                  float free_space_tol, int min_agree, double inv_tol, long long* removed_free_space);
+/* filter_depth_speckles; returns the number of depths removed. */
+HSC_API int hsc_filter_speckles(float* depth, int w, int h, float rel_tol, int min_px, double inv_tol);
+/* TsdfVolume::carve; returns the number of voxel updates. */
+HSC_API long long hsc_tsdf_carve(void* tsdf, const hsc_view* view, const float* depth, int pixel_step,
+                                 float max_depth, float weight);
 
 HSC_API void* hsc_tsdf_create(double voxel_size, double truncation);
 HSC_API void hsc_tsdf_destroy(void* tsdf);
 HSC_API void hsc_tsdf_integrate(void* tsdf, const hsc_view* view, const float* depth, int pixel_step,
                                 float max_depth);
+/* The same with hsc_depth_coarse_to_fine's levels (w*h, may be NULL): a level-l depth weighs 4^-l. */
+HSC_API void hsc_tsdf_integrate_levels(void* tsdf, const hsc_view* view, const float* depth, int pixel_step,
+                                       float max_depth, const uint8_t* level);
 /* Extracts the mesh into the handle; returns the triangle count and sets *num_vertices. */
 HSC_API long long hsc_tsdf_extract(void* tsdf, float min_weight, long long* num_vertices);
 HSC_API void hsc_tsdf_copy_mesh(void* tsdf, float* vertices, int32_t* faces);

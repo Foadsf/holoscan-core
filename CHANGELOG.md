@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Dense coverage on plain and dark surfaces. On hand-held scans most of the surface was lost between the plane sweep and the mesh. On the microscope scan 175125, 85.6 % of keyframe pixels had a swept depth, 32.1 % survived the 5×5 texture mask (none on low-texture pixels), and 3.6 % survived the 1 % consistency filter, whose tolerance is below one sweep label (about 2 % of depth there). The changes:
+  - **Coarser sweeps.** The sweep also runs at 1/2 and 1/4 resolution, each gated by texture at its own scale. Coarse depths fill holes only where they agree with the finer depths around them (`depth_coarse_to_fine`).
+  - **Visibility filter.** A depth needs 2 of the ±3 neighbouring keyframes to agree within max(1 %, one label), and is dropped when more neighbours see past it than agree with it (`filter_depth_visibility`).
+  - **Floater removal.** A speckle filter and free-space carving in the TSDF remove floaters, and coarse-level depths weigh 4^-l in the fusion.
+  - **Sweep sources.** Each keyframe takes the nearest frame plus one at about 12 % baseline on each side.
+  - **Dump and replay.** `--dense-debug` / `--dense-from` dump and replay the dense stage.
+  - **Overlap with the GPU.** The CPU lane carries these stages, with the filter 3 keyframes behind the sweep, and the output equals the serial schedule's.
+  - **Results.** Host runs on a Kaggle CPU, old dense stage → new, on the same poses:
+    - 175125 mesh coverage from the keyframes: 28.2 → 46.4 % (low-texture 17.9 → 42.0, dark 40.3 → 56.2).
+    - Floaters: the share of mesh vertices the keyframes see past falls from 0.65 to 0.54 %, but their count rises from about 2.0k to 4.7k, because the mesh is 2.9× larger.
+    - ChArUco board, stcal4 / stcal5: flatness RMS of the fused mesh 6.13 → 5.96 / 8.42 → 7.64 mm, vertices 15–150 mm off the board 125,720 → 40,719 / 49,969 → 18,019, board area covered 44.2 → 62.4 / 82.0 → 80.6 %.
+    - Twin gates pass with accuracy 5.51 → 5.89 mm (C++) and 4.46 → 4.67 mm (Python).
+    - The dense stage takes 0.97–1.8× as long on the host CPU. Not measured on the phone.
+- Test: `test_dense_fill` checks the coarse-to-fine fill, the free-space filter and the speckle filter on a synthetic scene. Its negative controls run without the coarse levels and without the free-space test, and both must fail.
 - Depth stage: the CPU works while the GPU sweeps. After the pose-stage speed-up below, the depth stage was the largest stage on the SM-N950F, and it ran serially per keyframe: undistort the reference and its four sources and build the texture mask on one core, compute their census codes on the host while the GPU waited, sweep, and filter and fuse every map only after the last sweep. A serial CPU lane now prepares keyframe j + 1 (views, census codes, texture mask) while keyframe j sweeps, and filters and fuses keyframe j − 2 once j's raw depths exist, in the serial order (TSDF updates included), so the exports are byte-identical. The undistortion samples a remap table computed once per intrinsics with the same arithmetic; the texture mask, census and consistency filter run their rows in parallel; `RowPoseView::census` carries precomputed codes into the Vulkan and CPU sweeps; depth maps are freed once fused. `HOLOSCAN_CORE_OVERLAP=0` runs the lane's tasks inline. Measured on the phone with `holoscan_recon --gpu` from the shell (same core as the app; the app's stage times for 175125 under main matched the shell's within 1 % except load and marker), main → this change, exports (trajectory, PLY, STL, GLB, points, STEP) byte-identical:
   - desk scan 163247 (854 frames, 109 keyframes): depth 273.6 → 171.0 s, fusion 17.6 → 0.3 s, whole run 622 → 510 s. The depth stage now equals the GPU's own time (167.7 s); the lane's 53 s of CPU work is hidden behind it.
   - microscope scan 175125 (302 frames, 25 keyframes): depth 57.3 → 37.9 s, fusion 1.5 → 0.3 s, whole run 101 → 80 s.
