@@ -41,6 +41,9 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
     volatile int blurryFrames;
     volatile Integer oisMode, nrMode, edgeMode;
     volatile boolean awbLockSeen;
+    /** Reported LENS_FOCUS_DISTANCE (diopters, NaN when absent), CONTROL_AF_MODE and LENS_STATE of the last result. */
+    volatile float lastFocusDiopters = Float.NaN;
+    volatile Integer lastAfMode, lastLensState;
     /**
      * Frames whose predicted motion blur exceeds this many pixels count as blurry in the HUD and report. Must equal
      * the host's keyframe threshold (python/holoscan_core/blur.py BLUR_THRESHOLD_PX) so phone and host agree on "blurry".
@@ -162,6 +165,10 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         Integer iso = r.get(CaptureResult.SENSOR_SENSITIVITY);
         lastExposureNs = exp == null ? 0 : exp;
         lastIso = iso == null ? 0 : iso;
+        Float fd = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
+        lastFocusDiopters = fd == null ? Float.NaN : fd;
+        lastAfMode = r.get(CaptureResult.CONTROL_AF_MODE);
+        lastLensState = r.get(CaptureResult.LENS_STATE);
         if (ts == null) return;
         long skew = Build.VERSION.SDK_INT >= 23 ? orZero(r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)) : 0L;
         long t0 = toBoottime(ts);
@@ -323,6 +330,10 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
         if (af != null && (af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
                 || af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) f |= FrameHeader.FLAG_AF_LOCKED;
+        // focus held manually (AF off, lens not moving) counts as locked: the bit means "focus cannot move"
+        Integer afMode = r.get(CaptureResult.CONTROL_AF_MODE), lens = r.get(CaptureResult.LENS_STATE);
+        if (afMode != null && afMode == CaptureResult.CONTROL_AF_MODE_OFF
+                && (lens == null || lens == CaptureResult.LENS_STATE_STATIONARY)) f |= FrameHeader.FLAG_AF_LOCKED;
         Integer ois = r.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE);
         if (ois != null && ois == CaptureResult.LENS_OPTICAL_STABILIZATION_MODE_ON) f |= FrameHeader.FLAG_OIS_ON;
         Integer fl = r.get(CaptureResult.FLASH_STATE);

@@ -11,7 +11,7 @@ A scan is one [MCAP](https://mcap.dev) file written on the phone by the C++ core
 | Channel | `/camera/<id>/image` per camera, `/sensor/<name>` per Android sensor type (`/sensor/gyroscope_uncalibrated`, `/sensor/accelerometer`, unknown types as `/sensor/type_<n>`), message encoding `holoscan-core-le` |
 | Message | log time = frame `t_sensor_ns` or `SensorEvent.timestamp`; publish time = arrival time |
 | Attachment `device.json` | phone model, Android version, every camera's characteristics (sizes, orientation, facing, timestamp source, intrinsics if published), sensor list |
-| Attachment `session.json` | the scan parameters and the controls actually applied (AE/AF lock outcome, exposure, ISO) |
+| Attachment `session.json` | the scan parameters and the controls actually applied (AE/AF lock outcome, exposure, ISO, and `controls.focus`: see below) |
 | Attachment `stats.json` | frames, sensor events, drops, queue overflows, write errors |
 | Metadata `holoscan_core` | `run_id` |
 
@@ -37,7 +37,7 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 | 84 | u16 ×2 | width, height | payload size |
 | 88 | u32 | row_stride | bytes per payload row (the app writes compact rows: stride = width) |
 | 92 | u32 | pixel_format | 1 = Y8 (luma plane of YUV_420_888) at the start of the payload |
-| 96 | u32 | flags | bit 0 torch, 1 AE locked, 2 AF locked, 3 OIS on, 4 flash fired, 5 intrinsics from `LENS_INTRINSIC_CALIBRATION` |
+| 96 | u32 | flags | bit 0 torch, 1 AE locked, 2 focus held (AF locked, or AF off with the lens stationary), 3 OIS on, 4 flash fired, 5 intrinsics from `LENS_INTRINSIC_CALIBRATION` |
 | 100 | u32 | payload_bytes | Y plane (`row_stride × height`) plus the chroma plane when present |
 | 104 | f32 | gyro_norm_rad_s | NaN when unknown |
 | 108 | u32 | timestamp_source | 0 unknown, 1 realtime |
@@ -52,6 +52,10 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 The payload is the Y plane followed by `2 × ceil(width / s) × ceil(height / s)` bytes: interleaved Cb, Cr, row-major, rows compact. Sample `(i, j)` is the mean of the camera's chroma over luma pixels `[s·i, s·i + s) × [s·j, s·j + s)` (the app averages 2 × 2 samples of the 4:2:0 planes), so its centre is at luma pixel `(s·i + (s − 1)/2, s·j + (s − 1)/2)`. At `s = 4` colour adds 12.5 % to a frame; on the phone one chroma sample still covers less surface than a TSDF voxel, so the mesh colour loses nothing to it. A reader that only needs luma reads `row_stride × height` bytes and ignores the rest, so luma-only tools keep working on colour scans, and colour-aware readers treat a frame with `chroma_format` 0 as grey.
 
 `colour_encoding` is what the camera said: Camera2 delivers `YUV_420_888` as JFIF unless the image's dataspace says otherwise (`Image.getDataSpace()`, API 33+); older devices record 1. R′G′B′ from the matrix is taken as sRGB-encoded.
+
+### Held focus (`session.json` `controls.focus`)
+
+Before recording, the app runs AF once, reads where it settled (`LENS_FOCUS_DISTANCE`), and requests that distance with AF off for the whole scan, so the focal length cannot move with refocusing. `mode` is `manual` when three consecutive capture results pass the hold rule recorded in `hold_rule`: `distance` (the camera's `LENS_INFO_FOCUS_DISTANCE_CALIBRATION` is APPROXIMATE or CALIBRATED, so the reported distance is in diopters) needs AF off, the lens not moving and the requested distance within 0.05 D; `lens_state` (UNCALIBRATED or not reported, where the reported distance need not echo the request) needs AF off and a reported lens state that is not MOVING; `manual_requested_not_seen` when they do not within 1.5 s; `af_locked` / `af_unlocked` on cameras without manual focus (no `MANUAL_SENSOR`, no AF mode OFF, or a minimum focus distance of 0), which keep the AF lock; `fixed` without a focuser. `held`, `af_diopters` (where AF settled) and `diopters` (the distance requested) go with it, and `note` explains anything short of `manual`. Every frame's `focus_distance_diopters` then reports the held distance. When the phone's bundled profile gives the focus its intrinsics were measured at (`cameras.<id>.focus_diopters`), `calibration` holds `profile`, `focus_diopters` and `delta_diopters`, plus a `warning` (also in the scan report's `warnings`) when the gap exceeds 1 D. The twin holds 2.3 D.
 
 ## `holoscan_core.SensorEventV1` (40 bytes)
 
