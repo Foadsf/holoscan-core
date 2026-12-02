@@ -217,6 +217,12 @@ final class ReconRunner implements NativeCapture.ReconListener {
             Report.put(m, "imu_scale_error_pct", mk.optDouble("imu_scale_error_pct"));
         }
         Report.put(m, "t_d_ms", r.optDouble("t_d_s") * 1000.0);
+        // rolling-shutter readout the outputs use: fitted by the VI-BA when freed, else the header / profile prior
+        if (r.has("readout_ms")) {
+            Report.put(m, "readout_ms", r.optDouble("readout_ms"));
+            Report.put(m, "readout_sigma_ms", r.optDouble("readout_sigma_ms"));
+            Report.put(m, "readout_freed", r.optBoolean("readout_freed"));
+        }
         Report.put(m, "path_length_m", r.optDouble("path_length_m"));
         if (d != null) {
             Report.put(m, "vertices", d.optInt("mesh_vertices"));
