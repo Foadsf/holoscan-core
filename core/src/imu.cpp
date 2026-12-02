@@ -54,6 +54,16 @@ std::vector<double> FrameTiming::anchors(const GyroIntegrator& g, double t_d) co
     return a;
 }
 
+FrameTiming FrameTiming::with_readout(double scale) const {
+    FrameTiming r = *this;
+    if (scale == 1.0) return r;
+    for (int f = 0; f < n(); ++f) {
+        r.t_sensor_ns[f] -= static_cast<int64_t>(std::llround((scale - 1.0) * skew_s[f] * 0.5e9));
+        r.skew_s[f] = scale * skew_s[f];
+    }
+    return r;
+}
+
 V3 interp3(const std::vector<int64_t>& ts, const std::vector<V3>& v, double t_ns) {
     const size_t n = ts.size();
     const double x = t_ns - static_cast<double>(ts[0]);

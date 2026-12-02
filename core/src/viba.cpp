@@ -72,30 +72,83 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     int vce_left = kVce;
     // expected chi2 per inertial row at consistency: rows minus the inertial-only unknowns (v, g, b_a), per row
     const double chi_e = std::max(0.1, (6.0 * (n - 1) - 3.0 * n - 6.0) / std::max(6.0 * (n - 1), 1.0));
-    for (int it = stereo_on ? -1 : 0; it < opt.outer; ++it) {
+    // Readout unknown (ViBaOptions::readout). Each pass is built on tm with the current readout (anchors unchanged),
+    // kept alive as long as its problem. It is held during the stereo weighting passes, so the accelerometer's weight
+    // is set at the prior readout.
+    const bool ro = opt.readout == "fixed" || opt.readout == "auto" || opt.readout == "free";
+    ReadoutFit rf;
+    rf.mode = ro ? opt.readout : "off";
+    rf.prior_sigma = ro ? opt.readout_prior_sigma : NAN;
+    rf.gate = opt.readout == "free" ? "freed by option" : opt.readout == "fixed" ? "held by option" : "";
+    bool ro_free = opt.readout == "free", ro_reverted = false;
+    const ReadoutGate gate;
+    double rho = 1.0;
+    std::vector<std::unique_ptr<FrameTiming>> tms;
+    // Data-only covariance of (rho, t_d) at x: the readout's prior row weighted 0, everything else free, the scale
+    // gauge hard; whitened by rms^2 like the scale posterior below. False when the reduced system is singular.
+    // *step: the Gauss-Newton step of rho on the data alone, so rho + *step is the data's own estimate.
+    auto readout_cov = [&](double* var_r, double* var_td, double* cov, double* step) {
+        const int mode = prob->vi()->readout;
+        prob->set_readout_mode(2);
+        const lm::Structure& S = prob->structure();
+        std::vector<double> r, sw;
+        prob->residuals(x, &r);
+        lm::robust(r, opt.huber_px, prob->nobs(), &sw);
+        sw[2 * prob->nobs()] *= 1e4;
+        sw.back() = 0.0;  // the readout prior is the last row
+        lm::Jacobian J;
+        prob->jacobian(x, r, &J);
+        prob->set_readout_mode(mode);
+        lm::Normal N;
+        lm::build_normal(S, J, r, sw, &N);
+        Skyline F;
+        std::vector<M3> Ci;
+        std::vector<double> rhs;
+        if (!lm::reduced(S, N, 0.0, &F, &Ci, &rhs)) return false;
+        F.solve(rhs.data());
+        *step = rhs[S.perm[prob->cR()]];
+        std::vector<double> e(S.na, 0.0);
+        e[S.perm[prob->cR()]] = 1.0;
+        F.solve(e.data());
+        *var_r = e[S.perm[prob->cR()]] * rms * rms;
+        *cov = e[S.perm[prob->cTD()]] * rms * rms;
+        std::fill(e.begin(), e.end(), 0.0);
+        e[S.perm[prob->cTD()]] = 1.0;
+        F.solve(e.data());
+        *var_td = e[S.perm[prob->cTD()]] * rms * rms;
+        return std::isfinite(*var_r) && *var_r > 0 && std::isfinite(*var_td) && *var_td > 0 && std::isfinite(*step);
+    };
+    int last = opt.outer - 1;
+    for (int it = stereo_on ? -1 : 0; it <= last; ++it) {
         const Tracks& tr = *trs.back();
-        IntraFrameMotion off(s, v, gw, ba, tm, g, t_acc, acc, bg, td);
+        if (ro) tms.emplace_back(new FrameTiming(tm.with_readout(rho)));
+        const FrameTiming& tmi = ro ? *tms.back() : tm;
+        IntraFrameMotion off(s, v, gw, ba, tmi, g, t_acc, acc, bg, td);
         ViSetup vs;
         vs.intra = &off;
         vs.td_ref = td;
-        preintegrated(g, tm, t_acc, acc, bg, td, &vs.pre, &vs.dalpha, &vs.dbeta);
+        preintegrated(g, tmi, t_acc, acc, bg, td, &vs.pre, &vs.dalpha, &vs.dbeta);
         vs.sig_acc = sig_acc * infl;
         vs.w_in = pre ? 1e-3 * rms : rms;
         vs.sigma_ba = opt.sigma_ba;
         vs.stereo = opt.stereo;
         // hand-held jerk stays well below 100 m/s^3 (tremor ~0.1 mm at 10 Hz is ~25): 0.3 mm per 33 ms interval
         vs.kin_jerk = stereo_on ? 100.0 : 0.0;
-        prob.reset(new RsProblem(K, g, tm, tr, norm(P[n - 1]), &vs));
+        vs.readout = !ro ? 0 : ro_free && it >= 0 ? 2 : 1;
+        vs.rho_ref = rho;
+        vs.sig_rho = opt.readout_prior_sigma;
+        prob.reset(new RsProblem(K, g, tmi, tr, norm(P[n - 1]), &vs));
         x.clear();
         for (int f = 1; f < n; ++f) x.insert(x.end(), P[f].begin(), P[f].end());
         for (const auto& p : X) x.insert(x.end(), p.begin(), p.end());
         x.insert(x.end(), {bg[0], bg[1], bg[2], td, s});
         for (const auto& vk : v) x.insert(x.end(), vk.begin(), vk.end());
         x.insert(x.end(), {gw[0], gw[1], gw[2], ba[0], ba[1], ba[2]});
+        if (ro) x.push_back(rho);
         const lm::Info lmi = lm::levenberg_marquardt(*prob, &x, opt.huber_px, opt.max_iter, cancel);
         if (lmi.cancelled) return false;
         RsProblem::State st = prob->unpack(x);
-        if (!std::isfinite(st.s) || st.s <= 0) return false;
+        if (!std::isfinite(st.s) || st.s <= 0 || !std::isfinite(st.rho) || st.rho <= 0) return false;
         P = st.P;
         X.resize(tr.n_tracks);
         for (int t = 0; t < tr.n_tracks; ++t) X[t] = v3(st.X[3 * t], st.X[3 * t + 1], st.X[3 * t + 2]);
@@ -105,6 +158,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         for (int f = 0; f < n; ++f) v[f] = v3(st.v[3 * f], st.v[3 * f + 1], st.v[3 * f + 2]);
         gw = st.g;
         ba = st.ba;
+        rho = st.rho;
         prob->set_offsets(st);
         const std::vector<double> an;
         err.resize(tr.size());
@@ -160,6 +214,11 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
                           json_num(pre ? NAN : infl).c_str());
             hist += buf;
         }
+        if (ro) {
+            std::snprintf(buf, sizeof buf, ", \"readout_scale\": %s, \"readout_free\": %s", json_num(rho).c_str(),
+                          vs.readout > 1 ? "true" : "false");
+            hist += buf;
+        }
         hist += "}";
         if (log) {
             std::snprintf(buf, sizeof buf, "VI-BA[%d]: rms %.3f px, s %.4f, t_d %.3f ms, inertial chi2/row %.2f, %d it",
@@ -190,7 +249,57 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
             if (!settled && vce_left-- > 0) --it;  // another joint pass at the new weight
             continue;                              // no outlier rejection before the "vi" passes
         }
-        if (it == opt.outer - 1) break;
+        if (ro && it == 0) {
+            // the observability gate, after the first joint pass (at the prior readout unless "free")
+            double vr = NAN, vt = NAN, cv = NAN, dr = NAN;
+            const bool info = readout_cov(&vr, &vt, &cv, &dr);
+            rf.sigma_data = info ? std::sqrt(vr) : NAN;
+            rf.corr_td = info ? cv / std::sqrt(vr * vt) : NAN;
+            rf.data_scale = info ? rho + dr : NAN;
+            rf.consistency = info ? std::fabs(rf.data_scale - 1.0) /
+                                        std::sqrt(rf.prior_sigma * rf.prior_sigma + vr) : NAN;
+            const bool pass = info && rf.sigma_data <= gate.max_sigma && std::fabs(rf.corr_td) <= gate.max_corr &&
+                              rf.consistency <= gate.max_consistency;
+            if (opt.readout == "auto") {
+                if (!info)
+                    std::snprintf(buf, sizeof buf, "held: the data alone do not determine it (singular)");
+                else
+                    std::snprintf(buf, sizeof buf,
+                                  "%s: data-only sigma %.4f (gate %.4f), |corr t_d| %.3f (gate %.2f), data x%.4f is "
+                                  "%.1f sigma from the prior (gate %.1f)",
+                                  pass ? "freed" : "held", rf.sigma_data, gate.max_sigma, std::fabs(rf.corr_td),
+                                  gate.max_corr, rf.data_scale, rf.consistency, gate.max_consistency);
+                rf.gate = buf;
+                if (pass) {
+                    ro_free = true;
+                    if (it == last) ++last;  // one freed pass at least
+                }
+            }
+            if (log) {
+                std::snprintf(buf, sizeof buf,
+                              "VI-BA: readout (%s) data-only sigma %.2f %%, corr(t_d) %.3f, data x%.4f%s%s",
+                              opt.readout.c_str(), 100 * rf.sigma_data, rf.corr_td, rf.data_scale,
+                              rf.gate.empty() ? "" : " -> ", rf.gate.c_str());
+                log(buf);
+            }
+        }
+        if (ro && it == last && opt.readout == "auto" && ro_free && !ro_reverted) {
+            // The freed fit must stay consistent with the prior: a readout that runs off it is absorbing a model error
+            // the gate's linear step did not show. Hold it at the prior again and redo one pass.
+            const double zr = std::fabs(rho - 1.0) / std::sqrt(rf.prior_sigma * rf.prior_sigma +
+                                                               rf.sigma_data * rf.sigma_data);
+            if (!(zr <= gate.max_consistency)) {
+                std::snprintf(buf, sizeof buf, "held after fitting: x%.4f is %.1f sigma from the prior (gate %.1f)",
+                              rho, zr, gate.max_consistency);
+                rf.gate = buf;
+                if (log) log(std::string("VI-BA: readout ") + buf);
+                ro_free = false;
+                ro_reverted = true;
+                rho = 1.0;
+                ++last;
+            }
+        }
+        if (it == last) break;
         Tracks trm = tr;
         for (int j = 0; j < ns; ++j)
             if (st_out[j]) trm.depth[prob->stereo_source(j)] = NAN;
@@ -228,6 +337,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
             return e[S.perm[c]] * rms * rms;
         };
         var_s = entry(prob->cS());
+        if (ro && prob->vi()->readout > 1) rf.sigma = std::sqrt(std::max(entry(prob->cR()), 0.0));
         const int stride = std::max(1, (n - 1) / 200);  // diagnostic only: subsample long captures
         for (int f = 1; f < n; f += stride) {
             double q = 0;
@@ -259,6 +369,15 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     sfm->tracks = tr;
     sfm->rms_px = rms;
     sfm->inlier_ratio = inl.empty() ? 0.0 : static_cast<double>(std::count(inl.begin(), inl.end(), 1)) / inl.size();
+    rf.scale = rho;
+    rf.freed = ro && prob->vi()->readout > 1;
+    if (ro && !rf.freed) rf.sigma = rf.prior_sigma;  // held at the prior: known to the prior only
+    sfm->readout = rf;
+    if (ro && log) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "VI-BA: readout x%.4f +- %.4f (%s)", rho, rf.sigma, rf.freed ? "fitted" : "prior");
+        log(buf);
+    }
     std::string info = sfm->info_json;
     const std::string lag = "\"intra_frame\": \"lagrange2\"";
     const size_t at = info.find(lag);
@@ -266,7 +385,8 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     if (!info.empty() && info.back() == '}') info.pop_back();
     info += ", \"vi_ba\": " + hist + "}";
     sfm->info_json = info;
-    if (intra) *intra = IntraFrameMotion(s, v, gw, ba, tm, g, t_acc, acc, bg, td);
+    // on another readout the motion needs the caller's tm.with_readout(rho), which must outlive it
+    if (intra) *intra = rho == 1.0 ? IntraFrameMotion(s, v, gw, ba, tm, g, t_acc, acc, bg, td) : IntraFrameMotion();
     return true;
 }
 

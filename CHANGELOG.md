@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Online rolling-shutter readout (FUS-13). The VI-BA now carries a factor on the prior readout (the header skew or the profile's `rolling_shutter_ms`) as an unknown, with a prior row of 10 % (`--readout-sigma`). The factor scales each row's time from the frame's centre row, so the frame anchors and t_d keep their meaning. `holoscan_recon --readout auto|fixed|free|off`, default `auto`; a global-shutter stream (prior 0) is `off`.
+  - **Gate (`auto`).** After the first joint VI pass, the readout is freed only if three things hold. First, the data alone give it a relative sigma of at most 1 %. Second, its correlation with t_d is at most 0.9. Third, the data's own estimate (one Gauss-Newton step with the prior row at weight 0) lies within 3 combined sigmas of the prior. A freed fit that leaves that 3-sigma band is held at the prior again for one more pass. Otherwise the readout stays at the prior, and the run is byte-identical to one without the unknown.
+  - **Why the consistency test.** The formal sigma counts every pixel as independent. On the hand-held ChArUco scans it reads 0.5–0.8 %, yet the freed readout ran 19–80 % off the prior while the pixel RMS improved by only 0.001–0.01 px, and the stcal4 scale error grew from −0.94 to −5.25 %. With little rotation during readout, the readout soaks up model errors.
+  - **Reports.** `recon.json` gains a `readout` object (prior and its source, mode, estimate and sigma in ms, data-only sigma, correlation with t_d, the data's own estimate and its distance from the prior in sigmas, whether it was freed, and the gate's reason) and top-level `readout_ms`, `readout_sigma_ms`, `readout_freed`. The app's `status.json` metrics and the twin model carry the same three keys.
+  - **Results.** Recorded SM-N950F scans, reconstructed on a Kaggle CPU host (not on the phone), compared against rs_calib (readout) and against ChArUco path truth (scale):
+
+    | Scan | Prior | Online readout (auto) | rs_calib | Freed |
+    |---|---|---|---|---|
+    | rsclose1 (stereo wide half) | 26.5 ms (profile) | 27.57 ± 0.08 ms | 27.08 ms (+1.8 %) | yes |
+    | rsclose0 (camera 0, 1440×1080) | 32.0 ms (header) | 32.47 ± 0.03 ms | 31.72 ms (+2.4 %) | yes |
+    | rsclose720 (camera 0, 1280×720) | 23.97 ms (header) | 24.22 ± 0.01 ms | 24.18 ms (+0.2 %) | yes |
+
+    | Scan | Before (no readout unknown) | `free` | `auto` | Gate |
+    |---|---|---|---|---|
+    | stcal4, 26.5 ms prior | −0.94 % (95 % −1.77..0.01) | −5.26 % (readout 47.6 ms) | **−0.94 %** | held: data x1.53, 5.3 σ from the prior |
+    | stcal4, 32 ms prior (wrong) | −6.37 % (95 % −7.25..−5.29) | −5.99 % (readout 50.1 ms) | **−6.37 %** | held: data x1.40, 4.0 σ from the prior |
+    | stcal5, 26.5 ms prior | −1.27 % (95 % −1.58..−0.94) | −1.18 % (readout 31.7 ms) | **−1.18 %** (95 % −1.49..−0.84) | freed: data x1.14, 1.4 σ |
+
+    The "before" column was re-run on the same host. It differs from the Windows numbers further down (−1.03 / −6.37 / −1.31 %) only in floating point.
+  - **Limits.** The readout is observable on a close board turned during the readout, which is the rsclose design. On the stcal scans it is not: the wrong 32 ms prior on stcal4 cannot be corrected online, and the gate says so rather than making it worse. stcal5 is freed and its scale is unchanged within noise, but its readout estimate (31.7 ms) is 17 % above rs_calib's. So a freed readout is not by itself a calibration; `python -m holoscan_core.rs_calib` on a close ChArUco scan stays the reference. On rsclose0 and rsclose720 (camera 0) the VI passes already disagree with the IMU (inertial χ²/row 34–84 against about 0.5 on the stereo scans), with or without the readout; this is not looked into here.
+  - Results do not depend on the thread count: `trajectory.tum` is byte-identical between 1 and 4 threads (rsclose720, `--readout free`), and `recon.json` differs only in `stage_ms` and `threads`. Twin (simulated, seed 7, native recon): all six e2e gates pass with `auto` (held, byte-identical to before) and `free` (x1.0053 ± 0.015).
 - Colour. Scans were grey because the app recorded only the luma plane of each camera image and nothing after it carried colour (the mesh files held positions only).
   - Capture: a frame now stores the camera's chroma after the Y plane, Cb and Cr at one sample per 4 × 4 pixels (12.5 % more bytes per frame), described by three bytes that were reserved in the frame header (`docs/FORMAT.md`). Old scans read as before and reconstruct in grey; tools that only need luma read new scans unchanged.
   - Reconstruction (native core): mesh vertices are coloured from up to 32 keyframes after meshing. Each vertex is projected with the keyframe's rolling-shutter row poses, kept where a z-buffer of the mesh says it is visible, and averaged in linear light, weighted by viewing angle, distance and sharpness; exposure × ISO is normalised across keyframes. `recon.json` gains `dense.colour`. The result does not depend on the thread count.
