@@ -21,8 +21,10 @@ struct SweepPC {
   float fx, fy, cx, cy, inv_a, inv_b;
   int32_t p1, p2;
   float uniqueness;
+  int32_t tab;  // word offset of the view table in the census buffer
 };
-static_assert(sizeof(SweepPC) == 17 * 4, "push constant layout");
+static_assert(sizeof(SweepPC) == 18 * 4, "push constant layout");
+constexpr int kViewWords = 8;  // sweep_common.glsl kViewWords
 
 struct GBuf {
   VkBuffer buf = VK_NULL_HANDLE;
@@ -226,13 +228,23 @@ struct VkSweep::Impl : VkBase {
     }
     if (ns > kMaxSources) return vk_fail(err, "more than 8 sources"), -1;
     if (D > kMaxDepths) return vk_fail(err, "more than 256 depth labels"), -1;
-    for (int s = 0; s < ns; ++s)
-      if (src[s].width != w || src[s].height != h || src[s].fx != ref.fx || src[s].fy != ref.fy ||
-          src[s].cx != ref.cx || src[s].cy != ref.cy)
-        return vk_fail(err, "source view size or intrinsics differ from the reference"), -1;
+    // Sources may differ from the reference in size and intrinsics (a tele view): each view gets its own census and
+    // pose region, described by the view table that follows the census codes (sweep_common.glsl).
+    std::vector<VkDeviceSize> cen_off(ns + 1), pose_off(ns + 1);
+    VkDeviceSize cen_words = 0, pose_words = 0;
+    for (int v = 0; v <= ns; ++v) {
+      const RowPoseView& rv = v == 0 ? ref : src[v - 1];
+      if (rv.width < 5 || rv.height < 5) return vk_fail(err, "source view smaller than 5x5"), -1;
+      cen_off[v] = cen_words;
+      pose_off[v] = pose_words;
+      cen_words += static_cast<VkDeviceSize>(rv.width) * rv.height;
+      pose_words += static_cast<VkDeviceSize>(rv.height) * 12;
+    }
+    const VkDeviceSize tab = cen_words;
+    if (tab + kViewWords * (ns + 1) > 0x7fffffffu) return vk_fail(err, "views too large"), -1;
     const int D2 = (D + 1) / 2;
     const VkDeviceSize px = static_cast<VkDeviceSize>(w) * h;
-    const VkDeviceSize vol = px * D2 * 4, cen = px * (ns + 1) * 4, pos = static_cast<VkDeviceSize>(h) * 12 * 4 * (ns + 1);
+    const VkDeviceSize vol = px * D2 * 4, cen = (tab + kViewWords * (ns + 1)) * 4, pos = pose_words * 4;
     if (vol > props.limits.maxStorageBufferRange || cen > props.limits.maxStorageBufferRange)
       return vk_fail(err, "cost volume " + std::to_string(vol >> 20) + " MB exceeds this GPU's storage buffer range"),
              -1;
@@ -241,24 +253,31 @@ struct VkSweep::Impl : VkBase {
         !ensure(kSum, vol, false, err) || !ensure(kDepth, px * 4, true, err))
       return -1;
     if (!bound) bind_all();
-    // census codes, reference first: copied when the views carry them (computed ahead, while the previous sweep
-    // ran on the GPU), else computed here
+    // census codes, reference first (copied when the views carry them, computed ahead while the previous sweep ran
+    // on the GPU, else computed here), then the view table; row poses with centres relative to the reference's
+    // middle row (fp32)
     uint32_t* cp = static_cast<uint32_t*>(b[kCensus].map);
-    for (int v = 0; v <= ns; ++v) {
-      const RowPoseView& rv = v == 0 ? ref : src[v - 1];
-      uint32_t* dst = cp + px * v;
-      if (rv.census) std::memcpy(dst, rv.census, static_cast<size_t>(px) * sizeof(uint32_t));
-      else census5x5(rv.image, w, h, rv.stride, dst);
-    }
-    // row poses, centres relative to the reference's middle row (fp32)
-    const double* O = ref.C + 3 * (h / 2);
     float* pp = static_cast<float*>(b[kPoses].map);
+    const double* O = ref.C + 3 * (h / 2);
     for (int v = 0; v <= ns; ++v) {
       const RowPoseView& rv = v == 0 ? ref : src[v - 1];
-      float* base = pp + static_cast<size_t>(v) * h * 12;
-      for (int i = 0; i < h * 9; ++i) base[i] = static_cast<float>(rv.R[i]);
-      for (int r = 0; r < h; ++r)
-        for (int k = 0; k < 3; ++k) base[h * 9 + r * 3 + k] = static_cast<float>(rv.C[3 * r + k] - O[k]);
+      const int vw = rv.width, vh = rv.height;
+      if (rv.census)
+        std::memcpy(cp + cen_off[v], rv.census, static_cast<size_t>(vw) * vh * sizeof(uint32_t));
+      else
+        census5x5(rv.image, vw, vh, rv.stride, cp + cen_off[v]);
+      uint32_t* t = cp + tab + static_cast<VkDeviceSize>(kViewWords) * v;
+      const float k4[4] = {static_cast<float>(rv.fx), static_cast<float>(rv.fy), static_cast<float>(rv.cx),
+                           static_cast<float>(rv.cy)};
+      std::memcpy(t, k4, sizeof k4);
+      t[4] = static_cast<uint32_t>(vw);
+      t[5] = static_cast<uint32_t>(vh);
+      t[6] = static_cast<uint32_t>(cen_off[v]);
+      t[7] = static_cast<uint32_t>(pose_off[v]);
+      float* base = pp + pose_off[v];
+      for (int i = 0; i < vh * 9; ++i) base[i] = static_cast<float>(rv.R[i]);
+      for (int r = 0; r < vh; ++r)
+        for (int k = 0; k < 3; ++k) base[vh * 9 + r * 3 + k] = static_cast<float>(rv.C[3 * r + k] - O[k]);
     }
     double host_pre = ms_since(t_host);
     SweepPC pc{};
@@ -277,6 +296,7 @@ struct VkSweep::Impl : VkBase {
     pc.p1 = p.p1;
     pc.p2 = p.p2;
     pc.uniqueness = p.uniqueness;
+    pc.tab = static_cast<int32_t>(tab);
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -435,9 +455,9 @@ struct SynthView {
 };
 
 // Plane z - 0.1 x = 0.5; the camera sits at x = base_x, moves along +x at 0.2 m/s and yaws at 0.3 rad/s during a
-// 30 ms readout (as core/tests/test_sweep.cpp).
-SynthView make_view(int w, int h, double base_x, double t0) {
-  SynthView v{w, h, 150.0 * w / 160.0, (w - 1) / 2.0, (h - 1) / 2.0, {}, {}, {}};
+// 30 ms readout (as core/tests/test_sweep.cpp). f defaults to 150 px per 160 px of width.
+SynthView make_view(int w, int h, double base_x, double t0, double f = 0) {
+  SynthView v{w, h, f > 0 ? f : 150.0 * w / 160.0, (w - 1) / 2.0, (h - 1) / 2.0, {}, {}, {}};
   v.R.resize(9 * static_cast<size_t>(h));
   v.C.resize(3 * static_cast<size_t>(h));
   v.img.resize(static_cast<size_t>(w) * h);
@@ -493,7 +513,7 @@ bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why) {
 }
 
 bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_depths, bool inject_error,
-                       VkSweepSelftest* result, bool check_census_handover) {
+                       VkSweepSelftest* result, bool check_census_handover, bool narrow_only) {
   if (result) *result = VkSweepSelftest{};
   std::string err;
   std::unique_ptr<VkSweep> vk = VkSweep::create(&err);
@@ -504,36 +524,41 @@ bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_dep
   }
   const SynthView ref = make_view(width, height, 0.0, 0.0);
   const SynthView a = make_view(width, height, -0.03, -0.1), bv = make_view(width, height, 0.03, 0.1);
-  const RowPoseView srcs[2] = {a.rpv(), bv.rpv()};
+  // a narrower view of another size and focal length beside the reference (the tele of a wide | tele rig)
+  const int tw = std::max(8, width * 3 / 5), th = std::max(8, height * 3 / 5);
+  const SynthView tv = make_view(tw, th, 0.03, 0.05, 1.3 * 150.0 * width / 160.0);
+  const RowPoseView all[3] = {a.rpv(), bv.rpv(), tv.rpv()};
+  const RowPoseView* srcs = narrow_only ? all + 2 : all;
+  const int ns = narrow_only ? 1 : 3;
   SweepParams p;
   p.num_depths = num_depths;
   p.depth_min = 0.3;
   p.depth_max = 1.0;
   std::vector<float> dc(static_cast<size_t>(width) * height), dg(dc.size());
   auto t0 = std::chrono::steady_clock::now();
-  const int nc = plane_sweep_sgm(ref.rpv(), srcs, 2, p, dc.data());
+  const int nc = plane_sweep_sgm(ref.rpv(), srcs, ns, p, dc.data());
   const double cpu_ms = ms_since(t0);
   if (inject_error)
     for (float& z : dc) z *= 1.03f;
   t0 = std::chrono::steady_clock::now();
-  const int ng = vk->run(ref.rpv(), srcs, 2, p, dg.data(), &err);
+  const int ng = vk->run(ref.rpv(), srcs, ns, p, dg.data(), &err);
   const double gpu_wall_ms = ms_since(t0), gpu_ms = vk->last_gpu_ms();
-  // Optionally, the same sweep with the census codes handed in (RowPoseView::census, as the dense stage does) must
-  // give the same depth map, bit for bit. Off in the app's self-test: on a software rasteriser every GPU sweep is
-  // slow, and the app runs this at two sizes.
+  // Optionally, the same sweep with the census codes handed in (RowPoseView::census, as the dense stage does; each
+  // view's codes at its own size) must give the same depth map, bit for bit. Off in the app's self-test: on a
+  // software rasteriser every GPU sweep is slow, and the app runs this at two sizes.
   bool handover_same = true;
   if (check_census_handover && ng >= 0) {
-    const size_t npx = static_cast<size_t>(width) * height;
-    std::vector<uint32_t> codes(3 * npx);
-    RowPoseView rc = ref.rpv(), sc[2] = {srcs[0], srcs[1]};
-    census5x5(rc.image, width, height, rc.stride, codes.data());
-    for (int s = 0; s < 2; ++s) census5x5(sc[s].image, width, height, sc[s].stride, codes.data() + npx * (s + 1));
-    rc.census = codes.data();
-    sc[0].census = codes.data() + npx;
-    sc[1].census = codes.data() + 2 * npx;
+    RowPoseView rc = ref.rpv(), sc[3];
+    std::vector<std::vector<uint32_t>> codes(ns + 1);
+    for (int v = 0; v <= ns; ++v) {
+      RowPoseView& rv = v == 0 ? rc : (sc[v - 1] = srcs[v - 1]);
+      codes[v].resize(static_cast<size_t>(rv.width) * rv.height);
+      census5x5(rv.image, rv.width, rv.height, rv.stride, codes[v].data());
+      rv.census = codes[v].data();
+    }
     std::vector<float> dh(dg.size());
     std::string herr;
-    const int nh = vk->run(rc, sc, 2, p, dh.data(), &herr);
+    const int nh = vk->run(rc, sc, ns, p, dh.data(), &herr);
     handover_same = nh == ng && std::memcmp(dh.data(), dg.data(), dg.size() * sizeof(float)) == 0;
     if (!handover_same) err = "depth map changed when the census codes were handed in";
   }

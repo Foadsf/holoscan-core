@@ -8,6 +8,8 @@
 // it is reconstructed on the wide half, and tele matches of tracked features in slowly turning pairs enter the
 // VI-BA as tele observations, which fix its scale (--no-stereo-ba: scale the IMU result by the median stereo
 // factor instead); --stereo off skips stereo, --stereo-report-only keeps the IMU scale and reports the ratio.
+// The dense stage also matches each keyframe against the tele halves of slowly turning synchronous pairs
+// (--no-stereo-dense: wide keyframes only; --stereo-dense-views N, --stereo-dense-rate RAD_S).
 // --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
 // --dense-debug DIR writes every keyframe's image, row poses and per-stage depth maps to DIR. With --dense-from, the
 // first argument is such a DIR instead of a capture: the dense stage is replayed from it (no pose stage) into out_dir.
@@ -38,7 +40,8 @@ int main(int argc, char** argv) {
                      "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
-                     "[--dense-debug DIR] [--dense-from] [--quiet]\n");
+                     "[--dense-debug DIR] [--dense-from] [--no-stereo-dense] [--stereo-dense-views N] "
+                     "[--stereo-dense-rate RAD_S] [--dump-depth DIR] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -127,6 +130,14 @@ int main(int argc, char** argv) {
             opt.dense_trunc_labels = std::atof(argv[++i]);
         } else if (a == "--speckle-px" && i + 1 < argc) {
             opt.dense_speckle_px = std::atoi(argv[++i]);
+        } else if (a == "--no-stereo-dense") {  // dense stage on the wide keyframes only
+            opt.stereo_dense = false;
+        } else if (a == "--stereo-dense-views" && i + 1 < argc) {
+            opt.stereo_dense_views = std::atoi(argv[++i]);
+        } else if (a == "--stereo-dense-rate" && i + 1 < argc) {
+            opt.stereo_dense_max_rate_rad_s = std::atof(argv[++i]);
+        } else if (a == "--dump-depth" && i + 1 < argc) {  // keyframe depth maps for dense_depth_truth
+            opt.dump_depth_dir = argv[++i];
         } else if (a == "--quiet") {
             quiet = true;
         } else {

@@ -20,9 +20,10 @@ class VkSweep {
   VkSweep(const VkSweep&) = delete;
   VkSweep& operator=(const VkSweep&) = delete;
 
-  // plane_sweep_sgm() contract. Returns the valid-pixel count, or -1 with *err when this sweep cannot run here
-  // (Vulkan failure; volume larger than one storage buffer; num_depths > 256; more than 8 sources; sources whose
-  // size or intrinsics differ from the reference). The caller then runs the CPU version. Not thread-safe.
+  // plane_sweep_sgm() contract, including sources whose size and intrinsics differ from the reference (a tele view).
+  // Returns the valid-pixel count, or -1 with *err when this sweep cannot run here (Vulkan failure; volume larger
+  // than one storage buffer; num_depths > 256; more than 8 sources). The caller then runs the CPU version. Not
+  // thread-safe.
   int run(const RowPoseView& ref, const RowPoseView* sources, int num_sources, const SweepParams& p,
           float* depth_out, std::string* err);
 
@@ -57,7 +58,9 @@ constexpr double kVkSweepAutoMaxSlowdown = 10.0;
 // otherwise. Pure: no Vulkan call.
 bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why = nullptr);
 
-// CPU vs GPU on a synthetic slanted plane seen by three rolling-shutter views. Writes compact JSON:
+// CPU vs GPU on a synthetic slanted plane seen by four rolling-shutter views: the reference, two sources like it and
+// a narrower source of another size (3/5) and focal length (1.3 x), tele-like. narrow_only sweeps against that source
+// alone, so a GPU that ignored a source's own size or intrinsics fails parity. Writes compact JSON:
 // {"available":bool,"device":"...","device_type":"...","parity":"pass"|"fail"|"skipped","cpu_valid":N,
 //  "gpu_valid":N,"agree":f,"cpu_ms":f,"gpu_ms":f,"gpu_wall_ms":f,"auto":bool,"auto_reason":null|"...",
 //  "error":null|"..."}; agree = share of CPU-valid pixels the GPU also keeps within 1 % depth. Parity passes at
@@ -68,6 +71,6 @@ bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why = nullptr);
 // *result (optional) receives what vk_sweep_auto_ok() needs.
 bool vk_sweep_selftest(std::string* json_out, int width = 160, int height = 120, int num_depths = 64,
                        bool inject_error = false, VkSweepSelftest* result = nullptr,
-                       bool check_census_handover = false);
+                       bool check_census_handover = false, bool narrow_only = false);
 
 }  // namespace holoscan_core

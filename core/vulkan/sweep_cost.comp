@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Plane-sweep matching cost, the GPU form of build_cost() in core/src/sgm.cpp: for every reference pixel and depth
 // label, back-project along that row's ray, project into each source with the rolling-shutter row search
-// (project_rs), and average the census Hamming distance over the sources that see it. One invocation per pixel
-// and label pair (two labels share one output word). fp32 throughout.
+// (project_rs) using that source's own size and intrinsics (view table), and average the census Hamming distance
+// over the sources that see it. One invocation per pixel and label pair (two labels share one output word). fp32.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -12,14 +12,34 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 const int kMaxSources = 8;
 
-vec3 row_C(int view, int r) {
-    int b = view * pc.h * 12 + pc.h * 9 + r * 3;
+struct View {
+    float fx, fy, cx, cy;
+    int w, h;
+    int cen_off, pose_off;
+};
+
+View view_of(int v) {
+    int b = pc.tab + v * kViewWords;
+    View o;
+    o.fx = uintBitsToFloat(cen.c[b]);
+    o.fy = uintBitsToFloat(cen.c[b + 1]);
+    o.cx = uintBitsToFloat(cen.c[b + 2]);
+    o.cy = uintBitsToFloat(cen.c[b + 3]);
+    o.w = int(cen.c[b + 4]);
+    o.h = int(cen.c[b + 5]);
+    o.cen_off = int(cen.c[b + 6]);
+    o.pose_off = int(cen.c[b + 7]);
+    return o;
+}
+
+vec3 row_C(View V, int r) {
+    int b = V.pose_off + V.h * 9 + r * 3;
     return vec3(pose.v[b], pose.v[b + 1], pose.v[b + 2]);
 }
 
 // Row-major R: R[3i + j]. GLSL fills columns first, so this mat3 is R^T: M * d = R^T d and d * M = R d.
-mat3 row_Rt(int view, int r) {
-    int b = view * pc.h * 12 + r * 9;
+mat3 row_Rt(View V, int r) {
+    int b = V.pose_off + r * 9;
     return mat3(pose.v[b], pose.v[b + 1], pose.v[b + 2],
                 pose.v[b + 3], pose.v[b + 4], pose.v[b + 5],
                 pose.v[b + 6], pose.v[b + 7], pose.v[b + 8]);
@@ -27,21 +47,21 @@ mat3 row_Rt(int view, int r) {
 
 int round_half_up(float v) { return int(floor(v + 0.5)); }  // std::lround for v >= -0.5
 
-bool project_rs(int view, vec3 X, float row, out float u, out float v) {  // row: the starting guess (by value)
+bool project_rs(View V, vec3 X, float row, out float u, out float v) {  // row: the starting guess (by value)
     float uu = 0.0, vv = 0.0;
     for (int it = 0; it < 3; ++it) {
-        int r = clamp(round_half_up(row), 0, pc.h - 1);
+        int r = clamp(round_half_up(row), 0, V.h - 1);
         // camera coordinates R^T (X - C)
-        mat3 Rt = row_Rt(view, r);
-        vec3 d = X - row_C(view, r);
+        mat3 Rt = row_Rt(V, r);
+        vec3 d = X - row_C(V, r);
         vec3 c = Rt * d;
         if (c.z <= 1e-6) return false;
-        uu = pc.fx * c.x / c.z + pc.cx;
-        vv = pc.fy * c.y / c.z + pc.cy;
+        uu = V.fx * c.x / c.z + V.cx;
+        vv = V.fy * c.y / c.z + V.cy;
         if (abs(vv - row) < 0.25) break;
         row = vv;
     }
-    if (uu < 0.0 || vv < 0.0 || uu > float(pc.w - 1) || vv > float(pc.h - 1)) return false;
+    if (uu < 0.0 || vv < 0.0 || uu > float(V.w - 1) || vv > float(V.h - 1)) return false;
     u = uu;
     v = vv;
     return true;
@@ -53,9 +73,10 @@ void main() {
     bool inner = x >= 2 && y >= 2 && x < pc.w - 2 && y < pc.h - 2;
     uint word = kInvalidCost | (kInvalidCost << 16);
     if (inner) {
-        uint c0 = cen.c[y * pc.w + x];
-        mat3 Rt = row_Rt(0, y);
-        vec3 C = row_C(0, y);
+        View ref = view_of(0);
+        uint c0 = cen.c[ref.cen_off + y * pc.w + x];
+        mat3 Rt = row_Rt(ref, y);
+        vec3 C = row_C(ref, y);
         float guess[kMaxSources];
         for (int s = 0; s < kMaxSources; ++s) guess[s] = float(y);
         word = 0u;
@@ -68,12 +89,13 @@ void main() {
                 vec3 X = C + pc_ * Rt;  // R p
                 int sum = 0, n = 0;
                 for (int s = 0; s < pc.ns && s < kMaxSources; ++s) {
+                    View V = view_of(s + 1);
                     float u, v;
-                    if (!project_rs(s + 1, X, guess[s], u, v)) continue;
+                    if (!project_rs(V, X, guess[s], u, v)) continue;
                     guess[s] = v;
                     int ui = round_half_up(u), vi = round_half_up(v);
-                    if (ui < 2 || vi < 2 || ui >= pc.w - 2 || vi >= pc.h - 2) continue;
-                    sum += bitCount(c0 ^ cen.c[(s + 1) * pc.w * pc.h + vi * pc.w + ui]);
+                    if (ui < 2 || vi < 2 || ui >= V.w - 2 || vi >= V.h - 2) continue;
+                    sum += bitCount(c0 ^ cen.c[V.cen_off + vi * V.w + ui]);
                     ++n;
                 }
                 if (n > 0) val = uint((sum * 8 + n / 2) / n) | (uint(min(n, 255)) << 8);
