@@ -458,44 +458,27 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     // linear init and rolling-shutter BA
     report(progress, "init", 0.0);
     // Keyframes (keyframes.cpp). Both adjustments keep every frame and every observation; the keyframes only
-    // precondition their linear solves. The linear initialisation (a dense eigenproblem) runs on the keyframes, and
-    // the frames between them start from a resection against its points.
+    // precondition their linear solves. The linear initialisation runs on every frame: starting the adjustment
+    // from a keyframe solution moved the result (+11 % of metric scale on the ChArUco scan stcal4).
     std::vector<int> kf;
     std::vector<char> kf_mask;
     if (opt.pose_keyframes) {
         kf = pose_keyframes(tr, K, gyro, tm, opt.t_d0, opt.keyframes);
         if (static_cast<int>(kf.size()) >= n || kf.size() < 5) kf.clear();  // nothing to gain / too few
     }
-    std::vector<V3> P0, X0;
-    LinearInitInfo li;
-    DensifyInfo dens;
-    bool keyed = false;
-    if (!kf.empty() && !opt.keyframe_init) {
+    const bool keyed = !kf.empty();
+    if (keyed) {
         kf_mask.assign(n, 0);
         for (int f : kf) kf_mask[f] = 1;
-        emit(log, fmt("keyframes: %zu of %d frames (solver only)", kf.size(), n));
-    } else if (!kf.empty()) {
-        const FrameTiming tm_kf = keyframe_timing(tm, kf);
-        SfmResult sk, full;
-        sk.tracks = keyframe_tracks(tr, kf, n);
-        sk.t_d = opt.t_d0;
-        if (sk.tracks.n_tracks >= 8 && linear_init(K, gyro, tm_kf, sk.tracks, opt.t_d0, &sk.positions, &sk.points, &li) &&
-            densify_poses(K, gyro, tm, tr, kf, sk, nullptr, out->t_acc, out->acc, &full, nullptr, &dens)) {
-            P0 = full.positions;
-            X0 = triangulate_tracks(K, gyro, tm, tr, P0, opt.t_d0);
-            kf_mask.assign(n, 0);
-            for (int f : kf) kf_mask[f] = 1;
-            keyed = true;
-            emit(log, fmt("keyframes: %zu of %d frames (parallax %.0f px, gap <= %.2f s); %d frames between them placed "
-                          "by resection, %d by interpolation", kf.size(), n, opt.keyframes.parallax_px,
-                          opt.keyframes.max_gap_s, dens.refined, dens.predicted));
-        }
+        emit(log, fmt("keyframes: %zu of %d frames (parallax %.0f px, gap <= %.2f s)", kf.size(), n,
+                      opt.keyframes.parallax_px, opt.keyframes.max_gap_s));
     }
-    if (!keyed && !linear_init(K, gyro, tm, tr, opt.t_d0, &P0, &X0, &li)) {
+    std::vector<V3> P0, X0;
+    LinearInitInfo li;
+    if (!linear_init(K, gyro, tm, tr, opt.t_d0, &P0, &X0, &li)) {
         *error = "linear initialisation failed";
         return false;
-    }
-    emit(log, fmt("linear init: eig_ratio %.1f, positive depth %.3f", li.eig_ratio, li.positive_depth));
+    }    emit(log, fmt("linear init: eig_ratio %.1f, positive depth %.3f", li.eig_ratio, li.positive_depth));
     report(progress, "ba", 0.0);
     BaOptions bo;
     bo.keyframe = kf_mask;

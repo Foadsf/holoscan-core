@@ -58,8 +58,6 @@ int main(int argc, char** argv) {
             opt.dense = false;
         } else if (a == "--all-frames") {  // adjust every frame (no keyframes): the pre-keyframe behaviour, slow
             opt.pose_keyframes = false;
-        } else if (a == "--full-init") {  // keyframes precondition the solves only; linear init on every frame
-            opt.keyframe_init = false;
         } else if (a == "--no-pose-check") {  // keep a pose estimate that fails the sanity check (to inspect it)
             opt.pose_check = false;
         } else if (a == "--kf-parallax" && i + 1 < argc) {

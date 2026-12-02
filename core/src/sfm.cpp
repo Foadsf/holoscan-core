@@ -578,14 +578,6 @@ void triangulate(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming
 
 }  // namespace
 
-std::vector<V3> triangulate_tracks(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
-                                   const std::vector<V3>& P, double t_d) {
-    std::vector<V3> X;
-    std::vector<double> err;
-    triangulate(K, g, tm, tr, P, t_d, nullptr, &X, &err);
-    return X;
-}
-
 // ------------------------------------------------------------------------------------------- linear init
 bool linear_init(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr, double t_d0,
                  std::vector<V3>* P_out, std::vector<V3>* X_out, LinearInitInfo* info_out) {
@@ -645,18 +637,30 @@ bool linear_init(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming
             for (int k = 0; k < 3; ++k) Bd[4 * k] += 1e-9 * scale;
             inv3(Bd, &Bi[t]);
         }
-        for (int t = 0; t < m; ++t) {
+        // Point elimination. Every entry of S takes one term per track, tracks ascending; the rows go to fixed
+        // blocks of frames processed in parallel, each block walking the tracks in that order (same bits as the
+        // serial loop, any thread count).
+        std::vector<std::vector<M3>> G(m);
+        parallel_for(m, [&](int t) {
             const int L = static_cast<int>(H[t].size());
-            std::vector<M3> G(L);
-            for (int a = 0; a < L; ++a) G[a] = H[t][a] * Bi[t];
-            for (int a = 0; a < L; ++a)
-                for (int b = 0; b < L; ++b) {
-                    const M3 Q = G[a] * transpose(H[t][b]);
-                    const int ra = 3 * (lo[t] + a), rb = 3 * (lo[t] + b);
-                    for (int r = 0; r < 3; ++r)
-                        for (int c = 0; c < 3; ++c) S(ra + r, rb + c) -= Q[3 * r + c];
-                }
-        }
+            G[t].resize(L);
+            for (int a = 0; a < L; ++a) G[t][a] = H[t][a] * Bi[t];
+        }, 16);
+        constexpr int kFrames = 8;
+        parallel_for((n + kFrames - 1) / kFrames, [&](int blk) {
+            const int f0 = blk * kFrames, f1 = std::min(n, f0 + kFrames);
+            for (int t = 0; t < m; ++t) {
+                if (hi[t] < f0 || lo[t] >= f1) continue;
+                const int L = static_cast<int>(H[t].size());
+                for (int a = std::max(lo[t], f0) - lo[t]; a <= std::min(hi[t], f1 - 1) - lo[t]; ++a)
+                    for (int b = 0; b < L; ++b) {
+                        const M3 Q = G[t][a] * transpose(H[t][b]);
+                        const int ra = 3 * (lo[t] + a), rb = 3 * (lo[t] + b);
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c) S(ra + r, rb + c) -= Q[3 * r + c];
+                    }
+            }
+        });
         double tr_s = 0;
         for (int i = 0; i < n3; ++i) tr_s += S(i, i);
         const double lift = (tr_s + 1.0) / n;

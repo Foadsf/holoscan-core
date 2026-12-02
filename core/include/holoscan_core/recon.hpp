@@ -25,11 +25,8 @@ struct ReconOptions {
     double t_d0 = 0.0;
     int vi_outer = 3;
     // Keyframes precondition the linear solves of both bundle adjustments (same problem, same solution; a step
-    // costs O(frames + keyframes^3) instead of O(frames^3)) and carry the linear initialisation. false: the direct
-    // dense solves.
+    // costs O(frames + keyframes^3) instead of O(frames^3)). false: the direct dense solves.
     bool pose_keyframes = true;
-    // false: the linear initialisation runs on every frame even when keyframes precondition the solves.
-    bool keyframe_init = true;
     KeyframeOptions keyframes;
     // false: a pose estimate that fails check_pose() is still returned (its failures become warnings).
     bool pose_check = true;
