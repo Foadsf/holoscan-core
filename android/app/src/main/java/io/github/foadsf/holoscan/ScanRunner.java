@@ -257,25 +257,42 @@ final class ScanRunner {
             return;
         }
         CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
-        String id = p.camera != null ? p.camera : defaultCamera(cm);
-        if (id == null || !Arrays.asList(cm.getCameraIdList()).contains(id)) {
-            Report.error(report, "no camera " + id);
+        String monoId = p.camera != null ? p.camera : defaultCamera(cm);
+        if (monoId == null || !Arrays.asList(cm.getCameraIdList()).contains(monoId)) {
+            Report.error(report, "no camera " + monoId);
             return;
         }
-        CameraCapture cam = new CameraCapture(cm, id, p.width, p.height, p.fps);
-        if (preview != null) cam.setPreview(preview);
-        if (torchWanted) cam.setTorch(true);
-        cam.setExposureCapUs(p.exposureCapUs);
+        JSONObject mode = new JSONObject();
+        Report.put(report, "capture_mode", mode);
+        Report.put(mode, "requested", p.camera != null ? "camera" : "auto");
+        CameraCapture cam = null;
         boolean nativeOpen = false;
         // IMU first: the steady gate and the HUD need gyro history before recording starts
         NativeCapture.startTelemetry(ctx.getPackageName());
         try {
             phase = "opening camera";
-            cam.open();
+            // why[0]: reason for the choice; why[1]: the stereo camera id when its stream was accepted
+            String[] why = {"camera " + p.camera + " requested", null};
+            if (p.camera == null) cam = openStereo(cm, p, mode, why);
+            String id = cam != null ? why[1] : monoId;
+            if (cam == null) {
+                cam = new CameraCapture(cm, monoId, p.width, p.height, p.fps);
+                if (preview != null) cam.setPreview(preview);
+                if (torchWanted) cam.setTorch(true);
+                cam.setExposureCapUs(p.exposureCapUs);
+                cam.open();
+            }
             live = cam;
+            Report.put(mode, "camera_id", id);
+            Report.put(mode, "reason", why[0]);
             Report.put(report, "camera_configure", cam.configureLog());
             phase = "converging AE/AF/AWB";
             cam.convergeAndLock();
+            // what the stream is, whatever was asked for: frames carrying the wide | tele pair header are stereo
+            FramePairer fp0 = cam.pairer();
+            Report.put(mode, "mode", fp0.stereoStream() ? "stereo" : "mono");
+            Report.put(mode, "header_frames", fp0.stereoHeaders());
+            Report.put(mode, "checked_frames", fp0.stereoChecked());
             JSONObject device = DeviceInfo.device(ctx, cm, Arrays.asList(id), false);
             JSONObject session = session(p, id, cam);
             JSONObject fcal = session.getJSONObject("controls").getJSONObject("focus").optJSONObject("calibration");
@@ -330,11 +347,96 @@ final class ScanRunner {
             Report.put(report, "thermal_status_end", thermalStatus());
         } finally {
             live = null;
-            cam.close();
+            if (cam != null) cam.close();
             if (nativeOpen) finish(report, cam, p);
             else NativeCapture.stopImu();
             phase = "idle";
         }
+    }
+
+    /** Stereo pair headers must show up within this long after camera 2 opens, else the scan falls back to mono. */
+    static final long STEREO_WAIT_MS = 2500;
+
+    /**
+     * The default scan's stereo attempt. Needs a bundled <model>-stereo profile (the wide and tele halves and the rig,
+     * calibrated on this model) and a camera that then delivers wide | tele pairs with their header: on a rooted
+     * SM-N950F, camera 2 with android-instruments' camera shim in stereo mode. Returns the opened camera at the
+     * profile's stream size (no preview: the stereo bridge configures one stream; the HUD mirrors the frames), or
+     * null with the reason in why[0] after closing whatever it opened. why[1] gets the camera id on success.
+     */
+    private CameraCapture openStereo(CameraManager cm, ScanParams p, JSONObject mode, String[] why) throws Exception {
+        String model = Build.MODEL == null ? "" : Build.MODEL;
+        String prof = ReconRunner.bundledProfile(ctx, model + "-stereo");
+        if (prof.isEmpty()) {
+            why[0] = "no stereo calibration for " + model + " (no bundled " + model.toLowerCase(java.util.Locale.US)
+                    + "-stereo profile)";
+            return null;
+        }
+        String sid = null;
+        int w = 0, h = 0;
+        JSONObject cams;
+        try {
+            cams = new JSONObject(prof).optJSONObject("cameras");
+        } catch (org.json.JSONException e) {
+            cams = null;
+        }
+        if (cams != null) {
+            for (java.util.Iterator<String> it = cams.keys(); it.hasNext();) {
+                String k = it.next();
+                JSONObject c = cams.optJSONObject(k);
+                if (k.endsWith(".wide") && c != null) {
+                    sid = k.substring(0, k.length() - ".wide".length());
+                    w = 2 * c.optInt("width");
+                    h = c.optInt("height");
+                }
+            }
+        }
+        if (sid == null || w <= 0 || h <= 0) {
+            why[0] = "the " + model + "-stereo profile has no <camera>.wide entry with a size";
+            return null;
+        }
+        JSONObject probe = new JSONObject();
+        Report.put(mode, "stereo_probe", probe);
+        Report.put(probe, "camera", sid);
+        Report.put(probe, "size", w + "x" + h);
+        if (!Arrays.asList(cm.getCameraIdList()).contains(sid)) {
+            why[0] = "no camera " + sid + " for the wide | tele stream";
+            return null;
+        }
+        CameraCapture c = new CameraCapture(cm, sid, w, h, p.fps);
+        if (torchWanted) c.setTorch(true);
+        c.setExposureCapUs(p.exposureCapUs);
+        long t0 = System.nanoTime();
+        try {
+            c.open();
+            if (c.size().getWidth() != w || c.size().getHeight() != h) {
+                why[0] = "camera " + sid + " streams " + c.size().getWidth() + "x" + c.size().getHeight() + ", not " + w + "x" + h;
+                Report.put(probe, "configure", c.configureLog());
+                c.close();
+                return null;
+            }
+            while (elapsedMs(t0) < STEREO_WAIT_MS && c.pairer().stereoChecked() < FramePairer.STEREO_CHECK_FRAMES) {
+                Thread.sleep(20);
+            }
+        } catch (Exception e) {
+            why[0] = "camera " + sid + " did not open: " + e.getMessage();
+            Report.put(probe, "configure", c.configureLog());
+            c.close();
+            return null;
+        }
+        FramePairer fp = c.pairer();
+        Report.put(probe, "checked_frames", fp.stereoChecked());
+        Report.put(probe, "header_frames", fp.stereoHeaders());
+        Report.put(probe, "waited_ms", elapsedMs(t0));
+        if (!fp.stereoStream()) {
+            why[0] = "camera " + sid + " gave " + fp.stereoHeaders() + " of " + fp.stereoChecked()
+                    + " frames with a wide | tele pair header (needs root and android-instruments' camera shim in stereo mode)";
+            c.close();
+            return null;
+        }
+        why[0] = "wide | tele pairs on camera " + sid + " and a bundled " + model + "-stereo calibration";
+        why[1] = sid;
+        return c;
     }
 
     // live state for the HUD (worker thread writes, UI thread reads)
