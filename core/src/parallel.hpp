@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -245,6 +247,79 @@ inline bool pool_enabled() {
 }
 
 }  // namespace detail
+
+// One helper thread that runs the tasks posted to it one at a time, in the order posted: CPU work that can proceed
+// while the caller waits on something else (the GPU). Order is fixed, so results do not depend on timing. The thread
+// inherits the caller's affinity. With HOLOSCAN_CORE_OVERLAP=0 (or overlap = false) post() runs the task at once on
+// the caller (the serial schedule, for comparison). Destroying the lane drops tasks not yet started and waits for
+// the running one, so it must be declared after everything its tasks touch.
+class SerialLane {
+public:
+    explicit SerialLane(bool overlap = true) {
+        if (const char* e = std::getenv("HOLOSCAN_CORE_OVERLAP"))
+            if (e[0] == '0') overlap = false;
+        if (overlap) th_ = std::thread([this] { loop(); });
+    }
+    ~SerialLane() {
+        if (!th_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+            q_.clear();
+        }
+        cv_.notify_all();
+        th_.join();
+    }
+    SerialLane(const SerialLane&) = delete;
+    SerialLane& operator=(const SerialLane&) = delete;
+
+    bool overlapped() const { return th_.joinable(); }
+    void post(std::function<void()> fn) {
+        if (!th_.joinable()) {
+            fn();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            q_.push_back(std::move(fn));
+        }
+        cv_.notify_all();
+    }
+    // Blocks until every task posted so far has finished.
+    void wait() {
+        if (!th_.joinable()) return;
+        std::unique_lock<std::mutex> lk(mu_);
+        idle_.wait(lk, [&] { return q_.empty() && !busy_; });
+    }
+    double busy_ms() const { return busy_ms_; }  // time spent in tasks; read after wait()
+
+private:
+    void loop() {
+        std::unique_lock<std::mutex> lk(mu_);
+        for (;;) {
+            cv_.wait(lk, [&] { return stop_ || !q_.empty(); });
+            if (stop_) return;
+            std::function<void()> fn = std::move(q_.front());
+            q_.pop_front();
+            busy_ = true;
+            lk.unlock();
+            const auto t0 = std::chrono::steady_clock::now();
+            fn();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            lk.lock();
+            busy_ms_ += ms;
+            busy_ = false;
+            if (q_.empty()) idle_.notify_all();
+        }
+    }
+
+    std::thread th_;
+    std::mutex mu_;
+    std::condition_variable cv_, idle_;
+    std::deque<std::function<void()>> q_;
+    bool stop_ = false, busy_ = false;
+    double busy_ms_ = 0;
+};
 
 // fn(i) for i in [0, n); indices are claimed in chunks of `grain`.
 template <class F>

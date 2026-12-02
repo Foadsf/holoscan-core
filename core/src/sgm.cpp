@@ -25,13 +25,17 @@ inline double label_inv_depth(const SweepParams& p, double label) {
 void build_cost(const RowPoseView& ref, const RowPoseView* src, int ns, const SweepParams& p,
                 std::vector<uint16_t>& cost, std::vector<uint8_t>& valid) {
     const int w = ref.width, h = ref.height, D = p.num_depths;
-    std::vector<uint32_t> cref(static_cast<size_t>(w) * h);
-    census5x5(ref.image, w, h, ref.stride, cref.data());
-    std::vector<std::vector<uint32_t>> cs(ns);
-    for (int s = 0; s < ns; ++s) {
-        cs[s].resize(static_cast<size_t>(src[s].width) * src[s].height);
-        census5x5(src[s].image, src[s].width, src[s].height, src[s].stride, cs[s].data());
-    }
+    // census codes: the views' own (RowPoseView::census) where given, else computed here
+    std::vector<std::vector<uint32_t>> own(ns + 1);
+    auto codes = [&](const RowPoseView& v, std::vector<uint32_t>& buf) -> const uint32_t* {
+        if (v.census) return v.census;
+        buf.resize(static_cast<size_t>(v.width) * v.height);
+        census5x5(v.image, v.width, v.height, v.stride, buf.data());
+        return buf.data();
+    };
+    const uint32_t* cref = codes(ref, own[0]);
+    std::vector<const uint32_t*> cs(ns);
+    for (int s = 0; s < ns; ++s) cs[s] = codes(src[s], own[s + 1]);
     cost.assign(static_cast<size_t>(w) * h * D, kInvalidCost);
     valid.assign(static_cast<size_t>(w) * h * D, 0);
     // rows are independent (each restarts its projection guesses), so they run in parallel
@@ -151,8 +155,10 @@ int plane_sweep_sgm(const RowPoseView& ref, const RowPoseView* sources, int num_
 int filter_depth_consistency(const RowPoseView& ref, float* ref_depth, const RowPoseView* others,
                              const float* const* other_depths, int num_others, float rel_tol, int min_agree) {
     const int w = ref.width, h = ref.height;
-    int kept = 0;
-    for (int y = 0; y < h; ++y) {
+    // Rows are independent (a pixel reads only its own ref depth and the others' depths); counts are summed per row.
+    std::vector<int> kept_row(static_cast<size_t>(std::max(h, 0)), 0);
+    parallel_for(h, [&](int y) {
+        int& kept = kept_row[y];
         for (int x = 0; x < w; ++x) {
             float& z = ref_depth[static_cast<size_t>(y) * w + x];
             if (z <= 0) continue;
@@ -174,7 +180,9 @@ int filter_depth_consistency(const RowPoseView& ref, float* ref_depth, const Row
             if (agree >= min_agree) ++kept;
             else z = 0.f;
         }
-    }
+    }, 4);
+    int kept = 0;
+    for (int k : kept_row) kept += k;
     return kept;
 }
 

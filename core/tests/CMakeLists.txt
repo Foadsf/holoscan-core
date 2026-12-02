@@ -41,6 +41,21 @@ set_tests_properties(test_two_level_threads3 PROPERTIES ENVIRONMENT "HOLOSCAN_CO
 add_test(NAME test_two_level_thread_identity COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --compare t1 t3)
 set_tests_properties(test_two_level_thread_identity PROPERTIES DEPENDS "test_two_level_threads1;test_two_level_threads3")
 
+# Dense stage: the remap-table undistortion equals the per-pixel loop, the CPU lane overlapping the sweeps writes
+# the serial schedule's bytes, and those bytes are the same under 1 and 3 workers. The negative control quantises
+# the undistortion oracle to 1/16 px, which must not match.
+add_executable(test_dense_pipeline test_dense_pipeline.cpp)
+target_link_libraries(test_dense_pipeline PRIVATE holoscan_core_static)
+add_test(NAME test_dense_pipeline_threads1 COMMAND test_dense_pipeline ${CMAKE_CURRENT_BINARY_DIR} --digest t1)
+add_test(NAME test_dense_pipeline_threads3 COMMAND test_dense_pipeline ${CMAKE_CURRENT_BINARY_DIR} --digest t3)
+set_tests_properties(test_dense_pipeline_threads1 PROPERTIES ENVIRONMENT "HOLOSCAN_CORE_THREADS=1")
+set_tests_properties(test_dense_pipeline_threads3 PROPERTIES ENVIRONMENT "HOLOSCAN_CORE_THREADS=3")
+add_test(NAME test_dense_pipeline_thread_identity COMMAND test_dense_pipeline ${CMAKE_CURRENT_BINARY_DIR} --compare t1 t3)
+set_tests_properties(test_dense_pipeline_thread_identity
+                     PROPERTIES DEPENDS "test_dense_pipeline_threads1;test_dense_pipeline_threads3")
+add_test(NAME test_dense_pipeline_negative COMMAND test_dense_pipeline ${CMAKE_CURRENT_BINARY_DIR} --quantise16)
+set_tests_properties(test_dense_pipeline_negative PROPERTIES WILL_FAIL TRUE)
+
 # Mesh colour: a 1-thread run writes the colour hash, the default (all cores) run must reproduce it; without the
 # visibility test the sphere's colour leaks onto the plane behind it and the oracle must fail.
 add_executable(test_colour test_colour.cpp)

@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
     ReconOptions opt;
     bool quiet = false;
     int gpu = 0;  // 1 --gpu, 2 --gpu-only
+    double vk_gpu_ms = 0, vk_host_ms = 0;  // summed over the Vulkan sweeps: submit-to-fence, census + packing + readback
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--profile" && i + 1 < argc) {
@@ -117,11 +118,15 @@ int main(int argc, char** argv) {
         vk = VkSweep::create(&verr);
         if (vk) {
             opt.sweep_backend = "vulkan:" + vk->device_name();
-            opt.sweep = [&vk, quiet](const RowPoseView& r, const RowPoseView* s, int ns, const SweepParams& sp,
-                                     float* d) {
+            opt.sweep = [&vk, quiet, &vk_gpu_ms, &vk_host_ms](const RowPoseView& r, const RowPoseView* s, int ns,
+                                                              const SweepParams& sp, float* d) {
                 std::string e;
                 const int n = vk->run(r, s, ns, sp, d, &e);
                 if (n < 0 && !quiet) std::printf("vulkan sweep fell back to the CPU: %s\n", e.c_str());
+                if (n >= 0) {
+                    vk_gpu_ms += vk->last_gpu_ms();
+                    vk_host_ms += vk->last_host_ms();
+                }
                 return n;
             };
             if (!quiet) std::printf("depth backend: %s\n", opt.sweep_backend.c_str());
@@ -154,6 +159,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "error: %s\n", err.c_str());
         return 1;
     }
+    if (vk_gpu_ms > 0 && !quiet)
+        std::printf("vulkan sweeps: GPU %.0f ms, host %.0f ms\n", vk_gpu_ms, vk_host_ms);
     std::printf("done in %.2f s: %s\n", secs(), argv[2]);
     return 0;
 }

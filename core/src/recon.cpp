@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <memory>
 #include <system_error>
@@ -1239,8 +1240,6 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         *error = "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)";
         return false;
     }
-    std::map<int, std::unique_ptr<ViewData>> views;
-    std::map<int, std::vector<float>> depths;
     SweepParams sp;
     sp.num_depths = opt.num_depths;
     if (opt.mem_budget_bytes > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
@@ -1252,67 +1251,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                           opt.mem_budget_bytes / 1048576.0, sp.num_depths, opt.num_depths));
         }
     }
-    int maps_accel = 0, maps_cpu = 0;
-    double sweep_ms = 0;
-    const auto t_depth = std::chrono::steady_clock::now();
-    for (size_t j = 0; j < refs.size(); ++j) {
-        if (cancelled(cancel)) {
-            *error = "cancelled";
-            return false;
-        }
-        report(progress, "depth", static_cast<double>(j) / refs.size());
-        const int r = refs[j];
-        double lo, med, hi;
-        depth_range(pr, r, &lo, &med, &hi);
-        views[r] = make_view(cap, pr, r);
-        std::vector<std::unique_ptr<ViewData>> tmp;
-        std::vector<RowPoseView> srcs;
-        for (int k : sources[r]) {
-            tmp.push_back(make_view(cap, pr, k));
-            srcs.push_back(tmp.back()->v);
-        }
-        sp.depth_min = lo;
-        sp.depth_max = hi;
-        const RowPoseView& rv = views[r]->v;
-        std::vector<float>& d = depths[r];
-        d.assign(static_cast<size_t>(rv.width) * rv.height, 0.0f);
-        const auto t_sw = std::chrono::steady_clock::now();
-        int got = -1;
-        if (opt.sweep) got = opt.sweep(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
-        if (got >= 0) {
-            ++maps_accel;
-        } else {
-            plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), sp, d.data());
-            ++maps_cpu;
-        }
-        sweep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw).count();
-        const std::vector<uint8_t> tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
-        for (size_t p = 0; p < d.size(); ++p)
-            if (!tex[p]) d[p] = 0.0f;
-    }
-    report(progress, "depth", 1.0);
-    const double depth_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_depth).count();
-    const std::string backend = opt.sweep ? (opt.sweep_backend.empty() ? "accel" : opt.sweep_backend) : "cpu";
-    emit(log, fmt("dense: depth stage %.0f ms (sweep %.0f ms) on %s: %d maps accelerated, %d on the CPU", depth_ms,
-                  sweep_ms, backend.c_str(), maps_accel, maps_cpu));
-    // every map is checked against its neighbours' unfiltered depths (order independent)
-    std::map<int, std::vector<float>> raw = depths;
-    long long kept_total = 0;
-    for (int j = 0; j < static_cast<int>(refs.size()); ++j) {
-        std::vector<RowPoseView> nv;
-        std::vector<const float*> nd;
-        for (int k = std::max(0, j - 2); k < std::min(static_cast<int>(refs.size()), j + 3); ++k)
-            if (k != j) {
-                nv.push_back(views[refs[k]]->v);
-                nd.push_back(raw[refs[k]].data());
-            }
-        if (!nv.empty())
-            kept_total += filter_depth_consistency(views[refs[j]]->v, depths[refs[j]].data(), nv.data(), nd.data(),
-                                                   static_cast<int>(nv.size()), 0.01f,
-                                                   std::min(opt.min_agree, static_cast<int>(nv.size())));
-    }
-    raw.clear();
+    const int nr = static_cast<int>(refs.size());
     const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / pr.K.fx));
     // Colour sources: the keyframes' raw frames (YCbCr when the capture carries chroma, else luma = grey), with
     // exposure x ISO normalised to the median keyframe in linear light (AE may be unlocked; AWB is locked at capture).
@@ -1322,14 +1261,13 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         if (h.exposure_ns > 0 && h.iso > 0) expo.push_back(static_cast<double>(h.exposure_ns) * h.iso);
     }
     const double expo_ref = expo.empty() ? 0.0 : median(expo);
-    std::map<int, ColourSource> csrc;
     int n_chroma = 0;
     double gain_lo = 1.0, gain_hi = 1.0;
     uint8_t col_enc = kEncUnknown;
-    for (int r : refs) {
+    auto colour_source = [&](int r, const RowPoseView& view) {
         const CaptureFrame& fr = cap.frames[r];
         ColourSource s;
-        s.view = views[r]->v;
+        s.view = view;
         s.K = &pr.K;
         s.luma = fr.pixels;
         s.luma_stride = static_cast<int>(fr.header.row_stride);
@@ -1337,27 +1275,88 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         const double e = static_cast<double>(fr.header.exposure_ns) * fr.header.iso;
         s.gain = expo_ref > 0 && e > 0 ? expo_ref / e : 1.0;
         s.weight = pr.blur_px.empty() ? 1.0 : 1.0 / (1.0 + pr.blur_px[r] * pr.blur_px[r]);
+        return s;
+    };
+    for (int r : refs) {
+        const ColourSource s = colour_source(r, RowPoseView{});
         gain_lo = std::min(gain_lo, s.gain);
         gain_hi = std::max(gain_hi, s.gain);
-        if (fr.chroma.cbcr) {
+        if (s.chroma.cbcr) {
             ++n_chroma;
-            col_enc = fr.chroma.encoding;
+            col_enc = s.chroma.encoding;
         }
-        csrc.emplace(r, s);
     }
+
+    // Depth, consistency filter and fusion as a pipeline. The main thread drives the sweep (the GPU when opt.sweep
+    // is set); a serial CPU lane prepares keyframe j + 1 (undistorted views, census codes, texture mask) while
+    // keyframe j sweeps,
+    // and filters and fuses keyframe j - 2 once j's raw depths exist (each map is checked against its two
+    // neighbours on either side). Every step gets the inputs it had in the serial order and the lane runs its
+    // tasks in that order (TSDF updates included), so the output is the serial one; HOLOSCAN_CORE_OVERLAP=0 runs
+    // the same tasks inline for comparison.
+    struct Prep {
+        std::shared_ptr<ViewData> ref;
+        std::vector<std::shared_ptr<ViewData>> src;
+        std::vector<uint8_t> tex;
+        std::vector<uint32_t> census;  // census5x5 of the reference, then of each source
+        double lo = 0, hi = 0;
+        ColourSource cs;
+    };
+    std::vector<Prep> preps(nr);
+    std::vector<std::vector<float>> depths(nr), raw(nr);
+    std::map<int, std::shared_ptr<ViewData>> cache;  // views of recent frames: consecutive keyframes share sources
     TsdfVolume tsdf(vox, 4.0 * vox);
     std::vector<float> pts;
     std::vector<uint8_t> pts_rgb;
-    for (size_t j = 0; j < refs.size(); ++j) {
-        if (cancelled(cancel)) {
-            *error = "cancelled";
-            return false;
+    long long kept_total = 0;
+    int next_fuse = 0;
+    std::vector<std::promise<void>> prepared(nr);
+    std::vector<std::future<void>> prepared_f;
+    for (auto& p : prepared) prepared_f.push_back(p.get_future());
+    auto prepare = [&](int j) {
+        const int r = refs[j];
+        Prep& P = preps[j];
+        auto view = [&](int k) {
+            auto it = cache.find(k);
+            if (it != cache.end()) return it->second;
+            std::shared_ptr<ViewData> v(make_view(cap, pr, k));
+            cache.emplace(k, v);
+            return v;
+        };
+        int first = r;
+        for (int k : sources[r]) first = std::min(first, k);
+        for (auto it = cache.begin(); it != cache.end() && it->first < first;) it = cache.erase(it);
+        P.ref = view(r);
+        for (int k : sources[r]) P.src.push_back(view(k));
+        const RowPoseView& rv = P.ref->v;
+        const size_t px = static_cast<size_t>(rv.width) * rv.height;
+        P.census.resize(px * (1 + P.src.size()));
+        for (size_t v = 0; v <= P.src.size(); ++v) {
+            const RowPoseView& cv = v == 0 ? rv : P.src[v - 1]->v;
+            census5x5(cv.image, cv.width, cv.height, cv.stride, P.census.data() + px * v);
         }
-        report(progress, "fusion", static_cast<double>(j) / refs.size());
-        const RowPoseView& v = views[refs[j]]->v;
-        const std::vector<float>& d = depths[refs[j]];
+        P.tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
+        double med;
+        depth_range(pr, r, &P.lo, &med, &P.hi);
+        P.cs = colour_source(r, rv);
+    };
+    auto fuse = [&](int i) {  // filter keyframe i against its neighbours' raw depths, then fuse it
+        std::vector<RowPoseView> nv;
+        std::vector<const float*> nd;
+        for (int k = std::max(0, i - 2); k < std::min(nr, i + 3); ++k)
+            if (k != i) {
+                nv.push_back(preps[k].ref->v);
+                nd.push_back(raw[k].data());
+            }
+        std::vector<float>& d = depths[i];
+        if (!nv.empty())
+            kept_total += filter_depth_consistency(preps[i].ref->v, d.data(), nv.data(), nd.data(),
+                                                   static_cast<int>(nv.size()), 0.01f,
+                                                   std::min(opt.min_agree, static_cast<int>(nv.size())));
+        if (i >= 2) std::vector<float>().swap(raw[i - 2]);  // no later window reaches back to i - 2
+        const RowPoseView& v = preps[i].ref->v;
         tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med));
-        const ColourSource& cs = csrc.at(refs[j]);
+        const ColourSource& cs = preps[i].cs;
         for (int row = 0; row < v.height; row += 2)
             for (int u = 0; u < v.width; u += 2) {
                 const double z = d[static_cast<size_t>(row) * v.width + u];
@@ -1372,7 +1371,78 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                 for (int a = 0; a < 3; ++a)
                     pts_rgb.push_back(static_cast<uint8_t>(std::lround(255.0 * linear_to_srgb(rgb[a]))));
             }
+        std::vector<float>().swap(d);
+    };
+    int maps_accel = 0, maps_cpu = 0;
+    double sweep_ms = 0;
+    SerialLane lane;  // after everything its tasks touch: see SerialLane
+    auto post_prepare = [&](int j) {
+        lane.post([&, j] {
+            prepare(j);
+            prepared[j].set_value();
+        });
+    };
+    const auto t_depth = std::chrono::steady_clock::now();
+    post_prepare(0);
+    for (int j = 0; j < nr; ++j) {
+        if (cancelled(cancel)) {
+            *error = "cancelled";
+            return false;
+        }
+        report(progress, "depth", static_cast<double>(j) / nr);
+        prepared_f[j].wait();
+        if (j + 1 < nr) post_prepare(j + 1);
+        Prep& P = preps[j];
+        RowPoseView rv = P.ref->v;
+        const size_t npx = static_cast<size_t>(rv.width) * rv.height;
+        rv.census = P.census.data();
+        std::vector<RowPoseView> srcs;
+        for (const auto& s : P.src) {
+            srcs.push_back(s->v);
+            srcs.back().census = P.census.data() + npx * srcs.size();
+        }
+        SweepParams spj = sp;
+        spj.depth_min = P.lo;
+        spj.depth_max = P.hi;
+        std::vector<float> d(static_cast<size_t>(rv.width) * rv.height, 0.0f);
+        const auto t_sw = std::chrono::steady_clock::now();
+        int got = -1;
+        if (opt.sweep) got = opt.sweep(rv, srcs.data(), static_cast<int>(srcs.size()), spj, d.data());
+        if (got >= 0) {
+            ++maps_accel;
+        } else {
+            plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), spj, d.data());
+            ++maps_cpu;
+        }
+        sweep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw).count();
+        P.src.clear();
+        std::vector<uint32_t>().swap(P.census);
+        lane.post([&, j, dj = std::move(d)]() mutable {
+            Prep& Q = preps[j];
+            for (size_t p = 0; p < dj.size(); ++p)
+                if (!Q.tex[p]) dj[p] = 0.0f;
+            std::vector<uint8_t>().swap(Q.tex);
+            raw[j] = dj;
+            depths[j] = std::move(dj);
+            for (; next_fuse <= j - 2; ++next_fuse) fuse(next_fuse);
+        });
     }
+    report(progress, "depth", 1.0);
+    const double depth_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_depth).count();
+    const std::string backend = opt.sweep ? (opt.sweep_backend.empty() ? "accel" : opt.sweep_backend) : "cpu";
+    emit(log, fmt("dense: depth stage %.0f ms (sweep %.0f ms) on %s: %d maps accelerated, %d on the CPU", depth_ms,
+                  sweep_ms, backend.c_str(), maps_accel, maps_cpu));
+    report(progress, "fusion", 0.0);  // the maps not yet filtered and fused (the rest overlapped the sweeps)
+    lane.post([&] {
+        for (; next_fuse < nr; ++next_fuse) fuse(next_fuse);
+    });
+    lane.wait();
+    cache.clear();
+    emit(log, fmt("dense: CPU lane %.0f ms (%s the sweeps)", lane.busy_ms(),
+                  lane.overlapped() ? "overlapping" : "serial with"));
+    std::map<int, ColourSource> csrc;
+    for (int j = 0; j < nr; ++j) csrc.emplace(refs[j], preps[j].cs);
     report(progress, "fusion", 1.0);
     report(progress, "mesh", 0.0);
     Mesh mesh = tsdf.extract(2.0f);
