@@ -27,6 +27,7 @@ namespace holoscan_core {
 namespace {
 
 constexpr int32_t kAccel = 1, kGyro = 4, kGyroUncal = 16, kAccelUncal = 35;
+constexpr int32_t kMag = 2, kRotVec = 11, kMagUncal = 14;
 
 std::string fmt(const char* f, ...) {
     char buf[1024];
@@ -59,6 +60,27 @@ std::string readout_json(const PoseEstimate& pr, const ReadoutFit& rf) {
            ", \"data_scale\": " + json_num(rf.data_scale) + ", \"consistency_sigma\": " + json_num(rf.consistency) +
            ", \"stamp_shift_ms\": " + json_num(-0.5 * (rf.scale - 1.0) * p) + ", \"gate\": " + json_quote(rf.gate) +
            "}";
+}
+
+// recon.json "heading": what the heading prior saw and did (HeadingFit)
+std::string heading_json(const HeadingFit& h, int sensor_type, const std::string& inject) {
+    return "{\"mode\": " + json_quote(h.mode) + ", \"source\": " + json_quote(h.source) + ", \"sensor_type\": " +
+           std::to_string(sensor_type) + ", \"applied\": " + jbool(h.applied) + ", \"gate\": " + json_quote(h.gate) +
+           ", \"samples\": " + std::to_string(h.samples) + ", \"samples_ok\": " + std::to_string(h.samples_ok) +
+           ", \"bins\": " + std::to_string(h.bins) + ", \"bins_ok\": " + std::to_string(h.bins_ok) +
+           ", \"accepted\": " + json_num(h.accepted) + ", \"rejected\": {\"magnitude\": " + json_num(h.rej_magnitude) +
+           ", \"dip\": " + json_num(h.rej_dip) + ", \"horizontal\": " + json_num(h.rej_horizontal) +
+           ", \"accuracy\": " + json_num(h.rej_accuracy) + ", \"innovation\": " + json_num(h.rej_innovation) +
+           "}, \"hard_iron_uT\": " + jv3(h.hard_iron) + ", \"hard_iron_driver_uT\": " + jv3(h.hard_iron_driver) +
+           ", \"field_uT\": " + json_num(h.field_uT) + ", \"dip_deg\": " + json_num(h.dip_deg) +
+           ", \"fit_resid_uT\": " + json_num(h.resid_uT) + ", \"sigma_deg\": " + json_num(h.sigma_deg) +
+           ", \"lag1\": " + json_num(h.lag1) + ", \"rank\": " + std::to_string(h.rank) +
+           ", \"consistency\": " + json_num(h.consistency) + ", \"span_s\": " + json_num(h.span_s) +
+           ", \"yaw_sigma_vision_deg\": " + json_num(h.yaw_sigma_vision_deg) + ", \"yaw_sigma_heading_deg\": " +
+           json_num(h.yaw_sigma_heading_deg) +
+           ", \"drift_vision_deg\": " + json_num(h.drift_vision_deg) + ", \"drift_final_deg\": " +
+           json_num(h.drift_final_deg) + ", \"bg_shift_rad_s\": " + jv3(h.bg_shift) + ", \"yaw_shift_deg\": " +
+           json_num(h.yaw_shift_deg) + (inject.empty() ? std::string() : ", \"inject\": " + json_quote(inject)) + "}";
 }
 
 std::string join(const std::string& dir, const char* name) {
@@ -417,6 +439,62 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         out->t_acc.push_back(s.t_ns);
         out->acc.push_back(mtv(R_dc, v3(s.v[0], s.v[1], s.v[2])));
     }
+    // heading source for the VI-BA (camera frame, like the gyro)
+    HeadingSamples hsamp;
+    int heading_type = 0;
+    std::string inject;
+    if (opt.heading == "report" || opt.heading == "auto") {
+        const bool mag = opt.heading_source != "rotvec";
+        const auto* hs = mag ? cap->sensor({kMagUncal, kMag}) : cap->sensor({kRotVec});
+        heading_type = type_of(hs);
+        hsamp.source = mag ? "mag" : "rotvec";
+        if (hs) {
+            // the frames' span: vision constrains the attitude there, and the drift is reported over it
+            const int64_t t_lo = frames.front().header.t_sensor_ns,
+                          t_hi = frames.back().header.t_sensor_ns + frames.back().header.exposure_ns +
+                                 frames.back().header.rolling_shutter_skew_ns;
+            for (const auto& s : *hs) {
+                if (s.t_ns < t_lo || s.t_ns > t_hi) continue;
+                hsamp.t_ns.push_back(s.t_ns);
+                if (mag) {
+                    hsamp.v.push_back(mtv(R_dc, v3(s.v[0], s.v[1], s.v[2])));
+                } else {
+                    const double x = s.v[0], y = s.v[1], z = s.v[2];
+                    const double w = s.v[3] > 0 || s.v[3] < 0 ? s.v[3] : std::sqrt(std::max(0.0, 1 - x * x - y * y - z * z));
+                    const M3 Rq{{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                                 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                                 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+                    hsamp.R.push_back(Rq * R_dc);  // camera -> OS world
+                    hsamp.accuracy.push_back(s.v[4]);
+                }
+            }
+            if (heading_type == kMagUncal && !hs->empty())
+                hsamp.bias_driver = mtv(R_dc, v3((*hs)[0].v[3], (*hs)[0].v[4], (*hs)[0].v[5]));
+        }
+        if (mag && !hsamp.empty() && (opt.heading_inject_yaw_deg_s != 0 || opt.heading_inject_step_uT != 0)) {
+            // negative controls: turn the field about gravity (0.5 s mean of the accelerometer, camera frame), so
+            // its magnitude and dip stay; or add a constant field from the middle of the scan on
+            const size_t na = out->acc.size();
+            std::vector<V3> cum(na + 1, V3{});
+            for (size_t k = 0; k < na; ++k) cum[k + 1] = cum[k] + out->acc[k];
+            const int64_t t_mid = hsamp.t_ns[hsamp.t_ns.size() / 2], t_first = hsamp.t_ns.front();
+            const V3 step = mtv(R_dc, v3(opt.heading_inject_step_uT, 0, 0));
+            for (size_t k = 0; k < hsamp.t_ns.size(); ++k) {
+                const int64_t t = hsamp.t_ns[k];
+                const size_t lo = std::lower_bound(out->t_acc.begin(), out->t_acc.end(), t - 250000000) - out->t_acc.begin();
+                const size_t hi = std::upper_bound(out->t_acc.begin(), out->t_acc.end(), t + 250000000) - out->t_acc.begin();
+                const V3 gm = cum[hi] - cum[lo];
+                if (opt.heading_inject_yaw_deg_s != 0 && norm(gm) > 0) {
+                    const double a = opt.heading_inject_yaw_deg_s * 3.141592653589793 / 180.0 * (t - t_first) * 1e-9;
+                    hsamp.v[k] = so3_exp((a / norm(gm)) * gm) * hsamp.v[k];
+                }
+                if (t >= t_mid) hsamp.v[k] = hsamp.v[k] + step;
+            }
+            inject = fmt("yaw %g deg/s, step %g uT", opt.heading_inject_yaw_deg_s, opt.heading_inject_step_uT);
+        }
+        emit(log, fmt("heading: %s from sensor type %d, %zu samples%s%s", hsamp.source.c_str(), heading_type,
+                      hsamp.t_ns.size(), inject.empty() ? "" : "; injected ", inject.c_str()));
+    }
     report(progress, "gyro", 0.0);
     out->gyro = GyroIntegrator(tg, wg);
     const GyroIntegrator& gyro = out->gyro;
@@ -661,6 +739,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         // a global shutter (no skew from the header or the profile) has no readout to fit
         vo.readout = out->readout_prior_ms > 0 ? opt.readout : "off";
         vo.readout_prior_sigma = opt.readout_prior_sigma;
+        vo.heading_mode = opt.heading;
+        vo.heading = hsamp.empty() ? nullptr : &hsamp;
         const bool ok = vi_bundle_adjust(K, gyro, tm, out->t_acc, out->acc, &sfm_vi, &sc_vi, &intra, vo,
                                          [&](const std::string& s) { emit(log, s); }, cancel);
         if (cancelled(cancel)) {
@@ -769,7 +849,10 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
                      ", \"scale_sigma\": " + json_num(sc.sigma_s) + ", \"scale_loose\": " + json_num(sc0.s) +
                      ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json +
-                     ", \"readout\": " + readout_json(*out, sfm.readout) + ", \"blur\": " + blur_json + ", \"pose_keyframes\": " +
+                     ", \"readout\": " + readout_json(*out, sfm.readout) +
+                     (opt.heading == "off" ? std::string()
+                                           : ", \"heading\": " + heading_json(sfm.heading, heading_type, inject)) +
+                     ", \"blur\": " + blur_json + ", \"pose_keyframes\": " +
                      kf_json + ", \"pose_check\": " + pc.json() + ", \"warnings\": " + warn_json +
                      (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) + "}";
     out->sfm = std::move(sfm);

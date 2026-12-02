@@ -191,6 +191,10 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
                     cols[q++] = cV(k + 1) + c;
                     st_.add_ext(cols, q);
                 }
+        for (int i = 0; i < n_heading(); ++i) {
+            for (int c = 0; c < 3; ++c) cols[c] = cBG() + c;
+            st_.add_ext(cols, 3);
+        }
         if (has_readout()) {
             cols[0] = cR();
             st_.add_ext(cols, 1);
@@ -407,7 +411,11 @@ void RsProblem::residuals(const std::vector<double>& x, std::vector<double>* r) 
                                 (st.s * (st.P[k + 1][c] - st.P[k][c]) - 0.5 * dt * (st.v[3 * k + c] + st.v[3 * k + 3 + c])) /
                                 sk;
         }
-        if (has_readout()) ek[n_kin()] = (st.rho - 1.0) / vis_.sig_rho;
+        if (n_heading()) {
+            const V3 h = vis_.heading_U * (st.bg - vis_.heading_mu);
+            for (int i = 0; i < 3; ++i) ek[n_kin() + i] = h[i];
+        }
+        if (has_readout()) ek[n_kin() + n_heading()] = (st.rho - 1.0) / vis_.sig_rho;
     }
 }
 
@@ -565,6 +573,8 @@ void RsProblem::jacobian(const std::vector<double>& x, const std::vector<double>
                 *je++ = -wi * 0.5 * dt / sk;
             }
         }
+        for (int i = 0; i < n_heading(); ++i)
+            for (int c = 0; c < 3; ++c) *je++ = vis_.heading_U[3 * i + c];
         if (has_readout()) *je++ = 1.0 / vis_.sig_rho;
     }
 }

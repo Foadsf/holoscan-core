@@ -5,7 +5,7 @@
 // residuals = 2 per observation (pixels), | VI with a stereo view: 2 per observation that has a depth (the second
 //             camera's pixel error along the epipolar line, then 0), | gauge, b_g prior (3), t_d prior, | VI: per
 //             interval rp (3), rv (3), then b_a prior (3) and |g| (1), all inertial rows times w_in, | kinematic
-//             rows (3 per interval), | readout: its prior (1).
+//             rows (3 per interval), | heading: its b_g prior (3), | readout: its prior (1).
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -39,6 +39,11 @@ struct ViSetup {
     // very end: (rho - 1) / sig_rho. readout: 0 none, 1 held (its data Jacobian is zero, so LM keeps it), 2 free.
     int readout = 0;
     double rho_ref = 1, sig_rho = 0.1;
+    // Heading prior (HeadingPrior, already scaled to pixel units): 3 rows heading_U (b_g - heading_mu) over the b_g
+    // columns, after the kinematic rows and before the readout prior. Off when heading is false.
+    bool heading = false;
+    M3 heading_U = zero3();
+    V3 heading_mu{};
 };
 
 // keyframe (one flag per frame, first and last set; null: none): gives lm a coarse level (lm::Structure), so each step
@@ -97,6 +102,7 @@ public:
     int lR() const { return lS() + 1 + 3 * n_ + 6; }
     int n_inertial() const { return vi_ ? 6 * (n_ - 1) + 4 : 0; }
     int n_kin() const { return vi_ && vis_.kin_jerk > 0 ? 3 * (n_ - 1) : 0; }
+    int n_heading() const { return vi_ && vis_.heading ? 3 : 0; }
     bool has_readout() const { return vi_ && vis_.readout > 0; }
     // 2: the data rows see the readout (free), 1: they do not (held); the gate evaluates it at 2 and goes back.
     void set_readout_mode(int m) { vis_.readout = m; }
