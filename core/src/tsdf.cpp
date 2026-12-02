@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Voxel-hash TSDF (8^3 blocks) with ray-based integration and marching-tetrahedra extraction.
+#include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
@@ -60,9 +62,17 @@ struct TsdfVolume::Impl {
         *w = b->w[i];
         return *w > 0;
     }
+    // last block touched: consecutive updates along a ray mostly stay in one block (map nodes do not move)
+    int64_t last_key = INT64_MIN;
+    Block* last = nullptr;
     void update(int x, int y, int z, float sdf, float weight) {
         const int bx = floordiv(x, kB), by = floordiv(y, kB), bz = floordiv(z, kB);
-        Block& b = block_at(bx, by, bz);
+        const int64_t key = pack(bx, by, bz);
+        if (key != last_key) {
+            last = &blocks[key];
+            last_key = key;
+        }
+        Block& b = *last;
         const int i = (x - bx * kB) + kB * ((y - by * kB) + kB * (z - bz * kB));
         const float w0 = b.w[i];
         b.sdf[i] = (b.sdf[i] * w0 + sdf * weight) / (w0 + weight);
@@ -75,6 +85,11 @@ TsdfVolume::~TsdfVolume() { delete impl_; }
 size_t TsdfVolume::block_count() const { return impl_->blocks.size(); }
 
 void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_step, float max_depth) {
+    integrate(v, depth, pixel_step, max_depth, nullptr);
+}
+
+void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_step, float max_depth,
+                           const uint8_t* level) {
     const double vs = impl_->vsize, mu = impl_->trunc;
     pixel_step = std::max(pixel_step, 1);
     for (int y = 0; y < v.height; y += pixel_step) {
@@ -83,6 +98,9 @@ void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_s
         for (int x = 0; x < v.width; x += pixel_step) {
             const float z = depth[static_cast<size_t>(y) * v.width + x];
             if (!(z > 0) || z > max_depth) continue;
+            // a depth from pyramid level l was matched once for 4^l pixels: each carries 4^-l of a measurement
+            const int l = level ? std::min<int>(level[static_cast<size_t>(y) * v.width + x], 3) : 0;
+            const float wgt = 1.f / static_cast<float>(1 << (2 * l));
             const double xc = (x - v.cx) / v.fx, yc = (y - v.cy) / v.fy;
             const double n = std::sqrt(xc * xc + yc * yc + 1.0);
             double dir[3];
@@ -99,10 +117,54 @@ void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_s
                 const double tc = (ix * vs - C[0]) * dir[0] + (iy * vs - C[1]) * dir[1] + (iz * vs - C[2]) * dir[2];
                 const double sdf = r - tc;
                 if (sdf < -mu) continue;
-                impl_->update(ix, iy, iz, static_cast<float>(std::min(1.0, sdf / mu)), 1.f);
+                impl_->update(ix, iy, iz, static_cast<float>(std::min(1.0, sdf / mu)), wgt);
             }
         }
     }
+}
+
+long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_step, float max_depth, float weight) {
+    const double vs = impl_->vsize, mu = impl_->trunc;
+    const double block = vs * kB;
+    pixel_step = std::max(pixel_step, 1);
+    long long updated = 0;
+    for (int y = pixel_step / 2; y < v.height; y += pixel_step) {
+        const double* R = v.R + 9 * y;
+        const double* C = v.C + 3 * y;
+        for (int x = pixel_step / 2; x < v.width; x += pixel_step) {
+            const float z = depth[static_cast<size_t>(y) * v.width + x];
+            if (!(z > 0) || z > max_depth) continue;
+            const double xc = (x - v.cx) / v.fx, yc = (y - v.cy) / v.fy;
+            const double n = std::sqrt(xc * xc + yc * yc + 1.0);
+            double dir[3];
+            for (int i = 0; i < 3; ++i) dir[i] = (R[3 * i] * xc + R[3 * i + 1] * yc + R[3 * i + 2]) / n;
+            const double r = z * n;
+            const double t_end = r - 2.0 * mu;  // free space: clearly in front of the measured surface
+            int64_t last_voxel = INT64_MIN;
+            for (double t = 0.1 * r; t < t_end;) {
+                const double P[3] = {C[0] + t * dir[0], C[1] + t * dir[1], C[2] + t * dir[2]};
+                const int ix = static_cast<int>(std::floor(P[0] / vs + 0.5));
+                const int iy = static_cast<int>(std::floor(P[1] / vs + 0.5));
+                const int iz = static_cast<int>(std::floor(P[2] / vs + 0.5));
+                if (!impl_->find_block(floordiv(ix, kB), floordiv(iy, kB), floordiv(iz, kB))) {
+                    t += 0.5 * block;  // no observed voxel here: skip ahead
+                    continue;
+                }
+                const int64_t key = pack(ix, iy, iz);
+                if (key != last_voxel) {
+                    last_voxel = key;
+                    float s, w;
+                    // only voxels something else put a surface sample into; empty space stays unallocated
+                    if (impl_->voxel(ix, iy, iz, &s, &w) && s < 1.f) {
+                        impl_->update(ix, iy, iz, 1.f, weight);
+                        ++updated;
+                    }
+                }
+                t += 0.5 * vs;
+            }
+        }
+    }
+    return updated;
 }
 
 bool TsdfVolume::sample(const double X[3], float* sdf) const {

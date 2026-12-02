@@ -1145,14 +1145,8 @@ bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
 // ------------------------------------------------------------------------------------------------ dense
 namespace {
 
-struct ViewData {
-    std::vector<uint8_t> img;
-    std::vector<double> R, C;
-    RowPoseView v;
-};
-
-std::unique_ptr<ViewData> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i) {
-    std::unique_ptr<ViewData> d(new ViewData);
+std::unique_ptr<DenseView> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i) {
+    std::unique_ptr<DenseView> d(new DenseView);
     const FrameHeaderV1& h = cap.frames[i].header;
     d->img = undistort_image(pr.K, cap.frames[i].pixels, h.width, h.height, static_cast<int>(h.row_stride));
     pr.pose_at_rows(i, &d->R, &d->C);
@@ -1183,8 +1177,15 @@ void depth_range(const PoseEstimate& pr, int i, double* lo, double* med, double*
     *hi = 1.25 * percentile(z, 98.0);
 }
 
+// Sources of a keyframe: frames with a 4-25 % baseline (of the median depth) on each side in time. "near": the two
+// nearest in time on each side. "spread": on each side the nearest in time and the one whose baseline is closest to
+// kWideBaseline: depth precision grows with the baseline (one sweep label is ~1 px of disparity at 5 %), and the
+// near source keeps the match robust where the wide one is occluded.
+constexpr double kWideBaseline = 0.12;
+
 void select_keyframes(const std::vector<V3>& P, double depth_med, const std::vector<double>& blur,
-                      std::vector<int>* refs_out, std::map<int, std::vector<int>>* sources) {
+                      std::vector<int>* refs_out, std::map<int, std::vector<int>>* sources,
+                      const std::string& policy = "near") {
     const double min_ratio = 0.04, thresh = kBlurThresholdPx, margin = 0.25;
     const int window = 3, n = static_cast<int>(P.size());
     std::vector<int> refs{0};
@@ -1209,14 +1210,71 @@ void select_keyframes(const std::vector<V3>& P, double depth_med, const std::vec
             if (b > 0.04 && b < 0.25) (k < r ? before : after).push_back(k);
         }
         std::vector<int> pick;
-        for (int j = static_cast<int>(before.size()) - 1; j >= 0 && j >= static_cast<int>(before.size()) - 2; --j)
-            pick.push_back(before[j]);
-        for (size_t j = 0; j < after.size() && j < 2; ++j) pick.push_back(after[j]);
+        if (policy == "spread") {
+            // per side: the nearest in time, then the one closest to the wide baseline
+            for (std::vector<int>* side : {&before, &after}) {
+                if (side->empty()) continue;
+                const int first = side == &before ? side->back() : side->front();
+                pick.push_back(first);
+                int wide = -1;
+                double best = 1e9;
+                for (int k : *side) {
+                    const double e = std::fabs(norm(P[k] - P[r]) / depth_med - kWideBaseline);
+                    if (k != first && e < best) best = e, wide = k;
+                }
+                if (wide >= 0) pick.push_back(wide);
+            }
+        } else {
+            for (int j = static_cast<int>(before.size()) - 1; j >= 0 && j >= static_cast<int>(before.size()) - 2; --j)
+                pick.push_back(before[j]);
+            for (size_t j = 0; j < after.size() && j < 2; ++j) pick.push_back(after[j]);
+        }
         if (pick.size() >= 2) (*sources)[r] = pick;
     }
     refs_out->clear();
     for (int r : refs)
         if (sources->count(r)) refs_out->push_back(r);
+}
+
+// --dense-debug: raw little-endian arrays, one file per frame and stage (index.json lists them)
+void dump_raw(const std::string& dir, const std::string& name, const void* p, size_t bytes) {
+    if (dir.empty()) return;
+    FILE* f = std::fopen(join(dir, name.c_str()).c_str(), "wb");
+    if (!f) return;
+    std::fwrite(p, 1, bytes, f);
+    std::fclose(f);
+}
+
+void dump_depth(const std::string& dir, const char* stage, int r, const std::vector<float>& d) {
+    dump_raw(dir, fmt("%s_%04d.f32", stage, r), d.data(), d.size() * sizeof(float));
+}
+
+void dump_view(const std::string& dir, int frame, const RowPoseView& v) {
+    const size_t px = static_cast<size_t>(v.width) * v.height;
+    std::vector<uint8_t> img(px);
+    for (int y = 0; y < v.height; ++y)
+        std::memcpy(&img[static_cast<size_t>(y) * v.width], v.image + static_cast<size_t>(y) * v.stride, v.width);
+    dump_raw(dir, fmt("img_%04d.u8", frame), img.data(), px);
+    dump_raw(dir, fmt("R_%04d.f64", frame), v.R, sizeof(double) * 9 * v.height);
+    dump_raw(dir, fmt("C_%04d.f64", frame), v.C, sizeof(double) * 3 * v.height);
+}
+
+void dump_index(const std::string& dir, const DensePlan& plan, const RowPoseView& v0, int num_depths) {
+    std::string idx = "{\"width\": " + std::to_string(v0.width) + ", \"height\": " + std::to_string(v0.height) +
+                      ", \"fx\": " + json_num(v0.fx) + ", \"fy\": " + json_num(v0.fy) + ", \"cx\": " +
+                      json_num(v0.cx) + ", \"cy\": " + json_num(v0.cy) + ", \"median_depth_m\": " +
+                      json_num(plan.depth_med) + ", \"focal_px\": " + json_num(plan.fx) + ", \"num_depths\": " +
+                      std::to_string(num_depths) + ", \"refs\": [";
+    for (size_t j = 0; j < plan.refs.size(); ++j) {
+        const int r = plan.refs[j];
+        std::string src;
+        for (int k : plan.sources.at(r)) src += (src.empty() ? "" : ", ") + std::to_string(k);
+        idx += (j ? ", " : "") + std::string("{\"frame\": ") + std::to_string(r) + ", \"depth_min\": " +
+               json_num(plan.range.at(r).first) + ", \"depth_max\": " + json_num(plan.range.at(r).second) +
+               ", \"sources\": [" + src + "]}";
+    }
+    idx += "]}\n";
+    dump_raw(dir, "index.json", idx.data(), idx.size());
 }
 
 }  // namespace
@@ -1231,43 +1289,59 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         double lo, hi;
         depth_range(pr, i, &lo, &meds[i], &hi);
     }
-    const double depth_med = median(meds);
-    std::vector<int> refs;
-    std::map<int, std::vector<int>> sources;
-    select_keyframes(pr.p_wc, depth_med, pr.blur_px, &refs, &sources);
-    emit(log, fmt("dense: %zu keyframes, median depth %.3f m", refs.size(), depth_med));
-    if (refs.empty()) {
-        *error = "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)";
-        return false;
+    DensePlan plan;
+    plan.depth_med = median(meds);
+    plan.fx = pr.K.fx;
+    select_keyframes(pr.p_wc, plan.depth_med, pr.blur_px, &plan.refs, &plan.sources, opt.dense_sources);
+    for (int r : plan.refs) {
+        double lo, med, hi;
+        depth_range(pr, r, &lo, &med, &hi);
+        plan.range[r] = {lo, hi};
     }
-    SweepParams sp;
-    sp.num_depths = opt.num_depths;
-    if (opt.mem_budget_bytes > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
-        const double px = static_cast<double>(cap.frames[0].header.width) * cap.frames[0].header.height;
-        const int fit = static_cast<int>(opt.mem_budget_bytes / (px * 7.0));
-        if (fit < sp.num_depths) {
-            sp.num_depths = std::max(32, fit);
-            emit(log, fmt("dense: memory budget %.0f MB -> %d depth planes (requested %d)",
-                          opt.mem_budget_bytes / 1048576.0, sp.num_depths, opt.num_depths));
+    if (!opt.dense_debug_dir.empty()) {
+        // every frame (view, position, blur, depth range), so that a replay can plan keyframes and sources anew
+        std::error_code ec;
+        std::filesystem::create_directories(opt.dense_debug_dir, ec);
+        std::string fj = "{\"frames\": [";
+        for (int i = 0; i < n; ++i) {
+            double lo, med, hi;
+            depth_range(pr, i, &lo, &med, &hi);
+            fj += (i ? ", " : "") + std::string("{\"p\": ") + jv3(pr.p_wc[i]) + ", \"blur\": " +
+                  json_num(pr.blur_px.empty() ? 0.0 : pr.blur_px[i]) + ", \"range\": [" + json_num(lo) + ", " +
+                  json_num(med) + ", " + json_num(hi) + "]}";
+            const std::unique_ptr<DenseView> v = make_view(cap, pr, i);
+            dump_view(opt.dense_debug_dir, i, v->v);
         }
+        fj += "], \"blur\": " + std::string(pr.blur_px.empty() ? "false" : "true") + ", \"focal_px\": " +
+              json_num(pr.K.fx) + "}\n";
+        dump_raw(opt.dense_debug_dir, "frames.json", fj.data(), fj.size());
     }
-    const int nr = static_cast<int>(refs.size());
-    const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / pr.K.fx));
-    // Colour sources: the keyframes' raw frames (YCbCr when the capture carries chroma, else luma = grey), with
-    // exposure x ISO normalised to the median keyframe in linear light (AE may be unlocked; AWB is locked at capture).
+    if (!pr.blur_px.empty() && !plan.refs.empty()) {
+        double ks = 0, km = 0, as = 0;
+        int ab = 0;
+        for (int r : plan.refs) {
+            ks += pr.blur_px[r];
+            km = std::max(km, pr.blur_px[r]);
+            ab += pr.blur_px[r] > kBlurThresholdPx;
+        }
+        for (double b : pr.blur_px) as += b;
+        plan.blur_json = "{\"keyframes_mean\": " + json_num(ks / plan.refs.size()) + ", \"keyframes_max\": " +
+                         json_num(km) + ", \"all_frames_mean\": " + json_num(as / pr.blur_px.size()) +
+                         ", \"threshold_px\": " + json_num(kBlurThresholdPx) + ", \"keyframes_above_threshold\": " +
+                         std::to_string(ab) + "}";
+    }
+    plan.blur_px = pr.blur_px;
+    // exposure x ISO normalised to the median keyframe in linear light (AE may be unlocked; AWB is locked at capture)
     std::vector<double> expo;
-    for (int r : refs) {
+    for (int r : plan.refs) {
         const FrameHeaderV1& h = cap.frames[r].header;
         if (h.exposure_ns > 0 && h.iso > 0) expo.push_back(static_cast<double>(h.exposure_ns) * h.iso);
     }
     const double expo_ref = expo.empty() ? 0.0 : median(expo);
-    int n_chroma = 0;
-    double gain_lo = 1.0, gain_hi = 1.0;
-    uint8_t col_enc = kEncUnknown;
-    auto colour_source = [&](int r, const RowPoseView& view) {
+    plan.colour_of = [&cap, &pr, expo_ref](int r, const RowPoseView& v) {
         const CaptureFrame& fr = cap.frames[r];
         ColourSource s;
-        s.view = view;
+        s.view = v;
         s.K = &pr.K;
         s.luma = fr.pixels;
         s.luma_stride = static_cast<int>(fr.header.row_stride);
@@ -1277,57 +1351,105 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         s.weight = pr.blur_px.empty() ? 1.0 : 1.0 / (1.0 + pr.blur_px[r] * pr.blur_px[r]);
         return s;
     };
-    for (int r : refs) {
-        const ColourSource s = colour_source(r, RowPoseView{});
-        gain_lo = std::min(gain_lo, s.gain);
-        gain_hi = std::max(gain_hi, s.gain);
-        if (s.chroma.cbcr) {
-            ++n_chroma;
-            col_enc = s.chroma.encoding;
+    return dense_from_plan(plan, [&](int i) { return make_view(cap, pr, i); }, out_dir, opt, dense_json, mesh_out,
+                           error, log, progress, cancel);
+}
+
+bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const std::string& out_dir,
+                     const ReconOptions& opt, std::string* dense_json, Mesh* mesh_out, std::string* error,
+                     const ReconLog& log, const ReconProgress& progress, const std::atomic<bool>* cancel) {
+    report(progress, "depth", 0.0);
+    const std::vector<int>& refs = plan.refs;
+    const double depth_med = plan.depth_med;
+    const std::string& dbg = opt.dense_debug_dir;
+    if (!dbg.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(dbg, ec);
+    }
+    emit(log, fmt("dense: %zu keyframes, median depth %.3f m", refs.size(), depth_med));
+    if (refs.empty()) {
+        *error = "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)";
+        return false;
+    }
+    const int nr = static_cast<int>(refs.size());
+    // Views of recent frames (consecutive keyframes share sources). The first keyframe's view is made here: its size
+    // sets the memory budget and the dump index. The CPU lane below makes the others.
+    std::map<int, std::shared_ptr<DenseView>> cache;
+    cache.emplace(refs[0], std::shared_ptr<DenseView>(view_of(refs[0])));
+    const int w0 = cache.at(refs[0])->v.width, h0 = cache.at(refs[0])->v.height;
+    SweepParams sp;
+    sp.num_depths = opt.num_depths;
+    if (opt.mem_budget_bytes > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
+        const double px = static_cast<double>(w0) * h0;
+        const int fit = static_cast<int>(opt.mem_budget_bytes / (px * 7.0));
+        if (fit < sp.num_depths) {
+            sp.num_depths = std::max(32, fit);
+            emit(log, fmt("dense: memory budget %.0f MB -> %d depth planes (requested %d)",
+                          opt.mem_budget_bytes / 1048576.0, sp.num_depths, opt.num_depths));
         }
     }
+    if (!dbg.empty()) dump_index(dbg, plan, cache.at(refs[0])->v, sp.num_depths);
+    auto label_step = [&](int r) {  // one sweep label of keyframe r, in inverse depth (1/m)
+        const std::pair<double, double>& rg = plan.range.at(r);
+        return (1.0 / rg.first - 1.0 / rg.second) / std::max(sp.num_depths - 1, 1);
+    };
+    CoarseToFineParams cp;
+    cp.levels = std::max(1, opt.dense_levels);
+    CoarseToFineStats cstats;
+    const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / plan.fx));
+    // Truncation: at least 4 voxels, and at least dense_trunc_labels sweep labels of depth at the median depth (median
+    // over keyframes of the label step). Two views of one surface differ by about a label; with a narrower band their
+    // samples do not overlap and the fused surface breaks up into layers and holes.
+    double trunc = 4.0 * vox;
+    {
+        std::vector<double> steps;
+        for (int r : refs) steps.push_back(depth_med * depth_med * label_step(r));
+        if (!steps.empty()) trunc = std::max(trunc, opt.dense_trunc_labels * median(steps));
+    }
+    // the multi-view filter checks each map against `win` neighbours on either side
+    const int win = opt.dense_visibility ? 3 : 2;
+    const bool speckle = opt.dense_speckle_px >= 0 && opt.dense_visibility;
+    const int min_px = opt.dense_speckle_px > 0 ? opt.dense_speckle_px : std::max(16, w0 * h0 / 10000);
 
-    // Depth, consistency filter and fusion as a pipeline. The main thread drives the sweep (the GPU when opt.sweep
-    // is set); a serial CPU lane prepares keyframe j + 1 (undistorted views, census codes, texture mask) while
-    // keyframe j sweeps,
-    // and filters and fuses keyframe j - 2 once j's raw depths exist (each map is checked against its two
-    // neighbours on either side). Every step gets the inputs it had in the serial order and the lane runs its
-    // tasks in that order (TSDF updates included), so the output is the serial one; HOLOSCAN_CORE_OVERLAP=0 runs
-    // the same tasks inline for comparison.
+    // Depth, multi-view filter and fusion as a pipeline. The main thread drives the sweeps (the GPU when opt.sweep is
+    // set; depth_coarse_to_fine runs one per pyramid level); a serial CPU lane prepares keyframe j + 1 (undistorted
+    // views, census codes, colour source) while keyframe j sweeps, and filters and fuses keyframe j - win once j's
+    // depths exist. Every step gets the inputs it had in the serial order and the lane runs its tasks in that order
+    // (TSDF updates included), so the output is the serial one; HOLOSCAN_CORE_OVERLAP=0 runs the same tasks inline.
     struct Prep {
-        std::shared_ptr<ViewData> ref;
-        std::vector<std::shared_ptr<ViewData>> src;
-        std::vector<uint8_t> tex;
-        std::vector<uint32_t> census;  // census5x5 of the reference, then of each source
-        double lo = 0, hi = 0;
+        std::shared_ptr<DenseView> ref;
+        std::vector<std::shared_ptr<DenseView>> src;
+        std::vector<uint32_t> census;  // census5x5 of the reference, then of each source (full resolution)
         ColourSource cs;
     };
     std::vector<Prep> preps(nr);
     std::vector<std::vector<float>> depths(nr), raw(nr);
-    std::map<int, std::shared_ptr<ViewData>> cache;  // views of recent frames: consecutive keyframes share sources
-    TsdfVolume tsdf(vox, 4.0 * vox);
+    std::vector<std::vector<uint8_t>> levels(nr);
+    TsdfVolume tsdf(vox, trunc);
     std::vector<float> pts;
     std::vector<uint8_t> pts_rgb;
-    long long kept_total = 0;
+    long long kept_total = 0, removed_fs = 0, speckle_removed = 0;
+    long long by_level[4] = {0, 0, 0, 0};
     int next_fuse = 0;
     std::vector<std::promise<void>> prepared(nr);
     std::vector<std::future<void>> prepared_f;
     for (auto& p : prepared) prepared_f.push_back(p.get_future());
     auto prepare = [&](int j) {
         const int r = refs[j];
+        const std::vector<int>& sources = plan.sources.at(r);
         Prep& P = preps[j];
         auto view = [&](int k) {
             auto it = cache.find(k);
             if (it != cache.end()) return it->second;
-            std::shared_ptr<ViewData> v(make_view(cap, pr, k));
+            std::shared_ptr<DenseView> v(view_of(k));
             cache.emplace(k, v);
             return v;
         };
         int first = r;
-        for (int k : sources[r]) first = std::min(first, k);
+        for (int k : sources) first = std::min(first, k);
         for (auto it = cache.begin(); it != cache.end() && it->first < first;) it = cache.erase(it);
         P.ref = view(r);
-        for (int k : sources[r]) P.src.push_back(view(k));
+        for (int k : sources) P.src.push_back(view(k));
         const RowPoseView& rv = P.ref->v;
         const size_t px = static_cast<size_t>(rv.width) * rv.height;
         P.census.resize(px * (1 + P.src.size()));
@@ -1335,27 +1457,57 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
             const RowPoseView& cv = v == 0 ? rv : P.src[v - 1]->v;
             census5x5(cv.image, cv.width, cv.height, cv.stride, P.census.data() + px * v);
         }
-        P.tex = texture_mask(rv.image, rv.width, rv.height, rv.stride);
-        double med;
-        depth_range(pr, r, &P.lo, &med, &P.hi);
-        P.cs = colour_source(r, rv);
+        if (!dbg.empty()) {
+            dump_view(dbg, r, rv);
+            for (size_t k = 0; k < P.src.size(); ++k) dump_view(dbg, sources[k], P.src[k]->v);
+        }
+        // Colour sources: the keyframes' raw frames (YCbCr when the capture carries chroma, else luma = grey), through
+        // plan.colour_of (reconstruct_dense); a replay without the capture colours grey from the undistorted image.
+        if (plan.colour_of) {
+            P.cs = plan.colour_of(r, rv);
+        } else {
+            P.cs.view = rv;
+            P.cs.luma = rv.image;
+            P.cs.luma_stride = rv.stride;
+        }
     };
-    auto fuse = [&](int i) {  // filter keyframe i against its neighbours' raw depths, then fuse it
+    auto fuse = [&](int i) {  // filter keyframe i against its neighbours' unfiltered depths, then fuse it
+        const int r = refs[i];
+        const RowPoseView& v = preps[i].ref->v;
+        std::vector<float>& d = depths[i];
         std::vector<RowPoseView> nv;
         std::vector<const float*> nd;
-        for (int k = std::max(0, i - 2); k < std::min(nr, i + 3); ++k)
+        std::vector<const uint8_t*> nl;
+        for (int k = std::max(0, i - win); k < std::min(nr, i + win + 1); ++k)
             if (k != i) {
                 nv.push_back(preps[k].ref->v);
                 nd.push_back(raw[k].data());
+                nl.push_back(levels[k].data());
             }
-        std::vector<float>& d = depths[i];
-        if (!nv.empty())
-            kept_total += filter_depth_consistency(preps[i].ref->v, d.data(), nv.data(), nd.data(),
-                                                   static_cast<int>(nv.size()), 0.01f,
-                                                   std::min(opt.min_agree, static_cast<int>(nv.size())));
-        if (i >= 2) std::vector<float>().swap(raw[i - 2]);  // no later window reaches back to i - 2
-        const RowPoseView& v = preps[i].ref->v;
-        tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med));
+        if (!nv.empty()) {
+            const int agree = std::min(opt.min_agree, static_cast<int>(nv.size()));
+            if (opt.dense_visibility) {
+                VisibilityParams vp;
+                vp.min_agree = agree;
+                vp.inv_tol = opt.dense_inv_tol_labels * label_step(r);
+                kept_total += filter_depth_visibility(v, d.data(), levels[i].data(), nv.data(), nd.data(), nl.data(),
+                                                      static_cast<int>(nv.size()), vp, &removed_fs);
+            } else {
+                kept_total += filter_depth_consistency(v, d.data(), nv.data(), nd.data(), static_cast<int>(nv.size()),
+                                                       0.01f, agree);
+            }
+        }
+        if (i >= win) std::vector<float>().swap(raw[i - win]);  // no later window reaches back to i - win
+        if (speckle) {  // each map on its own
+            const int rm = filter_depth_speckles(d.data(), v.width, v.height, 0.02f, min_px, 2.0 * label_step(r));
+            speckle_removed += rm;
+            kept_total -= rm;
+        }
+        const std::vector<uint8_t>& lv = levels[i];
+        for (size_t p = 0; p < d.size(); ++p)
+            if (d[p] > 0 && lv[p] < 4) ++by_level[lv[p]];
+        dump_depth(dbg, "consistent", r, d);
+        tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med), lv.data());
         const ColourSource& cs = preps[i].cs;
         for (int row = 0; row < v.height; row += 2)
             for (int u = 0; u < v.width; u += 2) {
@@ -1371,9 +1523,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                 for (int a = 0; a < 3; ++a)
                     pts_rgb.push_back(static_cast<uint8_t>(std::lround(255.0 * linear_to_srgb(rgb[a]))));
             }
-        std::vector<float>().swap(d);
-    };
-    int maps_accel = 0, maps_cpu = 0;
+    };  // the filtered depths stay: carving below needs every map
     double sweep_ms = 0;
     SerialLane lane;  // after everything its tasks touch: see SerialLane
     auto post_prepare = [&](int j) {
@@ -1402,31 +1552,28 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
             srcs.back().census = P.census.data() + npx * srcs.size();
         }
         SweepParams spj = sp;
-        spj.depth_min = P.lo;
-        spj.depth_max = P.hi;
-        std::vector<float> d(static_cast<size_t>(rv.width) * rv.height, 0.0f);
+        spj.depth_min = plan.range.at(refs[j]).first;
+        spj.depth_max = plan.range.at(refs[j]).second;
+        std::vector<float> d(npx, 0.0f);
+        std::vector<uint8_t> lv(npx, 255);
         const auto t_sw = std::chrono::steady_clock::now();
-        int got = -1;
-        if (opt.sweep) got = opt.sweep(rv, srcs.data(), static_cast<int>(srcs.size()), spj, d.data());
-        if (got >= 0) {
-            ++maps_accel;
-        } else {
-            plane_sweep_sgm(rv, srcs.data(), static_cast<int>(srcs.size()), spj, d.data());
-            ++maps_cpu;
-        }
+        // the full-resolution sweep, texture-gated, with its holes filled from the coarser levels (the census codes
+        // handed in serve the full-resolution sweep; the coarse views carry none and compute their own)
+        depth_coarse_to_fine(rv, srcs.data(), static_cast<int>(srcs.size()), spj, cp, opt.sweep, d.data(), lv.data(),
+                             &cstats);
         sweep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw).count();
         P.src.clear();
         std::vector<uint32_t>().swap(P.census);
-        lane.post([&, j, dj = std::move(d)]() mutable {
-            Prep& Q = preps[j];
-            for (size_t p = 0; p < dj.size(); ++p)
-                if (!Q.tex[p]) dj[p] = 0.0f;
-            std::vector<uint8_t>().swap(Q.tex);
+        lane.post([&, j, dj = std::move(d), lj = std::move(lv)]() mutable {
+            dump_depth(dbg, "masked", refs[j], dj);
+            if (!dbg.empty()) dump_raw(dbg, fmt("level_%04d.u8", refs[j]), lj.data(), lj.size());
             raw[j] = dj;
             depths[j] = std::move(dj);
-            for (; next_fuse <= j - 2; ++next_fuse) fuse(next_fuse);
+            levels[j] = std::move(lj);
+            for (; next_fuse <= j - win; ++next_fuse) fuse(next_fuse);
         });
     }
+    const int maps_accel = cstats.maps_accel, maps_cpu = cstats.maps_cpu;
     report(progress, "depth", 1.0);
     const double depth_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_depth).count();
@@ -1441,8 +1588,32 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     cache.clear();
     emit(log, fmt("dense: CPU lane %.0f ms (%s the sweeps)", lane.busy_ms(),
                   lane.overlapped() ? "overlapping" : "serial with"));
+    if (speckle) emit(log, fmt("dense: speckle filter (< %d px) removed %lld depths", min_px, speckle_removed));
+    emit(log, fmt("dense: depth pyramid %d levels: %lld / %lld / %lld swept depths from full / 1/2 / 1/4; after "
+                  "the multi-view filter %lld / %lld / %lld (%lld removed by free space)",
+                  cp.levels, cstats.px_level[0], cstats.px_level[1], cstats.px_level[2], by_level[0], by_level[1],
+                  by_level[2], removed_fs));
+    long long carved = 0;
+    if (opt.dense_carve_weight > 0) {  // after all keyframes are integrated, so the order does not matter
+        for (int i = 0; i < nr; ++i)
+            carved += tsdf.carve(preps[i].ref->v, depths[i].data(), 2, static_cast<float>(3.0 * depth_med),
+                                 static_cast<float>(opt.dense_carve_weight));
+        emit(log, fmt("dense: free-space carving: %lld voxel updates", carved));
+    }
     std::map<int, ColourSource> csrc;
-    for (int j = 0; j < nr; ++j) csrc.emplace(refs[j], preps[j].cs);
+    int n_chroma = 0;
+    double gain_lo = 1.0, gain_hi = 1.0;
+    uint8_t col_enc = kEncUnknown;
+    for (int i = 0; i < nr; ++i) {
+        const ColourSource& s = preps[i].cs;
+        gain_lo = std::min(gain_lo, s.gain);
+        gain_hi = std::max(gain_hi, s.gain);
+        if (s.chroma.cbcr) {
+            ++n_chroma;
+            col_enc = s.chroma.encoding;
+        }
+        csrc.emplace(refs[i], s);
+    }
     report(progress, "fusion", 1.0);
     report(progress, "mesh", 0.0);
     Mesh mesh = tsdf.extract(2.0f);
@@ -1460,7 +1631,7 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     for (size_t b = 0; b < n_buckets; ++b) {
         size_t best = b * refs.size() / n_buckets;
         for (size_t j = best + 1; j < (b + 1) * refs.size() / n_buckets; ++j)
-            if (!pr.blur_px.empty() && pr.blur_px[refs[j]] < pr.blur_px[refs[best]]) best = j;
+            if (!plan.blur_px.empty() && plan.blur_px[refs[j]] < plan.blur_px[refs[best]]) best = j;
         cviews.push_back(csrc.at(refs[best]));
     }
     ColourOptions copt;
@@ -1492,8 +1663,9 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         *error = "cannot write points.step";
         return false;
     }
-    emit(log, fmt("dense: %lld consistent depths, %zu points, mesh %zu vertices / %zu faces, voxel %.1f mm", kept_total,
-                  npts, mesh.vertices.size() / 3, mesh.faces.size() / 3, vox * 1e3));
+    emit(log, fmt("dense: %lld consistent depths, %zu points, mesh %zu vertices / %zu faces, voxel %.1f mm, "
+                  "truncation %.1f mm", kept_total, npts, mesh.vertices.size() / 3, mesh.faces.size() / 3, vox * 1e3,
+                  trunc * 1e3));
     std::string bbox = "null";  // mesh extent (m) along x, y, z
     if (!mesh.vertices.empty()) {
         float mn[3], mx[3];
@@ -1507,30 +1679,22 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
     std::string kf = "[";
     for (size_t j = 0; j < refs.size(); ++j) kf += (j ? ", " : "") + std::to_string(refs[j]);
     kf += "]";
-    std::string blur = "null";
-    if (!pr.blur_px.empty()) {
-        double ks = 0, km = 0, as = 0;
-        int ab = 0;
-        for (int r : refs) {
-            ks += pr.blur_px[r];
-            km = std::max(km, pr.blur_px[r]);
-            ab += pr.blur_px[r] > kBlurThresholdPx;
-        }
-        for (double b : pr.blur_px) as += b;
-        blur = "{\"keyframes_mean\": " + json_num(ks / refs.size()) + ", \"keyframes_max\": " + json_num(km) +
-               ", \"all_frames_mean\": " + json_num(as / pr.blur_px.size()) + ", \"threshold_px\": " +
-               json_num(kBlurThresholdPx) + ", \"keyframes_above_threshold\": " + std::to_string(ab) + "}";
-    }
-    *dense_json = "{\"keyframes\": " + kf + ", \"voxel_m\": " + json_num(vox) + ", \"n_points\": " +
+    *dense_json = "{\"keyframes\": " + kf + ", \"voxel_m\": " + json_num(vox) + ", \"truncation_m\": " +
+                  json_num(trunc) + ", \"n_points\": " +
                   std::to_string(npts) + ", \"num_depths\": " + std::to_string(sp.num_depths) + ", \"mesh_vertices\": " + std::to_string(mesh.vertices.size() / 3) +
                   ", \"mesh_faces\": " + std::to_string(mesh.faces.size() / 3) + ", \"consistent_depths\": " +
                   std::to_string(kept_total) + ", \"median_depth_m\": " + json_num(depth_med) +
                   ", \"mesh_glb\": " + jbool(glb) + ", \"step_points\": " + std::to_string(step_pts) +
-                  ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + blur + ", \"depth_backend\": " +
+                  ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + plan.blur_json + ", \"depth_backend\": " +
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
                   json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
-                  ", \"colour\": {\"source\": " +
+                  ", \"depth_levels\": " +
+                  std::to_string(cp.levels) + ", \"swept_depths_by_level\": [" + std::to_string(cstats.px_level[0]) +
+                  ", " + std::to_string(cstats.px_level[1]) + ", " + std::to_string(cstats.px_level[2]) + ", " +
+                  std::to_string(cstats.px_level[3]) + "], \"multiview_filter\": " +
+                  json_quote(opt.dense_visibility ? "visibility" : "consistency") + ", \"removed_free_space\": " +
+                  std::to_string(removed_fs) + ", \"removed_speckles\": " + std::to_string(speckle_removed) + ", \"carved_voxel_updates\": " + std::to_string(carved) + ", \"colour\": {\"source\": " +
                   json_quote(col_source) + ", \"encoding\": " +
                   json_quote(n_chroma ? colour_encoding_name(col_enc) : "none") + ", \"keyframes\": " +
                   std::to_string(cst.views) + ", \"keyframes_with_chroma\": " + std::to_string(n_chroma) +
@@ -1542,6 +1706,98 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                   json_num(cst.ms) + "}}";
     if (mesh_out) *mesh_out = std::move(mesh);
     return true;
+}
+
+bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan* plan, DenseViewFn* view_of,
+                     std::string* error) {
+    std::string text;
+    {
+        FILE* f = std::fopen(join(dir, "index.json").c_str(), "rb");
+        if (!f) {
+            *error = "cannot read " + join(dir, "index.json");
+            return false;
+        }
+        char buf[4096];
+        for (size_t k; (k = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, k);
+        std::fclose(f);
+    }
+    std::string perr;
+    const Json idx = Json::parse(text, &perr);
+    if (!perr.empty() || !idx["refs"].is_array()) {
+        *error = "bad index.json: " + perr;
+        return false;
+    }
+    *plan = DensePlan();
+    plan->depth_med = idx["median_depth_m"].num(0);
+    plan->fx = idx["focal_px"].num(idx["fx"].num(0));
+    for (size_t j = 0; j < idx["refs"].size(); ++j) {
+        const Json& e = idx["refs"][j];
+        const int r = static_cast<int>(e["frame"].num(0));
+        plan->refs.push_back(r);
+        plan->range[r] = {e["depth_min"].num(0), e["depth_max"].num(0)};
+        for (double k : e["sources"].numbers()) plan->sources[r].push_back(static_cast<int>(k));
+    }
+    // with every frame dumped (frames.json), plan keyframes and sources anew with this build's select_keyframes
+    if (FILE* f = std::fopen(join(dir, "frames.json").c_str(), "rb")) {
+        std::string ft;
+        char buf[4096];
+        for (size_t k; (k = std::fread(buf, 1, sizeof buf, f)) > 0;) ft.append(buf, k);
+        std::fclose(f);
+        const Json fr = Json::parse(ft, &perr);
+        if (perr.empty() && fr["frames"].is_array()) {
+            std::vector<V3> P;
+            std::vector<double> blur, meds;
+            std::vector<std::pair<double, double>> rng;
+            for (size_t i = 0; i < fr["frames"].size(); ++i) {
+                const Json& e = fr["frames"][i];
+                const std::vector<double> p = e["p"].numbers(), r = e["range"].numbers();
+                if (p.size() != 3 || r.size() != 3) break;
+                P.push_back(V3{{p[0], p[1], p[2]}});
+                blur.push_back(e["blur"].num(0));
+                meds.push_back(r[1]);
+                rng.push_back({r[0], r[2]});
+            }
+            if (P.size() == fr["frames"].size() && !P.empty()) {
+                if (!fr["blur"].boolean(true)) blur.clear();
+                plan->depth_med = median(meds);
+                plan->refs.clear();
+                plan->range.clear();
+                select_keyframes(P, plan->depth_med, blur, &plan->refs, &plan->sources, opt.dense_sources);
+                for (int r : plan->refs) plan->range[r] = rng[static_cast<size_t>(r)];
+            }
+        }
+    }
+    const int w = static_cast<int>(idx["width"].num(0)), h = static_cast<int>(idx["height"].num(0));
+    const double fx = idx["fx"].num(0), fy = idx["fy"].num(0), cx = idx["cx"].num(0), cy = idx["cy"].num(0);
+    *view_of = [dir, w, h, fx, fy, cx, cy](int i) {
+        std::unique_ptr<DenseView> d(new DenseView);
+        d->img.assign(static_cast<size_t>(w) * h, 0);
+        d->R.assign(static_cast<size_t>(h) * 9, 0.0);
+        d->C.assign(static_cast<size_t>(h) * 3, 0.0);
+        auto rd = [&](const char* pat, void* p, size_t bytes) {
+            FILE* f = std::fopen(join(dir, fmt(pat, i).c_str()).c_str(), "rb");
+            if (!f) return;
+            const size_t got = std::fread(p, 1, bytes, f);
+            (void)got;
+            std::fclose(f);
+        };
+        rd("img_%04d.u8", d->img.data(), d->img.size());
+        rd("R_%04d.f64", d->R.data(), d->R.size() * sizeof(double));
+        rd("C_%04d.f64", d->C.data(), d->C.size() * sizeof(double));
+        RowPoseView& v = d->v;
+        v.width = w;
+        v.height = h;
+        v.fx = fx;
+        v.fy = fy;
+        v.cx = cx;
+        v.cy = cy;
+        v.image = d->img.data();
+        v.stride = w;
+        v.R = d->R.data();
+        v.C = d->C.data();
+        return d;
+    };
+    return !plan->refs.empty();
 }
 
 // ------------------------------------------------------------------------------------------------ run

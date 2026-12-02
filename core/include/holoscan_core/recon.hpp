@@ -7,10 +7,14 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "holoscan_core/capture_reader.hpp"
+#include "holoscan_core/colour.hpp"
 #include "holoscan_core/dense.hpp"
 #include "holoscan_core/pose.hpp"
 
@@ -42,6 +46,30 @@ struct ReconOptions {
     double mem_budget_bytes = 0;
     double voxel_m = 0.0;           // 0: clip(2 depth_med / fx, 1.5 mm, 10 mm)
     int min_agree = 2;
+    // Depth pyramid (depth_coarse_to_fine): 1 = full resolution only, 3 = also 1/2 and 1/4 to fill plain surfaces.
+    int dense_levels = 3;
+    // Multi-view filter: true = agreement plus free-space violations over +-3 keyframes (filter_depth_visibility),
+    // false = agreement only over +-2 keyframes (filter_depth_consistency, the filter before dense_levels existed).
+    bool dense_visibility = true;
+    // Sweep sources per keyframe: "near" = the two nearest in time on each side; "spread" = on each side the nearest
+    // and the one closest to a 12 % baseline (select_keyframes in recon.cpp).
+    std::string dense_sources = "spread";
+    // Visibility agreement floor in sweep labels of the reference (VisibilityParams::inv_tol); 0: 1 % only.
+    double dense_inv_tol_labels = 1.0;
+    // TSDF truncation: max(4 voxels, this many sweep labels of depth at the median depth). 0: 4 voxels (the
+    // truncation before this option existed). Default 0: on scan 175125, 2 labels (18 mm) raised the free-space
+    // floaters from 1.7 % to 4.0 % of the mesh vertices.
+    double dense_trunc_labels = 0.0;
+    // Free-space carving weight per ray (TsdfVolume::carve, every 2nd pixel of each keyframe's filtered depth);
+    // 0: off. On scan 175125, free-space floaters per mesh vertex: weight 1: 0.89 %, 8: 0.50 %, 32: 0.46 %
+    // (old dense stage: 0.68 %), with the same coverage.
+    double dense_carve_weight = 8.0;
+    // Speckle filter after the multi-view filter (filter_depth_speckles): regions below this many pixels are
+    // dropped. 0: width x height / 10000 (92 px at 1280x720); < 0: off.
+    int dense_speckle_px = 0;
+    // Non-empty: the dense stage writes each keyframe's image, row poses and depth map after every stage into this
+    // directory (index.json describes the files). For measuring coverage; empty in production.
+    std::string dense_debug_dir;
     // Accelerometer stream: "" = calibrated (1) if recorded, else uncalibrated (35); "uncal" = 35 first, using
     // its raw values (v[0..2]; the driver's bias estimate in v[3..5] is ignored, the scale stage estimates b_a).
     std::string accel;
@@ -168,6 +196,36 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
                        const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
                        const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
                        const std::atomic<bool>* cancel = nullptr);
+
+// The dense stage after keyframe selection: what reconstruct_dense hands to dense_from_plan, and what a dense debug
+// dump (ReconOptions::dense_debug_dir) stores so that holoscan_dense can replay the stage without the pose stage.
+struct DenseView {
+    std::vector<uint8_t> img;  // undistorted, width x height
+    std::vector<double> R, C;  // row poses (RowPoseView)
+    RowPoseView v;             // points into img, R, C
+};
+struct DensePlan {
+    std::vector<int> refs;                             // keyframes
+    std::map<int, std::vector<int>> sources;           // per keyframe
+    std::map<int, std::pair<double, double>> range;    // per keyframe: sweep depth_min, depth_max
+    double depth_med = 0;                              // median scene depth (m)
+    double fx = 0;                                     // focal length (px), for the default voxel size
+    std::string blur_json = "null";                    // "keyframe_blur_px" of the summary
+    std::vector<double> blur_px;                       // per frame (may be empty): picks the colour keyframes
+    // Colour source of a keyframe (reconstruct_dense: its raw frame through K, exposure-normalised); empty (a dump
+    // replay): grey from the undistorted image of the view.
+    std::function<ColourSource(int frame, const RowPoseView& view)> colour_of;
+};
+using DenseViewFn = std::function<std::unique_ptr<DenseView>(int frame)>;
+
+bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const std::string& out_dir,
+                     const ReconOptions& opt, std::string* dense_json, Mesh* mesh, std::string* error,
+                     const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
+                     const std::atomic<bool>* cancel = nullptr);
+// Reads a dense debug dump back (index.json, img/R/C of every keyframe and source). When the dump holds every frame
+// (frames.json), keyframes and sources are planned anew with opt.dense_sources.
+bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan* plan, DenseViewFn* view_of,
+                     std::string* error);
 
 struct ReconOutput {
     std::string summary_json;  // recon.json content

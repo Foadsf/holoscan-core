@@ -18,7 +18,7 @@ set(HSC_CORE_SOURCES
   src/capture.cpp
   src/census.cpp
 )
-foreach(extra src/geometry.cpp src/sgm.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
+foreach(extra src/geometry.cpp src/sgm.cpp src/dense_fill.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
               src/linalg.cpp src/json.cpp src/capture_reader.cpp src/imu.cpp src/tracker.cpp src/lm.cpp
               src/sfm.cpp src/keyframes.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp src/marker.cpp
               src/stereo.cpp src/colour.cpp)

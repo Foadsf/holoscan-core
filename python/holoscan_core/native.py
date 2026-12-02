@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 _NAMES = {"win32": ["holoscan_core.dll", "libholoscan_core.dll"], "darwin": ["libholoscan_core.dylib"]}.get(sys.platform, ["libholoscan_core.so"])
 
 
@@ -61,9 +61,16 @@ def lib() -> C.CDLL:
         "hsc_census5x5": (None, [vp, i, i, i, vp]),
         "hsc_plane_sweep": (i, [C.POINTER(S3dView), C.POINTER(S3dView), i, C.POINTER(S3dSweepParams), vp]),
         "hsc_filter_consistency": (i, [C.POINTER(S3dView), vp, C.POINTER(S3dView), C.POINTER(vp), i, f, i]),
+        "hsc_depth_coarse_to_fine": (i, [C.POINTER(S3dView), C.POINTER(S3dView), i, C.POINTER(S3dSweepParams), i, f,
+                                         vp, vp, C.POINTER(C.c_longlong)]),
+        "hsc_filter_visibility": (i, [C.POINTER(S3dView), vp, vp, C.POINTER(S3dView), C.POINTER(vp), C.POINTER(vp), i,
+                                      f, f, i, d, C.POINTER(C.c_longlong)]),
+        "hsc_filter_speckles": (i, [vp, i, i, f, i, d]),
+        "hsc_tsdf_carve": (C.c_longlong, [vp, C.POINTER(S3dView), vp, i, f, f]),
         "hsc_tsdf_create": (vp, [d, d]),
         "hsc_tsdf_destroy": (None, [vp]),
         "hsc_tsdf_integrate": (None, [vp, C.POINTER(S3dView), vp, i, f]),
+        "hsc_tsdf_integrate_levels": (None, [vp, C.POINTER(S3dView), vp, i, f, vp]),
         "hsc_tsdf_extract": (C.c_longlong, [vp, f, C.POINTER(C.c_longlong)]),
         "hsc_tsdf_copy_mesh": (None, [vp, vp, vp]),
         "hsc_tsdf_block_count": (C.c_longlong, [vp]),
@@ -131,6 +138,47 @@ def filter_consistency(ref: View, ref_depth: np.ndarray, others: list[View], oth
     return lib().hsc_filter_consistency(C.byref(r), ref_depth.ctypes.data, ov, ptrs, len(od), rel_tol, min_agree)
 
 
+def depth_coarse_to_fine(ref: View, sources: list[View], num_depths=64, depth_min=0.1, depth_max=1.0, levels=3,
+                         level_tol=0.02, p1=10, p2=120, uniqueness=0.97,
+                         min_valid_sources=1) -> tuple[np.ndarray, np.ndarray, list[int]]:
+    """Texture-gated sweep at full resolution with its holes filled from 1/2, 1/4 ... (C++ depth_coarse_to_fine,
+    CPU sweep). Returns (depth, level per pixel with 255 = none, depths taken from each level)."""
+    srcs = (S3dView * len(sources))(*[s.struct() for s in sources])
+    params = S3dSweepParams(num_depths, depth_min, depth_max, p1, p2, uniqueness, min_valid_sources)
+    depth = np.zeros((ref.height, ref.width), np.float32)
+    level = np.zeros((ref.height, ref.width), np.uint8)
+    px = (C.c_longlong * 4)()
+    r = ref.struct()
+    lib().hsc_depth_coarse_to_fine(C.byref(r), srcs, len(sources), C.byref(params), levels, level_tol,
+                                   depth.ctypes.data, level.ctypes.data, px)
+    return depth, level, [int(v) for v in px]
+
+
+def filter_visibility(ref: View, ref_depth: np.ndarray, ref_level: np.ndarray | None, others: list[View],
+                      other_depths: list[np.ndarray], other_levels: list[np.ndarray] | None, rel_tol=0.01,
+                      free_space_tol=0.03, min_agree=2, inv_tol=0.0) -> tuple[int, int]:
+    """C++ filter_depth_visibility (in place on ref_depth). Returns (kept, removed by free space)."""
+    od = [np.ascontiguousarray(d, np.float32) for d in other_depths]
+    ptrs = (C.c_void_p * len(od))(*[d.ctypes.data for d in od])
+    ol = None if other_levels is None else [np.ascontiguousarray(v, np.uint8) for v in other_levels]
+    lptrs = None if ol is None else (C.c_void_p * len(ol))(*[v.ctypes.data for v in ol])
+    rl = None if ref_level is None else np.ascontiguousarray(ref_level, np.uint8)
+    ov = (S3dView * len(others))(*[o.struct() for o in others])
+    removed = C.c_longlong(0)
+    r = ref.struct()
+    assert ref_depth.dtype == np.float32 and ref_depth.flags.c_contiguous
+    kept = lib().hsc_filter_visibility(C.byref(r), ref_depth.ctypes.data, None if rl is None else rl.ctypes.data, ov,
+                                       ptrs, lptrs, len(od), rel_tol, free_space_tol, min_agree, inv_tol,
+                                       C.byref(removed))
+    return int(kept), int(removed.value)
+
+
+def filter_speckles(depth: np.ndarray, rel_tol=0.02, min_px=92, inv_tol=0.0) -> int:
+    """C++ filter_depth_speckles (in place). Returns the number of depths removed."""
+    assert depth.dtype == np.float32 and depth.flags.c_contiguous
+    return int(lib().hsc_filter_speckles(depth.ctypes.data, depth.shape[1], depth.shape[0], rel_tol, min_px, inv_tol))
+
+
 class Tsdf:
     def __init__(self, voxel: float, truncation: float):
         self._h = lib().hsc_tsdf_create(voxel, truncation)
@@ -140,10 +188,22 @@ class Tsdf:
         if h:
             lib().hsc_tsdf_destroy(h)
 
-    def integrate(self, view: View, depth: np.ndarray, pixel_step=1, max_depth=2.0) -> None:
+    def integrate(self, view: View, depth: np.ndarray, pixel_step=1, max_depth=2.0,
+                  level: np.ndarray | None = None) -> None:
+        """level: depth_coarse_to_fine's level per pixel (a level-l depth weighs 4^-l); None = all full resolution."""
         d = np.ascontiguousarray(depth, np.float32)
         s = view.struct()
-        lib().hsc_tsdf_integrate(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth)
+        if level is None:
+            lib().hsc_tsdf_integrate(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth)
+        else:
+            lv = np.ascontiguousarray(level, np.uint8)
+            lib().hsc_tsdf_integrate_levels(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth, lv.ctypes.data)
+
+    def carve(self, view: View, depth: np.ndarray, pixel_step=2, max_depth=2.0, weight=1.0) -> int:
+        """Free-space carving (C++ TsdfVolume::carve). Returns the number of voxel updates."""
+        d = np.ascontiguousarray(depth, np.float32)
+        s = view.struct()
+        return int(lib().hsc_tsdf_carve(self._h, C.byref(s), d.ctypes.data, pixel_step, max_depth, weight))
 
     def extract(self, min_weight=1.0) -> tuple[np.ndarray, np.ndarray]:
         nv = C.c_longlong(0)

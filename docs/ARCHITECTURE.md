@@ -11,8 +11,8 @@ phone (android/)                          host (python/ + core/)
 │ CaptureResult metadata ─┘   writer      │              linear init + bundle adjustment      │
 │                     thread ─► scan.mcap ─►            (positions, points, b_g, t_d)        │
 │ core/ (C++17): MCAP writer   │   adb    │ scale.py     metric scale, gravity, accel bias    │
-│ report_<run>.json            │   pull   │ dense.py ─► core/ plane sweep (Census + SGM) ─►   │
-└──────────────────────────────┘          │              consistency filter ─► TSDF ─► mesh   │
+│ report_<run>.json            │   pull   │ dense.py ─► core/ plane sweep (Census + SGM) x3   │
+└──────────────────────────────┘          │     ─► visibility filter ─► TSDF+carving ─► mesh  │
                                           │ evaluate.py  gates against ground truth (twin)    │
                                           └───────────────────────────────────────────────────┘
 ```

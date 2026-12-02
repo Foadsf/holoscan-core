@@ -9,11 +9,14 @@
 // VI-BA as tele observations, which fix its scale (--no-stereo-ba: scale the IMU result by the median stereo
 // factor instead); --stereo off skips stereo, --stereo-report-only keeps the IMU scale and reports the ratio.
 // --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
+// --dense-debug DIR writes every keyframe's image, row poses and per-stage depth maps to DIR. With --dense-from, the
+// first argument is such a DIR instead of a capture: the dense stage is replayed from it (no pose stage) into out_dir.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -35,11 +38,11 @@ int main(int argc, char** argv) {
                      "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
-                     "[--quiet]\n");
+                     "[--dense-debug DIR] [--dense-from] [--quiet]\n");
         return 2;
     }
     ReconOptions opt;
-    bool quiet = false;
+    bool quiet = false, dense_from = false;
     int gpu = 0;  // 1 --gpu, 2 --gpu-only
     double vk_gpu_ms = 0, vk_host_ms = 0;  // summed over the Vulkan sweeps: submit-to-fence, census + packing + readback
     for (int i = 3; i < argc; ++i) {
@@ -104,6 +107,26 @@ int main(int argc, char** argv) {
             opt.stereo_max_frames = std::atoi(argv[++i]);
         } else if (a == "--stereo-ba-rate" && i + 1 < argc) {
             opt.stereo_ba_max_rate_rad_s = std::atof(argv[++i]);
+        } else if (a == "--dense-debug" && i + 1 < argc) {
+            opt.dense_debug_dir = argv[++i];
+        } else if (a == "--dense-from") {
+            dense_from = true;
+        } else if (a == "--dense-levels" && i + 1 < argc) {
+            opt.dense_levels = std::atoi(argv[++i]);
+        } else if (a == "--no-visibility") {
+            opt.dense_visibility = false;
+        } else if (a == "--dense-sources" && i + 1 < argc) {
+            opt.dense_sources = argv[++i];
+        } else if (a == "--inv-tol-labels" && i + 1 < argc) {
+            opt.dense_inv_tol_labels = std::atof(argv[++i]);
+        } else if (a == "--carve" && i + 1 < argc) {
+            opt.dense_carve_weight = std::atof(argv[++i]);
+        } else if (a == "--num-depths" && i + 1 < argc) {
+            opt.num_depths = std::atoi(argv[++i]);
+        } else if (a == "--trunc-labels" && i + 1 < argc) {
+            opt.dense_trunc_labels = std::atof(argv[++i]);
+        } else if (a == "--speckle-px" && i + 1 < argc) {
+            opt.dense_speckle_px = std::atoi(argv[++i]);
         } else if (a == "--quiet") {
             quiet = true;
         } else {
@@ -146,15 +169,35 @@ int main(int argc, char** argv) {
     std::string last;
     ReconOutput out;
     std::string err;
-    const bool ok = run_recon(
-        argv[1], argv[2], opt, &out, &err,
-        [&](const std::string& s) {
-            if (!quiet) std::printf("%s\n", s.c_str());
-        },
-        [&](const std::string& stage, double) {
-            if (stage != last && !quiet) std::printf("[%7.2f s] %s\n", secs(), stage.c_str());
-            last = stage;
-        });
+    const ReconLog log_fn = [&](const std::string& s) {
+        if (!quiet) std::printf("%s\n", s.c_str());
+        std::fflush(stdout);
+    };
+    const ReconProgress progress_fn = [&](const std::string& stage, double) {
+        if (stage != last && !quiet) std::printf("[%7.2f s] %s\n", secs(), stage.c_str());
+        std::fflush(stdout);
+        last = stage;
+    };
+    bool ok;
+    if (dense_from) {
+        // replay the dense stage of a --dense-debug dump (argv[1]) into argv[2]: same poses, no pose stage
+        DensePlan plan;
+        DenseViewFn view_of;
+        std::string dj;
+        std::error_code ec;
+        std::filesystem::create_directories(argv[2], ec);
+        ok = load_dense_dump(argv[1], opt, &plan, &view_of, &err) &&
+             dense_from_plan(plan, view_of, argv[2], opt, &dj, &out.mesh, &err, log_fn, progress_fn);
+        if (ok) {
+            FILE* f = std::fopen((std::string(argv[2]) + "/dense.json").c_str(), "w");
+            if (f) {
+                std::fprintf(f, "%s\n", dj.c_str());
+                std::fclose(f);
+            }
+        }
+    } else {
+        ok = run_recon(argv[1], argv[2], opt, &out, &err, log_fn, progress_fn);
+    }
     if (!ok) {
         std::fprintf(stderr, "error: %s\n", err.c_str());
         return 1;

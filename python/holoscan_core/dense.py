@@ -1,6 +1,7 @@
-"""Dense stage: rolling-shutter plane-sweep SGM on keyframes (native core), texture mask (noise-relative),
-multi-view consistency filter (a depth must agree with >= 2 neighbouring keyframes), TSDF fusion,
-marching-tetrahedra mesh. Every view carries per-row poses from the pose pipeline."""
+"""Dense stage: rolling-shutter plane-sweep SGM on keyframes (native core) at full, 1/2 and 1/4 resolution, each
+texture-gated at its own scale (noise-relative), coarse depths filling the full-resolution holes; multi-view
+visibility filter (a depth must agree with >= 2 neighbouring keyframes, and no more of them may see past it than
+agree); TSDF fusion, marching-tetrahedra mesh. Every view carries per-row poses from the pose pipeline."""
 from __future__ import annotations
 
 import json
@@ -12,6 +13,8 @@ import numpy as np
 
 from . import native
 from .blur import BLUR_THRESHOLD_PX
+
+WIDE_BASELINE = 0.12  # recon.cpp kWideBaseline: the wide source's baseline / median depth
 
 
 def write_ply(path: Path, V: np.ndarray, F: np.ndarray | None = None) -> None:
@@ -71,14 +74,18 @@ def _view(pr, cap, i: int, with_image: bool = True) -> native.View:
 
 
 def select_keyframes(pr, depth_med: float, min_ratio: float = 0.04, blur_px: np.ndarray | None = None,
-                     blur_thresh: float = BLUR_THRESHOLD_PX, window: int = 3, blur_margin: float = 0.25
-                     ) -> tuple[list[int], dict[int, list[int]]]:
+                     blur_thresh: float = BLUR_THRESHOLD_PX, window: int = 3, blur_margin: float = 0.25,
+                     policy: str = "spread") -> tuple[list[int], dict[int, list[int]]]:
     """Reference frames spaced by ~min_ratio x depth of baseline; sources: neighbours with 4-25 % baseline.
 
     Blur-aware (blur_px per frame, defaults to pr.blur_px): the first frame that satisfies the baseline criterion
     is the default reference; among it and the next window-1 frames (all of which satisfy it too) the sharpest
     replaces it when the default is above blur_thresh or is blurrier than that sharpest by more than blur_margin
-    px. Without an alternative (or without blur data) the default stays."""
+    px. Without an alternative (or without blur data) the default stays.
+
+    Sources (policy): "near" = the two nearest in time on each side; "spread" = on each side the nearest and the
+    one whose baseline is closest to WIDE_BASELINE (depth precision grows with baseline; the near one keeps the match
+    where the wide one is occluded). recon.cpp select_keyframes."""
     P = pr.p_wc
     if blur_px is None:
         blur_px = getattr(pr, "blur_px", None)
@@ -103,7 +110,19 @@ def select_keyframes(pr, depth_med: float, min_ratio: float = 0.04, blur_px: np.
         if len(cand) == 0:
             continue
         before, after = cand[cand < r], cand[cand > r]
-        pick = list(before[-2:][::-1]) + list(after[:2]) if len(before) + len(after) else []
+        if policy == "spread":
+            pick = []
+            sides = ((before, before[-1] if len(before) else None), (after, after[0] if len(after) else None))
+            for side, first in sides:
+                if first is None:
+                    continue
+                pick.append(int(first))
+                rest = [int(k) for k in side if k != first]
+                if rest:  # first minimum of |baseline - wide| in index order, as std::fabs < best in C++
+                    e = [abs(float(np.linalg.norm(P[k] - P[r])) / depth_med - WIDE_BASELINE) for k in rest]
+                    pick.append(rest[int(np.argmin(e))])
+        else:
+            pick = list(before[-2:][::-1]) + list(after[:2]) if len(before) + len(after) else []
         if len(pick) >= 2:
             sources[r] = [int(k) for k in pick[:4]]
     return [r for r in refs if r in sources], sources
@@ -145,35 +164,68 @@ def depth_range(pr, i: int) -> tuple[float, float, float]:
 
 
 def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int = 96, min_agree: int = 2,
-                log=print) -> dict:
+                levels: int = 3, visibility: bool = True, sources_policy: str = "spread", inv_tol_labels: float = 1.0,
+                speckle_px: int = 0, carve_weight: float = 8.0, log=print) -> dict:
+    """Same steps as the C++ dense stage (recon.cpp dense_from_plan): per keyframe the texture-gated sweep with its
+    holes filled from 1/2 and 1/4 resolution (native.depth_coarse_to_fine; levels=1: full resolution only), then
+    the multi-view filter (visibility: agreement within max(1 %, inv_tol_labels sweep labels) and free space over +-3
+    keyframes; else agreement within 1 % over +-2), the speckle filter (regions < speckle_px, 0: w*h/10000, < 0: off),
+    TSDF fusion with free-space carving (carve_weight, 0: off) and marching tetrahedra."""
     if not native.available():
         raise native.NativeUnavailable("dense stage needs the holoscan_core core library (set HOLOSCAN_CORE_LIB)")
     meds = [depth_range(pr, i)[1] for i in range(len(pr.p_wc))]
     depth_med = float(np.median(meds))
-    refs, sources = select_keyframes(pr, depth_med)
+    refs, sources = select_keyframes(pr, depth_med, policy=sources_policy)
     log(f"dense: {len(refs)} keyframes, median depth {depth_med:.3f} m")
-    views, depths = {}, {}
+    views, depths, lv = {}, {}, {}
+    by_level = np.zeros(4, np.int64)
+    label = {}  # one sweep label in inverse depth (1/m) per keyframe
     for r in refs:
         lo, _, hi = depth_range(pr, r)
+        label[r] = (1.0 / lo - 1.0 / hi) / max(num_depths - 1, 1)
         views[r] = _view(pr, cap, r)
         srcs = [_view(pr, cap, k) for k in sources[r]]
-        depths[r] = native.plane_sweep(views[r], srcs, num_depths=num_depths, depth_min=lo, depth_max=hi)
-        depths[r][~texture_mask(pinhole_image(pr, cap, r))] = 0.0
+        depths[r], lv[r], px = native.depth_coarse_to_fine(views[r], srcs, num_depths=num_depths, depth_min=lo,
+                                                           depth_max=hi, levels=levels)
+        by_level += px
     # every map is checked against its neighbours' unfiltered depths, so the result does not depend on order
     raw = {r: depths[r].copy() for r in refs}
-    kept_total = 0
+    kept_total = removed_fs = 0
+    win = 3 if visibility else 2
     for j, r in enumerate(refs):
-        nb = [refs[k] for k in range(max(0, j - 2), min(len(refs), j + 3)) if k != j]
-        if nb:
+        nb = [refs[k] for k in range(max(0, j - win), min(len(refs), j + win + 1)) if k != j]
+        if not nb:
+            continue
+        if visibility:
+            kept, rm = native.filter_visibility(views[r], depths[r], lv[r], [views[k] for k in nb],
+                                                [raw[k] for k in nb], [lv[k] for k in nb], rel_tol=0.01,
+                                                free_space_tol=0.03, min_agree=min(min_agree, len(nb)),
+                                                inv_tol=inv_tol_labels * label[r])
+            kept_total += kept
+            removed_fs += rm
+        else:
             kept_total += native.filter_consistency(views[r], depths[r], [views[k] for k in nb],
                                                     [raw[k] for k in nb], rel_tol=0.01,
                                                     min_agree=min(min_agree, len(nb)))
+    removed_sp = 0
+    if visibility and speckle_px >= 0:
+        h, w = depths[refs[0]].shape
+        min_px = speckle_px if speckle_px > 0 else max(16, w * h // 10000)
+        for r in refs:
+            removed_sp += native.filter_speckles(depths[r], rel_tol=0.02, min_px=min_px, inv_tol=2.0 * label[r])
+        kept_total -= removed_sp
+    log(f"dense: depth pyramid {levels} levels: {by_level[0]} / {by_level[1]} / {by_level[2]} swept depths from "
+        f"full / 1/2 / 1/4; {removed_fs} removed by free space, {removed_sp} by the speckle filter")
     vox = voxel or float(np.clip(2.0 * depth_med / pr.intr.fx, 0.0015, 0.01))
     tsdf = native.Tsdf(vox, 4.0 * vox)
     pts = []
     for r in refs:
-        tsdf.integrate(views[r], depths[r], pixel_step=1, max_depth=3.0 * depth_med)
+        tsdf.integrate(views[r], depths[r], pixel_step=1, max_depth=3.0 * depth_med, level=lv[r])
         pts.append(_backproject(views[r], depths[r], step=2))
+    carved = 0
+    if carve_weight > 0:  # after all keyframes are integrated, as in recon.cpp
+        for r in refs:
+            carved += tsdf.carve(views[r], depths[r], pixel_step=2, max_depth=3.0 * depth_med, weight=carve_weight)
     V, F = tsdf.extract(min_weight=2.0)
     if len(F) == 0:  # as core/src/recon.cpp: no surface seen consistently by two keyframes is a failed scan
         raise ValueError(f"dense: empty mesh: {kept_total} depths agree between the {len(refs)} keyframes "
@@ -187,7 +239,10 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
         f"voxel {vox * 1e3:.1f} mm")
     return {"keyframes": refs, "voxel_m": vox, "n_points": int(len(points)), "mesh_vertices": int(len(V)),
             "mesh_faces": int(len(F)), "consistent_depths": int(kept_total), "median_depth_m": depth_med,
-            "mesh_glb": glb, "mesh_stl": True, "keyframe_blur_px": _blur_summary(pr, refs)}
+            "mesh_glb": glb, "mesh_stl": True, "keyframe_blur_px": _blur_summary(pr, refs), "depth_levels": levels,
+            "swept_depths_by_level": [int(v) for v in by_level],
+            "multiview_filter": "visibility" if visibility else "consistency", "removed_free_space": int(removed_fs),
+            "removed_speckles": int(removed_sp), "carved_voxel_updates": int(carved), "truncation_m": 4.0 * vox}
 
 
 def _blur_summary(pr, refs: list[int]) -> dict | None:
