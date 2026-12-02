@@ -52,6 +52,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     // Tracks live as long as the problem that references them.
     std::vector<std::unique_ptr<Tracks>> trs;
     trs.emplace_back(new Tracks(sfm->tracks));
+    const std::vector<char>* keyframe = static_cast<int>(opt.keyframe.size()) == n ? &opt.keyframe : nullptr;
     std::unique_ptr<RsProblem> prob;
     std::vector<double> x, err, z;
     std::vector<char> inl;
@@ -68,6 +69,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     const bool stereo_on = opt.stereo.valid() && sfm->tracks.depth.size() == sfm->tracks.size();
     constexpr int kVce = 6;
     double infl = 1.0;
+    double chi_last = NAN;
     bool pre = stereo_on;
     int vce_left = kVce;
     // expected chi2 per inertial row at consistency: rows minus the inertial-only unknowns (v, g, b_a), per row
@@ -137,7 +139,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         vs.readout = !ro ? 0 : ro_free && it >= 0 ? 2 : 1;
         vs.rho_ref = rho;
         vs.sig_rho = opt.readout_prior_sigma;
-        prob.reset(new RsProblem(K, g, tmi, tr, norm(P[n - 1]), &vs));
+        prob.reset(new RsProblem(K, g, tmi, tr, norm(P[n - 1]), &vs, keyframe));
         x.clear();
         for (int f = 1; f < n; ++f) x.insert(x.end(), P[f].begin(), P[f].end());
         for (const auto& p : X) x.insert(x.end(), p.begin(), p.end());
@@ -197,6 +199,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         double chi = 0;
         for (int i = 0; i < 6 * (n - 1); ++i) chi += rin[i] * rin[i];
         chi /= std::max(6 * (n - 1), 1);  // in units of the noise used in this pass (sig_acc * infl)
+        chi_last = chi;
         char buf[512];
         std::snprintf(buf, sizeof buf,
                       "%s{\"iterations\": %d, \"cost\": %s, \"rms_px\": %s, \"inliers\": %s, \"s\": %s, \"t_d\": %s, "
@@ -328,7 +331,25 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     std::vector<double> rhs;
     double var_s = NAN;
     std::vector<double> sig_p;
-    if (lm::reduced(S, N, 0.0, &F, &Ci, &rhs)) {
+    if (S.two_level()) {
+        // each entry is an iterative solve here, so the position sigma (a diagnostic, reported as a median) is
+        // sampled at 16 frames
+        std::vector<int> cols{prob->cS()};
+        const bool want_r = ro && prob->vi()->readout > 1;
+        if (want_r) cols.push_back(prob->cR());
+        const size_t p0 = cols.size();
+        const int stride = std::max(1, (n - 1) / 16);
+        for (int f = 1; f < n; f += stride)
+            for (int c = 0; c < 3; ++c) cols.push_back(prob->cP(f) + c);
+        std::vector<double> q;
+        if (lm::inverse_diagonal(S, N, cols, &q)) {
+            var_s = q[0] * rms * rms;
+            if (want_r) rf.sigma = std::sqrt(std::max(q[1], 0.0)) * rms;
+            for (size_t i = p0; i + 2 < q.size(); i += 3)
+                sig_p.push_back(std::sqrt((std::max(q[i], 0.0) + std::max(q[i + 1], 0.0) + std::max(q[i + 2], 0.0)) *
+                                          rms * rms / 3.0));
+        }
+    } else if (lm::reduced(S, N, 0.0, &F, &Ci, &rhs)) {
         std::vector<double> e(S.na);
         auto entry = [&](int c) {
             std::fill(e.begin(), e.end(), 0.0);
@@ -361,6 +382,7 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     sc->sigma_vis_m = sig_p.empty() ? NAN : std::fabs(s) * median(sig_p);
     sc->sigma_acc = sig_acc * infl;  // as used: inflated against vision + stereo when the BA has stereo rows
     sc->sigma_s = std::sqrt(std::max(var_s, 0.0));
+    sc->chi2_inertial = chi_last;
     const Tracks& tr = *trs.back();
     sfm->positions = P;
     sfm->points = X;

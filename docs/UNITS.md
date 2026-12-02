@@ -47,3 +47,15 @@ The source is recorded in `recon.json`.
 Recall is measured against the GT surface the camera actually saw: every 4th depth pixel of every frame, back-projected with its row pose. It is not measured against the whole mesh.
 
 These gates apply to twin runs (`results-twin/`). A twin pass shows that the software and formats work end to end. It is not a measurement of a physical phone's accuracy; see [SPEC_DEVIATIONS.md](SPEC_DEVIATIONS.md).
+
+## Pose check (native core)
+
+A diverged adjustment still returns numbers. Before any dense work, the native pose stage checks its own result; a failure ends the reconstruction with status `failed` instead of meshing it. These limits are not accuracy gates: they are the weakest conditions under which the pose estimate is a solution at all.
+
+| Measure | Limit | Why this value |
+|---|---|---|
+| `reproj_rms_px` (inlier observations, final adjustment) | ≤ 1.5 px | The Huber knee of both adjustments. Above it the typical observation sits in the outlier branch of the cost: the fit treats its own data as outliers. A converged scan sits at the tracker's noise, 0.3 to 0.7 px |
+| `inlier_ratio` (observations within 4 px, in front of the camera) | ≥ 0.5 | Below one half the estimate is not the consensus of its observations (the breakdown point of any robust estimate) |
+| scale | finite and > 0 | |
+
+A scale sigma above 5 % of the scale (the scale gate) is a warning, not a failure: the shape may be fine, the size is not known to the gate. `recon.json` records the measures and limits under `pose_check`, together with the inertial chi² per row and the mean camera speed (recorded, not limited). `holoscan_recon --no-pose-check` keeps a failing estimate for inspection and lists the failures under `warnings`.

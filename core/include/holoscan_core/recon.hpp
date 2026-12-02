@@ -24,6 +24,12 @@ struct ReconOptions {
     int max_features = 400;
     double t_d0 = 0.0;
     int vi_outer = 3;
+    // Keyframes precondition the linear solves of both bundle adjustments (same problem, same solution; a step
+    // costs O(frames + keyframes^3) instead of O(frames^3)). false: the direct dense solves.
+    bool pose_keyframes = true;
+    KeyframeOptions keyframes;
+    // false: a pose estimate that fails check_pose() is still returned (its failures become warnings).
+    bool pose_check = true;
     // Rolling-shutter readout in the VI-BA (ViBaOptions::readout): "auto" frees it when the data alone pin it,
     // "fixed" keeps the header / profile value, "free" always fits it, "off" leaves the unknown out. The prior is
     // the header skew (or the profile's rolling_shutter_ms) with a relative sigma readout_prior_sigma.
@@ -113,6 +119,31 @@ struct PoseEstimate {
 bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out, std::string* error,
                     const ReconLog& log = nullptr, const ReconProgress& progress = nullptr,
                     const std::atomic<bool>* cancel = nullptr);
+
+// Sanity check of a pose estimate: a diverged adjustment still returns numbers, and a mesh built on them is
+// garbage that took minutes to compute. Limits (docs/UNITS.md, "Pose check"):
+//   reprojection RMS of the inliers <= kPoseMaxRmsPx, the adjustments' Huber knee: beyond it the typical
+//     observation is in the outlier branch of the cost, i.e. the fit treats its own data as outliers (a converged
+//     scan sits at the tracker's noise, 0.3 to 0.7 px);
+//   inlier ratio >= kPoseMinInlierRatio: below one half the solution is not the consensus of the observations
+//     (the breakdown point of any robust estimate);
+//   finite, positive scale.
+// A scale sigma above kPoseMaxScaleSigma (the 5 % scale gate) is a warning: the shape may be fine, the size is not
+// known to the gate.
+constexpr double kPoseMaxRmsPx = 1.5;
+constexpr double kPoseMinInlierRatio = 0.5;
+constexpr double kPoseMaxScaleSigma = 0.05;
+struct PoseCheck {
+    double reproj_rms_px = NAN, inlier_ratio = NAN;
+    double scale = NAN, scale_rel_sigma = NAN;
+    double chi2_inertial = NAN;                      // recorded, not gated
+    double path_length_m = NAN, mean_speed_m_s = NAN;  // recorded, not gated
+    std::vector<std::string> failures, warnings;
+    bool ok() const { return failures.empty(); }
+    std::string json() const;
+};
+PoseCheck check_pose(double reproj_rms_px, double inlier_ratio, double scale, double scale_sigma,
+                     double chi2_inertial, double path_length_m, double duration_s);
 
 // Marker scale stage (opt.marker_*): searches frames for the markers, triangulates them and, with marker_apply,
 // rescales pr (p_wc, points_w, scale_fix). Sets pr->marker_json. Returns true when a marker gave a scale.

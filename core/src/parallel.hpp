@@ -5,8 +5,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 #if defined(__linux__)
@@ -123,6 +128,124 @@ private:
 #endif
 };
 
+namespace detail {
+
+// True on a thread that is inside a pooled parallel_for (the caller while its job runs, a pool worker always): a
+// parallel_for nested inside one starts its own threads, as every parallel_for did before the pool.
+inline bool& in_pool_job() {
+    static thread_local bool v = false;
+    return v;
+}
+
+template <class B>
+void call_body(void* b) {
+    (*static_cast<B*>(b))();
+}
+
+// Persistent workers for parallel_for. A pose stage runs tens of thousands of short parallel sections (one per
+// conjugate-gradient iteration, several per frame in the tracker); starting and joining threads for each cost more
+// than many of the sections themselves (SM-N950F, 302-frame scan: 6.5 s of system time in a 68 s pose stage).
+// One job at a time: a second thread asking while a job runs gets false and starts its own threads. Workers take
+// the caller's CPU affinity for each job (BigCoreScope pins the caller, not them). Never destroyed: idle workers
+// wait on the pool's own condition variable until the process ends.
+class WorkerPool {
+public:
+    static WorkerPool& instance() {
+        static WorkerPool* p = new WorkerPool;
+        return *p;
+    }
+    // Runs fn(ctx) on up to `extra` workers and on the caller; returns once every worker that entered has left.
+    bool run(int extra, void (*fn)(void*), void* ctx) {
+        std::unique_lock<std::mutex> job(job_mu_, std::try_to_lock);
+        if (!job.owns_lock()) return false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            while (threads_ < extra) {
+                std::thread(&WorkerPool::loop, this).detach();
+                ++threads_;
+            }
+#if defined(__linux__)
+            have_mask_ = sched_getaffinity(0, sizeof mask_, &mask_) == 0;
+#endif
+            fn_ = fn;
+            ctx_ = ctx;
+            want_ = extra;
+            taken_ = 0;
+            ++gen_;
+            gen_seen_.store(gen_, std::memory_order_release);
+        }
+        cv_.notify_all();
+        fn(ctx);
+        std::unique_lock<std::mutex> lk(mu_);
+        want_ = taken_;  // the caller's pass claimed every index: nobody else needs to enter
+        done_.wait(lk, [&] { return running_ == 0; });
+        return true;
+    }
+
+private:
+    void loop() {
+        in_pool_job() = true;
+        uint64_t seen = 0;
+#if defined(__linux__)
+        cpu_set_t mine;
+        bool have_mine = false;
+#endif
+        std::unique_lock<std::mutex> lk(mu_);
+        for (;;) {
+            // Sections come in bursts (one per solver iteration): look for the next one for a moment before
+            // sleeping, or the caller has finished it alone by the time a sleeping worker is scheduled again.
+            lk.unlock();
+            const auto t0 = std::chrono::steady_clock::now();
+            while (gen_seen_.load(std::memory_order_acquire) == seen &&
+                   std::chrono::steady_clock::now() - t0 < std::chrono::microseconds(200))
+                std::this_thread::yield();
+            lk.lock();
+            cv_.wait(lk, [&] { return gen_ != seen && taken_ < want_; });
+            seen = gen_;
+            ++taken_;
+            ++running_;
+            void (*fn)(void*) = fn_;
+            void* ctx = ctx_;
+#if defined(__linux__)
+            const bool set = have_mask_ && (!have_mine || !CPU_EQUAL(&mine, &mask_));
+            if (set) {
+                mine = mask_;
+                have_mine = true;
+            }
+#endif
+            lk.unlock();
+#if defined(__linux__)
+            if (set) sched_setaffinity(0, sizeof mine, &mine);
+#endif
+            fn(ctx);
+            lk.lock();
+            if (--running_ == 0) done_.notify_all();
+        }
+    }
+
+    std::mutex job_mu_, mu_;
+    std::condition_variable cv_, done_;
+    int threads_ = 0, want_ = 0, taken_ = 0, running_ = 0;
+    uint64_t gen_ = 0;
+    std::atomic<uint64_t> gen_seen_{0};  // gen_, readable without the lock
+    void (*fn_)(void*) = nullptr;
+    void* ctx_ = nullptr;
+#if defined(__linux__)
+    cpu_set_t mask_;
+    bool have_mask_ = false;
+#endif
+};
+
+inline bool pool_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("HOLOSCAN_CORE_POOL");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+}  // namespace detail
+
 // fn(i) for i in [0, n); indices are claimed in chunks of `grain`.
 template <class F>
 void parallel_for(int n, F&& fn, int grain = 1) {
@@ -141,6 +264,13 @@ void parallel_for(int n, F&& fn, int grain = 1) {
             for (int i = s; i < e; ++i) fn(i);
         }
     };
+    if (detail::pool_enabled() && !detail::in_pool_job()) {
+        using Body = decltype(body);
+        detail::in_pool_job() = true;
+        const bool ran = detail::WorkerPool::instance().run(workers - 1, &detail::call_body<Body>, &body);
+        detail::in_pool_job() = false;
+        if (ran) return;
+    }
     std::vector<std::thread> th;
     th.reserve(workers - 1);
     for (int t = 0; t + 1 < workers; ++t) th.emplace_back(body);

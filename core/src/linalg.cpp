@@ -127,12 +127,20 @@ bool cholesky(Mat* A) {
         if (!(s > 0.0) || !std::isfinite(s)) return false;
         const double d = std::sqrt(s);
         (*A)(j, j) = d;
-        for (int i = j + 1; i < n; ++i) {
+        // The entries below the diagonal of column j are independent of each other (each reads its own row and row
+        // j left of column j): in parallel, each with the serial loop's operand order.
+        const double* rj = &A->a[static_cast<size_t>(j) * n];
+        auto entry = [&](int i) {
             double t = (*A)(i, j);
             const double* ri = &A->a[static_cast<size_t>(i) * n];
-            const double* rj = &A->a[static_cast<size_t>(j) * n];
             for (int k = 0; k < j; ++k) t -= ri[k] * rj[k];
             (*A)(i, j) = t / d;
+        };
+        const int rest = n - j - 1;
+        if (static_cast<long long>(rest) * j < (1 << 15)) {
+            for (int i = j + 1; i < n; ++i) entry(i);
+        } else {
+            parallel_for(rest, [&](int q) { entry(j + 1 + q); }, 16);
         }
     }
     return true;
@@ -202,25 +210,60 @@ bool smallest_eigs(const Mat& S, int k, std::vector<double>* ev, Mat* Vout, int 
         // W <- (L L^T)^-1 W for all p columns at once, touching L by rows only (W is row-major n x p). The
         // per-column solve read L down its columns in the backward pass, a cache miss per element: ~6 s per call
         // at n = 909 (linear_init on a 303-frame scan).
-        for (int i = 0; i < n; ++i) {
-            const double* li = &L.a[static_cast<size_t>(i) * n];
-            double* wi = &W.a[static_cast<size_t>(i) * p];
-            for (int q = 0; q < i; ++q) {
-                const double l = li[q];
-                const double* wq = &W.a[static_cast<size_t>(q) * p];
-                for (int j = 0; j < p; ++j) wi[j] -= l * wq[j];
+        // Both substitutions go in blocks of rows: the part of each row that depends only on finished rows runs in
+        // parallel, the rest serially. Every element still receives its terms in the serial loops' order (forward:
+        // q ascending; backward: i descending), so the result is the same bit for bit.
+        constexpr int kBlk = 64;
+        for (int b0 = 0; b0 < n; b0 += kBlk) {
+            const int b1 = std::min(n, b0 + kBlk);
+            auto done_part = [&](int i) {  // rows q < b0 are final
+                const double* li = &L.a[static_cast<size_t>(i) * n];
+                double* wi = &W.a[static_cast<size_t>(i) * p];
+                for (int q = 0; q < b0; ++q) {
+                    const double l = li[q];
+                    const double* wq = &W.a[static_cast<size_t>(q) * p];
+                    for (int j = 0; j < p; ++j) wi[j] -= l * wq[j];
+                }
+            };
+            if (b0 > 0) parallel_for(b1 - b0, [&](int r) { done_part(b0 + r); }, 4);
+            for (int i = b0; i < b1; ++i) {
+                const double* li = &L.a[static_cast<size_t>(i) * n];
+                double* wi = &W.a[static_cast<size_t>(i) * p];
+                for (int q = b0; q < i; ++q) {
+                    const double l = li[q];
+                    const double* wq = &W.a[static_cast<size_t>(q) * p];
+                    for (int j = 0; j < p; ++j) wi[j] -= l * wq[j];
+                }
+                for (int j = 0; j < p; ++j) wi[j] /= li[i];
             }
-            for (int j = 0; j < p; ++j) wi[j] /= li[i];
         }
-        for (int i = n - 1; i >= 0; --i) {
-            const double* li = &L.a[static_cast<size_t>(i) * n];
-            double* wi = &W.a[static_cast<size_t>(i) * p];
-            for (int j = 0; j < p; ++j) wi[j] /= li[i];
-            for (int q = 0; q < i; ++q) {
-                const double l = li[q];
-                double* wq = &W.a[static_cast<size_t>(q) * p];
-                for (int j = 0; j < p; ++j) wq[j] -= l * wi[j];
+        for (int b1 = n; b1 > 0; b1 -= kBlk) {
+            const int b0 = std::max(0, b1 - kBlk);
+            for (int i = b1 - 1; i >= b0; --i) {
+                const double* li = &L.a[static_cast<size_t>(i) * n];
+                double* wi = &W.a[static_cast<size_t>(i) * p];
+                for (int j = 0; j < p; ++j) wi[j] /= li[i];
+                for (int q = b0; q < i; ++q) {
+                    const double l = li[q];
+                    double* wq = &W.a[static_cast<size_t>(q) * p];
+                    for (int j = 0; j < p; ++j) wq[j] -= l * wi[j];
+                }
             }
+            if (b0 == 0) break;
+            // rows q < b0 take this block's (final) rows, i descending
+            constexpr int kRows = 256;
+            parallel_for((b0 + kRows - 1) / kRows, [&](int c) {
+                const int q0 = c * kRows, q1 = std::min(b0, q0 + kRows);
+                for (int i = b1 - 1; i >= b0; --i) {
+                    const double* li = &L.a[static_cast<size_t>(i) * n];
+                    const double* wi = &W.a[static_cast<size_t>(i) * p];
+                    for (int q = q0; q < q1; ++q) {
+                        const double l = li[q];
+                        double* wq = &W.a[static_cast<size_t>(q) * p];
+                        for (int j = 0; j < p; ++j) wq[j] -= l * wi[j];
+                    }
+                }
+            });
         }
         orthonormalize(&W);
         // Rayleigh-Ritz: H = W^T S W (rows of S W are independent)
@@ -254,9 +297,15 @@ bool smallest_eigs(const Mat& S, int k, std::vector<double>* ev, Mat* Vout, int 
                 Wn(i, j) = s;
             }
         W = Wn;
+        // Converged when the Ritz values stop moving by more than round-off can move them. Rounding S (and the
+        // products with it) perturbs an eigenvalue by about n eps max|S_ii| whatever its size, so a test relative to
+        // the eigenvalue alone is never met for the near-zero ones linear_init asks for: it ran all max_iter
+        // iterations (300, in each of its 5 passes) although the vectors had reached round-off after about 10
+        // (a 302-frame scan: 10 s of a 14 s init; a 1357-frame scan: minutes).
+        const double floor = n * 2.220446049250313e-16 * dmax;
         bool conv = it > 2;
         for (int j = 0; j < k; ++j) {
-            if (std::fabs(theta[j] - prev[j]) > 1e-13 * std::max(std::fabs(theta[j]), 1e-300) + 1e-300) conv = false;
+            if (std::fabs(theta[j] - prev[j]) > 1e-13 * std::fabs(theta[j]) + floor) conv = false;
             prev[j] = theta[j];
         }
         if (conv) break;
@@ -343,6 +392,22 @@ void Skyline::solve(double* b) const {
         const double x = b[i] / Li[i - fi];
         b[i] = x;
         for (int k = fi; k < i; ++k) b[k] -= Li[k - fi] * x;
+    }
+}
+
+void Skyline::mul(const double* v, double* y) const {
+    const int n = size();
+    std::fill(y, y + n, 0.0);
+    for (int i = 0; i < n; ++i) {
+        const int fi = first_[i];
+        const double* Ai = &a_[off_[i]];
+        double s = 0;
+        const double vi = v[i];
+        for (int k = fi; k < i; ++k) {
+            s += Ai[k - fi] * v[k];
+            y[k] += Ai[k - fi] * vi;
+        }
+        y[i] += s + Ai[i - fi] * vi;
     }
 }
 

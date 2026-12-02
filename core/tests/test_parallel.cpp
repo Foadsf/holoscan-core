@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <thread>
 #include <vector>
 
 #include "../src/parallel.hpp"
@@ -88,5 +89,31 @@ int main(int argc, char** argv) {
     const std::vector<long> cap_far = {380, 380, 380, 380, 1024, 1024, 1024, 1024};
     CHECK((pick_fast_cores(cap_far, true) == std::vector<int>{4, 5, 6, 7}));
     CHECK(pick_fast_cores({1690000, 0, 2314000, 2314000, 2314000, 2314000}, false).empty());  // unknown core
+    // The worker pool: every index runs exactly once, also in thousands of short sections in a row, when sections
+    // are nested (the inner one starts its own threads) and when two threads ask at once (one gets the pool).
+    {
+        std::vector<int> hits(1000, 0);
+        for (int rep = 0; rep < 2000; ++rep)
+            parallel_for(static_cast<int>(hits.size()), [&](int i) { ++hits[i]; }, 16);
+        bool once = true;
+        for (int h : hits) once = once && h == 2000;
+        CHECK(once);
+        std::vector<int> nested(64 * 64, 0);
+        parallel_for(64, [&](int i) { parallel_for(64, [&](int j) { ++nested[64 * i + j]; }); });
+        once = true;
+        for (int h : nested) once = once && h == 1;
+        CHECK(once);
+        std::vector<int> a(5000, 0), b(5000, 0);
+        auto many = [](std::vector<int>* v) {
+            for (int rep = 0; rep < 300; ++rep)
+                parallel_for(static_cast<int>(v->size()), [&](int i) { ++(*v)[i]; }, 8);
+        };
+        std::thread other(many, &b);
+        many(&a);
+        other.join();
+        once = true;
+        for (size_t i = 0; i < a.size(); ++i) once = once && a[i] == 300 && b[i] == 300;
+        CHECK(once);
+    }
     return check::finish("test_parallel");
 }

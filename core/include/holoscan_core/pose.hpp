@@ -168,6 +168,10 @@ public:
                      const V3& b_g, double t_d);
     bool valid() const { return !tg_.empty(); }
     V3 metric(int frame, double row, double t_d) const;
+    // Metric displacement from time tk to t (seconds on the gyro clock) of a camera moving at vk at tk, and its
+    // velocity at t: the accelerometer integrated with this object's gravity and bias.
+    V3 displacement(const V3& vk, double tk, double t) const { return D(vk, tk, t); }
+    V3 velocity(const V3& vk, double tk, double t) const { return vk + interp(V_, t) - interp(V_, tk); }
     double s = 1;
     std::vector<V3> v;
 
@@ -185,6 +189,9 @@ struct BaOptions {
     double huber_px = 1.5, outlier_px = 4.0;
     std::vector<double> reject_k{4.0, 3.0, 3.0};
     double track_frac = 0.1;
+    // One flag per frame (first and last set); empty: none. Does not change the problem, only how each step is
+    // solved: conjugate gradients preconditioned on the keyframes instead of a dense factorisation (rs_problem.hpp).
+    std::vector<char> keyframe;
 };
 
 SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
@@ -202,6 +209,7 @@ struct ScaleResult {
     std::vector<V3> v;
     double residual_rms_m = 0, linear_s = 0, g_norm_linear = 0;
     double sigma_vis_m = 0, sigma_acc = 0, sigma_s = 0;
+    double chi2_inertial = NAN;  // vi_bundle_adjust: inertial chi2 per row of its last pass (in its noise units)
 };
 
 ScaleResult estimate_scale(const std::vector<V3>& P, const std::vector<int64_t>& anchor_ns, const GyroIntegrator& g,
@@ -226,6 +234,8 @@ struct ViBaOptions {
     // the second camera: its 1-D residual is the second camera's pixel error along the epipolar line between the
     // point (metric: s times its camera-frame position) and the measured match, so the rig baseline fixes s.
     StereoView stereo;
+    // As BaOptions::keyframe: the same problem, each step solved with a keyframe preconditioner.
+    std::vector<char> keyframe;
     // Rolling-shutter readout as an unknown: a factor rho on tm's skew (about each frame's centre row, so the frame
     // anchors and t_d keep their meaning), with a prior rho = 1 +- readout_prior_sigma.
     //   "off"   no readout unknown (the readout is tm's);
@@ -251,6 +261,23 @@ struct ReadoutGate {
     double max_corr = 0.9;
     double max_consistency = 3.0;
 };
+
+// ---------------------------------------------------------------------------------------------- keyframes
+// The adjustments above cost O(frames^3) per step once tracks outlive many frames (the reduced camera system is
+// dense). Keyframes make each step cheap without changing the problem: they carry the coarse level of the solver's
+// preconditioner (BaOptions::keyframe, lm.hpp) and the linear initialisation (keyframes.cpp).
+struct KeyframeOptions {
+    // A frame becomes a keyframe when, against the last one, the median track has moved this far beyond what the
+    // gyro rotation explains (parallax: 40x the tracker's ~0.5 px noise, ~2 % of the image width at 1280 px) ...
+    double parallax_px = 20.0;
+    // ... or fewer than this fraction of the last keyframe's tracks are still seen ...
+    double min_shared = 0.5;
+    // ... or the next frame would be later than this (bounds the inertial interval between keyframes).
+    double max_gap_s = 0.25;
+};
+// Keyframe indices, ascending; always the first and the last frame. Tracks in undistorted pixels.
+std::vector<int> pose_keyframes(const Tracks& tr, const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm,
+                                double t_d, const KeyframeOptions& opt = KeyframeOptions());
 
 // Tightly coupled VI-BA; refines sfm and sc in place; returns false on a numerical failure (inputs untouched).
 bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm,
