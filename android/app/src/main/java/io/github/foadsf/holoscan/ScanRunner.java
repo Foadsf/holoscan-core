@@ -613,7 +613,7 @@ final class ScanRunner {
         boolean bridge = cam.pairer().focusUnverified();
         Report.put(f, "mode", bridge ? "unverified" : cam.focusMode);
         Report.put(f, "held", FocusHold.reportedHeld(cam.focusHeld, bridge));
-        if (bridge) Report.put(f, "requested_mode", cam.focusMode);
+        if (bridge) Report.put(f, "reported_mode", cam.focusMode);
         Report.put(f, "af_diopters", finite(cam.afFocusDiopters));
         Report.put(f, "diopters", finite(cam.focusDiopters));
         Report.put(f, "hold_rule", cam.focusRule == null ? JSONObject.NULL : (Object) cam.focusRule);

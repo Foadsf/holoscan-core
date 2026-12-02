@@ -203,7 +203,7 @@ def focus_controls(model: str | None, camera: str, diopters: float, calibration:
                          "af_diopters": round(diopters, 4), "diopters": round(diopters, 4),
                          "hold_rule": focus_hold_rule(calibration)}
     if stereo_bridge:
-        f["requested_mode"] = "manual"
+        f["reported_mode"] = "manual"
         f["note"] = ("the wide | tele stereo bridge reports the requested focus and AF mode back without applying "
                      "them: whether focus held is not known")
 
