@@ -1,0 +1,35 @@
+"""Held focus vs the profile's calibration focus: the twin's controls.focus mirrors ScanRunner.focus() in the app."""
+import json
+
+from holoscan_core import twin_app
+
+
+def test_measured_profile_records_its_calibration_focus():
+    prof = json.loads((twin_app.PROFILES_DIR / "sm-n950f-measured.json").read_text())
+    assert prof["cameras"]["0"]["focus_diopters"] == 2.5
+
+
+def test_twin_focus_is_held_near_the_calibration_focus():
+    f = twin_app.focus_controls("SM-N950F", "0", twin_app.TWIN_FOCUS_DIOPTERS)
+    assert f["mode"] == "manual" and f["held"] and f["diopters"] == twin_app.TWIN_FOCUS_DIOPTERS
+    k = f["calibration"]
+    assert k["profile"] == "sm-n950f-measured" and k["focus_diopters"] == 2.5
+    assert k["delta_diopters"] == round(twin_app.TWIN_FOCUS_DIOPTERS - 2.5, 3)
+    assert "warning" not in k
+
+
+def test_far_focus_warns_and_threshold_is_exclusive():
+    far = twin_app.focus_controls("SM-N950F", "0", 6.0)["calibration"]
+    assert far["delta_diopters"] == 3.5 and "measured at 2.50 D" in far["warning"]
+    edge = twin_app.focus_controls("SM-N950F", "0", 2.5 + twin_app.FOCUS_WARN_DIOPTERS)["calibration"]
+    assert "warning" not in edge
+
+
+def test_no_calibration_block_without_a_profile_focus(tmp_path):
+    # negative controls: a camera the profile lacks, a model with no profile, a profile without focus_diopters
+    assert "calibration" not in twin_app.focus_controls("SM-N950F", "2", 6.0)
+    assert "calibration" not in twin_app.focus_controls("Pixel 9", "0", 6.0)
+    (tmp_path / "x1.json").write_text(json.dumps({"cameras": {"0": {"fx": 1.0}}}))
+    assert "calibration" not in twin_app.focus_controls("X1", "0", 6.0, profiles_dir=tmp_path)
+    (tmp_path / "x1-measured.json").write_text(json.dumps({"cameras": {"0": {"focus_diopters": 3.0}}}))
+    assert twin_app.focus_controls("X1", "0", 6.0, profiles_dir=tmp_path)["calibration"]["profile"] == "x1-measured"

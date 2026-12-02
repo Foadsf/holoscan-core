@@ -27,6 +27,7 @@ import json
 import posixpath
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -52,6 +53,11 @@ CAPABILITY_NAMES = {0: "BACKWARD_COMPATIBLE", 1: "MANUAL_SENSOR", 2: "MANUAL_POS
                     11: "LOGICAL_MULTI_CAMERA", 12: "MONOCHROME", 13: "SECURE_IMAGE_DATA", 14: "SYSTEM_CAMERA",
                     15: "OFFLINE_PROCESSING"}
 F_1440 = 1136.5  # twin wide-camera focal length at 1440 px width (sim3d calibration, docs/TWIN.md)
+# Focus the twin holds for the whole scan (AF off), as the app does after one AF: the orbit keeps the camera about
+# 0.44 m from the target (radius 0.40 m, 0.12-0.22 m above it), where AF would settle.
+TWIN_FOCUS_DIOPTERS = 2.3
+FOCUS_WARN_DIOPTERS = 1.0  # same as ScanRunner.FOCUS_WARN_DIOPTERS
+PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
 # Android device frame <- camera frame for a back camera with SENSOR_ORIENTATION 90 (columns: camera x, y, z).
 R_DC_BACK_90 = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
 
@@ -136,6 +142,31 @@ def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
             "sensors": [{"type": TYPE_GYROSCOPE_UNCALIBRATED, "name": "twin gyroscope (uncalibrated)",
                          "rate_hz": p["imu_rate_hz"]},
                         {"type": TYPE_ACCELEROMETER, "name": "twin accelerometer", "rate_hz": p["imu_rate_hz"]}]}
+
+
+def focus_controls(model: str | None, camera: str, diopters: float,
+                   profiles_dir: Path = PROFILES_DIR) -> dict[str, Any]:
+    """controls.focus of session.json as the app's ScanRunner.focus(): focus held manually at ``diopters``, and how
+    far that is from the focus the bundled profile's intrinsics were measured at (``cameras.<id>.focus_diopters``)."""
+    f: dict[str, Any] = {"mode": "manual", "held": True, "af_diopters": round(diopters, 4),
+                         "diopters": round(diopters, 4)}
+
+    def path(name: str) -> Path:
+        return profiles_dir / (re.sub(r"[^a-z0-9._-]", "_", name.lower()) + ".json")
+
+    model = model or ""
+    name = model + "-measured" if path(model + "-measured").is_file() else model  # ReconRunner.defaultProfileName
+    try:
+        cal = json.loads(path(name).read_text(encoding="utf-8"))["cameras"][camera]["focus_diopters"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return f
+    k: dict[str, Any] = {"profile": name.lower(), "focus_diopters": cal,
+                         "delta_diopters": round(diopters - cal, 3)}
+    if abs(diopters - cal) > FOCUS_WARN_DIOPTERS:
+        k["warning"] = (f"focus held at {diopters:.2f} D but the {name.lower()} intrinsics were measured at "
+                        f"{cal:.2f} D: the focal length may differ from the profile")
+    f["calibration"] = k
+    return f
 
 
 _WORKER: dict[str, Any] = {}
@@ -286,7 +317,8 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
         cbcr = fr[3] if len(fr) > 3 else None  # (t_true, gray, depth) frames stay luma-only
         t_sensor = int(t_sens[i])
         hd = FrameHeader(t_sensor_ns=t_sensor, exposure_ns=exp_ns, frame_duration_ns=int(1e9 / p["fps"]),
-                         rolling_shutter_skew_ns=ro_ns, frame_number=i, iso=100, focus_distance_diopters=4.0,
+                         rolling_shutter_skew_ns=ro_ns, frame_number=i, iso=100,
+                         focus_distance_diopters=TWIN_FOCUS_DIOPTERS,
                          focal_length_mm=4.3, width=cam.width, height=cam.height, row_stride=cam.width,
                          payload_bytes=cam.width * cam.height + (0 if cbcr is None else cbcr.size),
                          flags=FLAG_AE_LOCKED | FLAG_AF_LOCKED,
@@ -458,8 +490,11 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                    "height": p["height"], "target_fps": p["fps"], "duration_ms": int(p["duration_s"] * 1000),
                    "controls": {"ae_lock": True, "af_lock": True, "awb_lock": True, "ois": "off",
                                 "noise_reduction": "off", "edge": "off",
-                                "exposure_ns": int(p["exposure_s"] * 1e9), "iso": 100},
+                                "exposure_ns": int(p["exposure_s"] * 1e9), "iso": 100,
+                                "focus": focus_controls(dev.get("model"), p["camera"], TWIN_FOCUS_DIOPTERS)},
                    "preview": False, "thermal_status": None}
+        fcal = session["controls"]["focus"].get("calibration") or {}
+        warnings = [fcal["warning"]] if "warning" in fcal else []
         unknown_clock = dev["cameras"][p["camera"]].get("timestamp_source") != "REALTIME"
         if unknown_clock:  # value to ADD to t_sensor_ns to get BOOTTIME
             session["camera_clock_offset_ns"] = camera_clock_offset_ns(p)
@@ -480,5 +515,5 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                              "camera_configure": f"{p['width']}x{p['height']} ok",
                              "blurry_frames": blurry, "blur_px_limit": BLUR_PX_LIMIT,
                              "camera_clock_offset_ns_final": session.get("camera_clock_offset_ns"),
-                             "duration_ms": int(p["duration_s"] * 1000), "errors": [],
+                             "duration_ms": int(p["duration_s"] * 1000), "warnings": warnings, "errors": [],
                              "render_wall_s": round(time.time() - t_wall, 1)})

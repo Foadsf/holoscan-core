@@ -55,6 +55,18 @@ final class CameraCapture {
     /** Brightness the cap could not recover because ISO hit its maximum (1 = none). */
     double gainShortfall = 1.0;
     String exposureNote;
+    /**
+     * How focus is held for the scan: "manual" (AF off at the distance AF settled on, confirmed by the capture
+     * results), "manual_requested_not_seen", "af_locked" / "af_unlocked" (no manual focus: the AF lock as before),
+     * or "fixed" (no focuser).
+     */
+    String focusMode = "fixed";
+    /** Where AF settled before the handoff, and the distance requested with AF off (diopters; NaN = none). */
+    float afFocusDiopters = Float.NaN, focusDiopters = Float.NaN;
+    boolean focusHeld;
+    String focusNote;
+    /** Reported focus within this of the requested one counts as held (the rule of the camera-0 calibration). */
+    static final float FOCUS_TOL_DIOPTERS = 0.05f;
 
     CameraCapture(CameraManager cm, String cameraId, int reqW, int reqH, int fps) throws CameraAccessException {
         this.cm = cm;
@@ -347,7 +359,10 @@ final class CameraCapture {
         return true;
     }
 
-    /** Lets AE/AF converge, then locks what the device allows. Sets aeLocked / afLocked. */
+    /**
+     * Lets AE/AF converge, then locks what the device allows. Sets aeLocked / afLocked, then holds focus at the
+     * AF distance with AF off where the camera has manual focus (see holdFocus).
+     */
     void convergeAndLock() throws Exception {
         long t0 = System.nanoTime();
         while (elapsedMs(t0) < 3000 && !(elapsedMs(t0) > 600 && results >= 5 && aeSettled())) Thread.sleep(20);
@@ -381,6 +396,63 @@ final class CameraCapture {
         }
         afLocked = af && afIsLocked();
         awbLocked = awbLockAvailable && pairer.awbLockSeen;
+        if (af) holdFocus();
+    }
+
+    /** Manual focus: MANUAL_SENSOR, a focuser (minimum focus distance > 0) and AF mode OFF. */
+    boolean supportsManualFocus() {
+        Float minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        int[] modes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (minFocus == null || minFocus <= 0 || modes == null || !supportsManualSensor()) return false;
+        for (int m : modes) if (m == CaptureRequest.CONTROL_AF_MODE_OFF) return true;
+        return false;
+    }
+
+    /**
+     * Hands the lens from AF to a fixed distance: reads where AF settled (LENS_FOCUS_DISTANCE) and requests that
+     * distance with AF off, so neither focus nor the focal length that moves with it can change during the scan.
+     * Without manual focus the AF lock stays as it was.
+     */
+    private void holdFocus() throws Exception {
+        afFocusDiopters = pairer.lastFocusDiopters;
+        focusMode = afLocked ? "af_locked" : "af_unlocked";
+        if (!supportsManualFocus()) {
+            focusNote = "no manual focus (needs MANUAL_SENSOR, AF mode OFF and a minimum focus distance > 0)";
+            return;
+        }
+        if (!(afFocusDiopters >= 0)) {
+            focusNote = "no LENS_FOCUS_DISTANCE in the capture results";
+            return;
+        }
+        if (!afLocked) focusNote = "AF did not report a lock: the lens is held where it was";
+        Float min = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        focusDiopters = Math.min(afFocusDiopters, min);
+        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+        builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiopters);
+        session.setRepeatingRequest(builder.build(), callback, handler);
+        // held = three consecutive results at the requested distance with AF off and the lens stationary
+        long t0 = System.nanoTime();
+        int since = -1;
+        while (elapsedMs(t0) < 1500) {
+            if (!focusSeen()) since = -1;
+            else if (since < 0) since = results;
+            else if (results - since >= 3) break;
+            Thread.sleep(20);
+        }
+        focusHeld = since >= 0 && focusSeen();
+        focusMode = focusHeld ? "manual" : "manual_requested_not_seen";
+        if (!focusHeld) {
+            focusNote = "requested " + focusDiopters + " D with AF off; the HAL reports " + pairer.lastFocusDiopters
+                    + " D, AF mode " + pairer.lastAfMode + ", lens state " + pairer.lastLensState + " after 1.5 s";
+        }
+    }
+
+    private boolean focusSeen() {
+        Integer mode = pairer.lastAfMode, lens = pairer.lastLensState;
+        return mode != null && mode == CaptureRequest.CONTROL_AF_MODE_OFF
+                && Math.abs(pairer.lastFocusDiopters - focusDiopters) <= FOCUS_TOL_DIOPTERS
+                && (lens == null || lens == CaptureResult.LENS_STATE_STATIONARY);
     }
 
     /** The capture results report the manual exposure (within 2 %), so frames from here on use it. */

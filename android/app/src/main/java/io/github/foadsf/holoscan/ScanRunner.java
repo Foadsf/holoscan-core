@@ -278,6 +278,10 @@ final class ScanRunner {
             cam.convergeAndLock();
             JSONObject device = DeviceInfo.device(ctx, cm, Arrays.asList(id), false);
             JSONObject session = session(p, id, cam);
+            JSONObject fcal = session.getJSONObject("controls").getJSONObject("focus").optJSONObject("calibration");
+            JSONArray warnings = new JSONArray();
+            if (fcal != null && fcal.has("warning")) warnings.put(fcal.optString("warning"));
+            Report.put(report, "warnings", warnings);
             File mcap = new File(dir, "scan_" + p.runId + ".mcap");
             nativeOpen = NativeCapture.open(mcap.getAbsolutePath(), id, device.toString(), session.toString(),
                     NativeCapture.nowNs(), p.runId,
@@ -481,6 +485,7 @@ final class ScanRunner {
         }
         if (cam.exposureNote != null) Report.put(ex, "note", cam.exposureNote);
         Report.put(c, "exposure", ex);
+        Report.put(c, "focus", focus(cam, id));
         Report.put(s, "controls", c);
         Report.put(s, "preview", cam.previewActive());
         Long off = fp.clockOffsetNs();
@@ -488,6 +493,53 @@ final class ScanRunner {
         if (off != null) Report.put(s, "camera_clock_offset_ns", off);
         Report.put(s, "thermal_status", thermalStatus());
         return s;
+    }
+
+    /**
+     * A held focus further than this from the focus the bundled profile's intrinsics were measured at gets a
+     * warning. 1 D is above the 0.8 D error of the Note8's reported AF distance (docs/TRACEABILITY.md), so a smaller
+     * gap is not evidence of anything; at 1 D a unit-focusing 4.3 mm lens changes its focal length by about 0.4 %,
+     * five standard errors of the measured fx.
+     */
+    static final double FOCUS_WARN_DIOPTERS = 1.0;
+
+    /** controls.focus of session.json: how focus is held, and how far from the profile's calibration focus. */
+    private JSONObject focus(CameraCapture cam, String id) {
+        JSONObject f = new JSONObject();
+        Report.put(f, "mode", cam.focusMode);
+        Report.put(f, "held", cam.focusHeld);
+        Report.put(f, "af_diopters", finite(cam.afFocusDiopters));
+        Report.put(f, "diopters", finite(cam.focusDiopters));
+        if (cam.focusNote != null) Report.put(f, "note", cam.focusNote);
+        String name = ReconRunner.defaultProfileName(ctx);
+        String prof = ReconRunner.bundledProfile(ctx, name);
+        double cal = Double.NaN;
+        try {
+            JSONObject cams = prof.isEmpty() ? null : new JSONObject(prof).optJSONObject("cameras");
+            JSONObject pc = cams == null ? null : cams.optJSONObject(id);
+            if (pc != null) cal = pc.optDouble("focus_diopters", Double.NaN);
+        } catch (org.json.JSONException e) {
+            cal = Double.NaN;
+        }
+        if (Double.isNaN(cal)) return f;
+        JSONObject k = new JSONObject();
+        Report.put(k, "profile", name.toLowerCase(java.util.Locale.US));
+        Report.put(k, "focus_diopters", cal);
+        double d = cam.focusHeld ? cam.focusDiopters : cam.afFocusDiopters;
+        if (!Double.isNaN(d)) {
+            Report.put(k, "delta_diopters", Math.round((d - cal) * 1000) / 1000.0);
+            if (Math.abs(d - cal) > FOCUS_WARN_DIOPTERS) {
+                Report.put(k, "warning", String.format(java.util.Locale.US, "focus %s at %.2f D but the %s intrinsics "
+                        + "were measured at %.2f D: the focal length may differ from the profile",
+                        cam.focusHeld ? "held" : "near", d, name.toLowerCase(java.util.Locale.US), cal));
+            }
+        }
+        Report.put(f, "calibration", k);
+        return f;
+    }
+
+    private static Object finite(float v) {
+        return Float.isNaN(v) || Float.isInfinite(v) ? JSONObject.NULL : (Object) (Math.round(v * 1e4) / 1e4);
     }
 
     private static String mode(Integer m, String... names) {

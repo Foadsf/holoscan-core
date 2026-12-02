@@ -9,6 +9,7 @@
     "doc": "docs/units/camera-calibration.md",
     "image_resolution": "1440x1080 (the stream size of the calibration series; full 4:3 field on camera 0, per docs/units/camera-calibration.md)",
     "target": "target_screen_lg_fhd (ChArUco shown on a 1920x1080 monitor, board 254.625 x 203.7 mm measured with a ruler), focus 2.5 diopters",
+    "focus": "camera 0 calibrated at a fixed manual focus of 2.5 D (AF off, LENS_FOCUS_DISTANCE requested; poses whose reported focus differed by more than 0.05 D were dropped), per docs/units/camera-calibration.md; cameras.0.focus_diopters holds it for the app's scan-time focus check",
     "model": "OpenCV radial-tangential with k3 fixed at 0 (the doc fixes k3 = 0 for normal-field phone lenses)",
     "views": {"total": 27, "train": 21, "held_out": 6},
     "fit_rms_px": 0.162,
@@ -39,6 +40,7 @@
       "dist": [0.15109694246662386, -0.39118623879818754, 0.0006038443646216785, 0.0002644383510533476, 0.0],
       "dist_order": "OpenCV [k1, k2, p1, p2, k3]",
       "rolling_shutter_ms": 32.0,
+      "focus_diopters": 2.5,
       "convention": "OpenCV (pixel centres at integer coordinates)"
     }
   }
