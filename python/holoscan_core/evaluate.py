@@ -88,15 +88,60 @@ def read_tum(path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def read_ply_vertices(path) -> np.ndarray:
+    """Vertex positions (n, 3) of a holoscan-core PLY, with or without vertex colours."""
+    return read_ply_vertex_colours(path)[0]
+
+
+def read_ply_vertex_colours(path) -> tuple[np.ndarray, np.ndarray | None]:
+    """Vertices (n, 3) and, when the PLY has uchar red/green/blue after float x, y, z, their colours (n, 3) uint8."""
     with open(path, "rb") as f:
-        n = 0
+        n, props, in_vertex = 0, [], False
         while True:
             line = f.readline().decode("ascii").strip()
-            if line.startswith("element vertex"):
-                n = int(line.split()[-1])
+            if line.startswith("element"):
+                in_vertex = line.startswith("element vertex")
+                if in_vertex:
+                    n = int(line.split()[-1])
+            elif line.startswith("property") and in_vertex:
+                props.append(tuple(line.split()[1:]))
             if line == "end_header":
                 break
-        return np.frombuffer(f.read(12 * n), dtype="<f4").reshape(n, 3).astype(np.float64)
+        if props == [("float", "x"), ("float", "y"), ("float", "z")]:
+            return np.frombuffer(f.read(12 * n), dtype="<f4").reshape(n, 3).astype(np.float64), None
+        if props != [("float", "x"), ("float", "y"), ("float", "z"), ("uchar", "red"), ("uchar", "green"),
+                     ("uchar", "blue")]:
+            raise ValueError(f"unsupported PLY vertex layout {props}")
+        a = np.frombuffer(f.read(15 * n), dtype=np.dtype([("xyz", "<f4", 3), ("rgb", "u1", 3)]))
+        return a["xyz"].astype(np.float64), a["rgb"].copy()
+
+
+# Colour gate (twin scans with rendered colour only; fixed 2026-12-01 before the first evaluated run). The error
+# of a vertex is the larger of |(R-G) - (R-G)gt| and |(B-G) - (B-G)gt| in sRGB levels against the rendered colour
+# of the nearest visible ground-truth point: brightness-free, so a grey mesh of a coloured scene fails it, and a
+# swapped or mis-scaled chroma fails it. COLOUR_MIN_SPREAD: below it the scene is too grey for the check to mean
+# anything, and it is reported as inconclusive.
+COLOUR_GATE = {"colour_chroma_err_median_levels": 12.0}
+COLOUR_MIN_SPREAD = 10.0
+
+
+def colour_metrics(vertices_world: np.ndarray, rgb: np.ndarray, gt, max_dist_mm: float = 5.0) -> dict:
+    """Mesh vertex colours against the rendered colours of the nearest visible ground-truth points."""
+    d, j = cKDTree(gt["visible_points"].astype(np.float64)).query(vertices_world)
+    near = d * 1e3 <= max_dist_mm
+    if not near.any():
+        return {"colour_n": 0}
+    est, ref = rgb[near].astype(np.float64), gt["visible_rgb"][j[near]].astype(np.float64)
+
+    def chroma(c):
+        return np.stack([c[:, 0] - c[:, 1], c[:, 2] - c[:, 1]], 1)
+
+    e_chroma = np.abs(chroma(est) - chroma(ref)).max(axis=1)
+    e_rgb = np.abs(est - ref).max(axis=1)
+    return {"colour_n": int(near.sum()),
+            "colour_chroma_err_median_levels": float(np.median(e_chroma)),
+            "colour_chroma_err_p90_levels": float(np.percentile(e_chroma, 90)),
+            "colour_rgb_err_median_levels": float(np.median(e_rgb)),
+            "colour_gt_chroma_spread_levels": float(np.abs(chroma(ref)).max(axis=1).mean())}
 
 
 def evaluate_dir(recon_dir, gt_path) -> dict:
@@ -114,8 +159,24 @@ def evaluate_dir(recon_dir, gt_path) -> dict:
         R1, t1 = np.asarray(m["align"]["R"]), np.asarray(m["align"]["t"])
         pts = read_ply_vertices(d / "points.ply") @ R1.T + t1  # metric (SE3) alignment: scale errors count
         m.update(surface_metrics(pts, gt))
+    if (d / "mesh.ply").is_file() and "visible_rgb" in gt:  # twin scan with colour ground truth
+        try:
+            V, rgb = read_ply_vertex_colours(d / "mesh.ply")
+        except ValueError:  # a mesh layout without the colour properties (the Python reference writes none)
+            V, rgb = np.empty((0, 3)), None
+        if rgb is not None and len(V):
+            R1, t1 = np.asarray(m["align"]["R"]), np.asarray(m["align"]["t"])
+            m.update(colour_metrics(V @ R1.T + t1, rgb, gt))
+            m["colour_source"] = (rec.get("dense") or {}).get("colour", {}).get("source")
     m.pop("align")
-    return {"metrics": m, "gate": gate(m)}
+    g = gate(m)
+    if "colour_chroma_err_median_levels" in m:  # extra check; the fixed gates above are untouched
+        conclusive = m["colour_gt_chroma_spread_levels"] >= COLOUR_MIN_SPREAD
+        for k, lim in COLOUR_GATE.items():
+            g["checks"][k] = {"value": m[k], "limit": lim, "pass": bool(m[k] < lim) if conclusive else None}
+        vals = [c["pass"] for c in g["checks"].values()]
+        g["pass"], g["inconclusive"] = all(v is True for v in vals), any(v is None for v in vals)
+    return {"metrics": m, "gate": g}
 
 
 def gate(metrics: dict) -> dict:

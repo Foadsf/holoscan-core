@@ -27,9 +27,11 @@ std::atomic<bool> g_recon_cancel{false};
 std::mutex g_recon_mu;  // one reconstruction at a time
 #ifdef HOLOSCAN_CORE_HAS_VK
 // Plane-sweep GPU backend, created by the first reconstruction that asks for it (guarded by g_recon_mu).
-// "auto" uses it only after the synthetic CPU/GPU parity self-test passed on this device.
+// "auto" uses it only when the synthetic CPU/GPU self-test on this device says so (vk_sweep_auto_ok: parity passed
+// on an integrated or discrete GPU; never a software Vulkan device; a virtual one only if not far slower than the
+// CPU). The emulator's SwiftShader passes parity at about 100 x the CPU's time.
 std::unique_ptr<holoscan_core::VkSweep> g_vk;
-bool g_vk_tried = false, g_vk_parity = false;
+bool g_vk_tried = false, g_vk_auto = false;
 std::string g_vk_info;  // self-test JSON, or the creation error
 #endif
 
@@ -65,16 +67,22 @@ JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring d
 }
 
 // Never blocks: false means the frame was dropped (queue full, bad shape, or no open capture).
+// u_plane / v_plane (the image's chroma planes, or null) add colour to the stored frame; see offer_frame.
 JNI(jboolean, offerFrame)(JNIEnv* env, jclass, jbyteArray header, jobject plane, jint width, jint height,
-                          jint row_stride, jint pixel_stride, jlong arrival_ns) {
+                          jint row_stride, jint pixel_stride, jobject u_plane, jobject v_plane, jint uv_row_stride,
+                          jint uv_pixel_stride, jlong arrival_ns) {
     hsc_app::NativeCapture* cap = g_cap.get();
     auto* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
     if (!cap || !p || !header || env->GetArrayLength(header) != 128) return JNI_FALSE;
     const size_t capacity = static_cast<size_t>(env->GetDirectBufferCapacity(plane));
+    auto* u = u_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(u_plane)) : nullptr;
+    auto* v = v_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(v_plane)) : nullptr;
+    const size_t u_cap = u ? static_cast<size_t>(env->GetDirectBufferCapacity(u_plane)) : 0;
+    const size_t v_cap = v ? static_cast<size_t>(env->GetDirectBufferCapacity(v_plane)) : 0;
     uint8_t hdr[128];
     env->GetByteArrayRegion(header, 0, 128, reinterpret_cast<jbyte*>(hdr));
-    return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride,
-                            static_cast<uint64_t>(arrival_ns)) ? JNI_TRUE : JNI_FALSE;
+    return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride, u, u_cap, v, v_cap,
+                            uv_row_stride, uv_pixel_stride, static_cast<uint64_t>(arrival_ns)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNI(jstring, startImu)(JNIEnv* env, jclass, jstring package_name) {
@@ -159,7 +167,8 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 
 // On-device reconstruction (holoscan_core::run_recon): poses, dense depth, TSDF mesh, exports into out_dir.
 // options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features", "mem_budget_mb",
-// "depth_backend": "auto" (default: Vulkan when its parity self-test passed here, else CPU) | "vulkan" | "cpu",
+// "depth_backend": "auto" (default: Vulkan when its self-test here passed parity on a real GPU, see
+// vk_sweep_auto_ok, else CPU) | "vulkan" (forced, software devices included) | "cpu",
 // "marker": "off" (default here) | "4x4_50" | "5x5_100", "marker_size_mm" (60), "marker_ids" ([] = any),
 // "marker_apply" (true: metric scale from the marker when one is found)};
 // profile JSON: rig profile or "".
@@ -227,13 +236,15 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
     if (backend != "cpu") {
         if (!g_vk_tried) {
             g_vk_tried = true;
-            g_vk_parity = holoscan_core::vk_sweep_selftest(&g_vk_info);
+            holoscan_core::VkSweepSelftest st;
+            holoscan_core::vk_sweep_selftest(&g_vk_info, 160, 120, 64, false, &st);
+            g_vk_auto = holoscan_core::vk_sweep_auto_ok(st);
             std::string verr;
             g_vk = holoscan_core::VkSweep::create(&verr);
             if (!g_vk) g_vk_info = verr;
         }
         call(on_log, "vulkan sweep self-test: " + g_vk_info, nullptr);
-        if (g_vk && (g_vk_parity || backend == "vulkan")) {
+        if (g_vk && (g_vk_auto || backend == "vulkan")) {
             opt.sweep_backend = "vulkan:" + g_vk->device_name();
             opt.sweep = [&](const holoscan_core::RowPoseView& r, const holoscan_core::RowPoseView* s, int ns,
                             const holoscan_core::SweepParams& sp, float* d) {

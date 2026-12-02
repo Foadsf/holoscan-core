@@ -29,6 +29,9 @@ final class FrameHeader {
     float gyroNormRadS = Float.NaN;
     int timestampSource;
     long tArrivalNs;
+    /** ColourEncoding of the image's YCbCr (docs/FORMAT.md): 1 = JFIF, the Camera2 default for YUV_420_888. */
+    int colourEncoding = ENC_JFIF;
+    static final int ENC_JFIF = 1, ENC_BT601_LIMITED = 2, ENC_BT709_LIMITED = 3, ENC_BT709_FULL = 4;
 
     byte[] encode() {
         ByteBuffer b = ByteBuffer.allocate(BYTES).order(ByteOrder.LITTLE_ENDIAN);
@@ -41,6 +44,9 @@ final class FrameHeader {
         b.putShort((short) width).putShort((short) height);
         b.putInt(rowStride).putInt(PIX_Y8).putInt(flags).putInt(payloadBytes);
         b.putFloat(gyroNormRadS).putInt(timestampSource).putLong(tArrivalNs);
-        return b.array(); // the last 8 reserved bytes stay zero
+        // byte 120 chroma_format and 121 chroma_subsample stay 0 here: the native writer sets them, and
+        // payload_bytes, when it stores the chroma planes (NativeCapture.offerFrame)
+        b.put(122, (byte) colourEncoding);
+        return b.array(); // the last 5 reserved bytes stay zero
     }
 }

@@ -1,4 +1,5 @@
-foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics test_marker test_parallel test_stereo test_stereo_ba test_two_level)
+foreach(t test_capture test_sensing test_sweep test_tsdf test_intrinsics test_marker test_parallel test_stereo test_stereo_ba
+          test_dense_empty test_two_level)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
@@ -15,11 +16,12 @@ add_test(NAME test_marker_bias_negative COMMAND test_marker ${CMAKE_CURRENT_BINA
 add_test(NAME test_parallel_negative COMMAND test_parallel ${CMAKE_CURRENT_BINARY_DIR} --reorder)
 add_test(NAME test_stereo_negative COMMAND test_stereo ${CMAKE_CURRENT_BINARY_DIR} --long-baseline)
 add_test(NAME test_stereo_ba_negative COMMAND test_stereo_ba ${CMAKE_CURRENT_BINARY_DIR} --bias)
+add_test(NAME test_dense_empty_negative COMMAND test_dense_empty ${CMAKE_CURRENT_BINARY_DIR} --textured-as-empty)
 add_test(NAME test_two_level_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --perturb)
 add_test(NAME test_pose_check_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --diverged)
 set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_sensing_negative
                      test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative test_stereo_negative
-                     test_stereo_ba_negative test_two_level_negative test_pose_check_negative
+                     test_stereo_ba_negative test_dense_empty_negative test_two_level_negative test_pose_check_negative
                      PROPERTIES WILL_FAIL TRUE)
 
 # The keyframe solver's results must not depend on the thread count: the same run under 1 and 3 workers, compared
@@ -30,3 +32,14 @@ set_tests_properties(test_two_level_threads1 PROPERTIES ENVIRONMENT "HOLOSCAN_CO
 set_tests_properties(test_two_level_threads3 PROPERTIES ENVIRONMENT "HOLOSCAN_CORE_THREADS=3")
 add_test(NAME test_two_level_thread_identity COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --compare t1 t3)
 set_tests_properties(test_two_level_thread_identity PROPERTIES DEPENDS "test_two_level_threads1;test_two_level_threads3")
+
+# Mesh colour: a 1-thread run writes the colour hash, the default (all cores) run must reproduce it; without the
+# visibility test the sphere's colour leaks onto the plane behind it and the oracle must fail.
+add_executable(test_colour test_colour.cpp)
+target_link_libraries(test_colour PRIVATE holoscan_core_static)
+add_test(NAME test_colour_1thread COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --write-hash)
+set_tests_properties(test_colour_1thread PROPERTIES ENVIRONMENT HOLOSCAN_CORE_THREADS=1 FIXTURES_SETUP colour_hash)
+add_test(NAME test_colour COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --check-hash)
+set_tests_properties(test_colour PROPERTIES FIXTURES_REQUIRED colour_hash)
+add_test(NAME test_colour_negative COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --no-visibility)
+set_tests_properties(test_colour_negative PROPERTIES WILL_FAIL TRUE)

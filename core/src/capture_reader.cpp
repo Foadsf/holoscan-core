@@ -159,8 +159,10 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
                 if (!decode_frame_header(data, dn, &fr.header)) return fail("bad frame header");
                 if (fr.header.pixel_format == kPixY8 &&
                     kFrameHeaderBytes + static_cast<size_t>(fr.header.payload_bytes) <= dn &&
-                    static_cast<size_t>(fr.header.row_stride) * fr.header.height <= fr.header.payload_bytes)
+                    static_cast<size_t>(fr.header.row_stride) * fr.header.height <= fr.header.payload_bytes) {
                     fr.pixels = data + kFrameHeaderBytes;
+                    fr.chroma = chroma_plane(fr.header, fr.pixels);
+                }
                 out->frames.push_back(fr);
             } else if (kind == kSensorSchemaName) {
                 SensorEventV1 e;

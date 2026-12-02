@@ -9,6 +9,7 @@
 
 #include "check.hpp"
 #include "holoscan_core/capture.hpp"
+#include "holoscan_core/capture_reader.hpp"
 #include "holoscan_core/crc32.hpp"
 
 using namespace holoscan_core;
@@ -26,7 +27,7 @@ std::string write_sample(const std::string& dir) {
     const std::string path = dir + "/test_capture.mcap";
     CaptureWriter w;
     CHECK(w.open(path, "holoscan-core-test", "{\"model\":\"test\"}", "{\"cameras\":[]}", 1000, {{"run_id", "t1"}}));
-    std::vector<uint8_t> px(16 * 8);
+    std::vector<uint8_t> px(16 * 8 + 16);  // Y plane, then 4 x 2 CbCr samples for the frame that carries chroma
     for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * 7);
     for (int k = 0; k < 3; ++k) {
         FrameHeaderV1 h;
@@ -39,6 +40,12 @@ std::string write_sample(const std::string& dir) {
         h.fx = 12.5f;
         h.gyro_norm_rad_s = NAN;
         h.frame_number = k;
+        if (k == 1) {  // one colour frame between two luma-only ones (old files are all luma-only)
+            h.payload_bytes = 16 * 8 + 16;
+            h.chroma_format = kChromaCbCr8;
+            h.chroma_subsample = 4;
+            h.colour_encoding = kEncJfif;
+        }
         CHECK(w.write_frame("0", h, px.data(), h.t_sensor_ns + 1000));
         for (int j = 0; j < 4; ++j) {
             SensorEventV1 e;
@@ -91,6 +98,17 @@ int main(int argc, char** argv) {
             if (n >= kFrameHeaderBytes && decode_frame_header(&b[body], n, &h)) {
                 CHECK(h.width == 16 && h.payload_bytes == n - kFrameHeaderBytes && std::isnan(h.gyro_norm_rad_s));
                 CHECK(rd<uint64_t>(b, pos + 9 + 6) == static_cast<uint64_t>(h.t_sensor_ns));
+                const ChromaPlane c = chroma_plane(h, &b[body] + kFrameHeaderBytes);
+                CHECK((h.frame_number == 1) == (c.cbcr != nullptr));
+                if (c.cbcr) {
+                    CHECK(c.w == 4 && c.h == 2 && c.sub == 4 && c.encoding == kEncJfif);
+                    CHECK(c.cbcr == &b[body] + kFrameHeaderBytes + 16 * 8 && c.cbcr[0] == static_cast<uint8_t>(128 * 7));
+                    FrameHeaderV1 cut = h;  // a payload one byte short of the chroma plane: no chroma, luma still valid
+                    cut.payload_bytes -= 1;
+                    CHECK(chroma_plane(cut, &b[body] + kFrameHeaderBytes).cbcr == nullptr);
+                } else {
+                    CHECK(b[body + 120] == 0 && b[body + 121] == 0 && b[body + 122] == 0);  // as before colour
+                }
                 ++frames;
             } else if (n == kSensorEventBytes && decode_sensor_event(&b[body], n, &e)) {
                 CHECK(e.type == 16 || e.type == 35);
@@ -101,6 +119,14 @@ int main(int argc, char** argv) {
     }
     CHECK(pos == data_end);
     CHECK(frames == 3 && sensors == 12);
+    CHECK(chroma_bytes(16, 8, 4) == 16 && chroma_bytes(17, 9, 4) == 2 * 5 * 3 && chroma_bytes(16, 8, 0) == 0);
+    CaptureFile cf;  // the reader resolves the chroma plane per frame
+    std::string err;
+    CHECK(load_capture_file(path, "", &cf, &err) && cf.frames.size() == 3);
+    if (cf.frames.size() == 3) {
+        CHECK(cf.frames[0].pixels && !cf.frames[0].chroma.cbcr && !cf.frames[2].chroma.cbcr);
+        CHECK(cf.frames[1].chroma.cbcr == cf.frames[1].pixels + 16 * 8 && cf.frames[1].chroma.w == 4);
+    }
     CHECK(sensor_topic(16) == "/sensor/gyroscope_uncalibrated" && sensor_topic(77) == "/sensor/type_77");
     return check::finish("test_capture");
 }

@@ -43,6 +43,11 @@ jobs:
           grep -q 'FAIL: 5 of 5 cases failed' ctest.log
           ./build/vulkan/test_vk_sweep --selftest | tee sweep.json
           grep -q '"parity":"pass"' sweep.json
+          # lavapipe is a software device: parity passes, but the app's "auto" backend must not take it
+          grep -q '"device_type":"cpu"' sweep.json
+          grep -q '"auto":false' sweep.json
+          grep -q 'PASS: 0 of 10 auto-policy cases failed' ctest.log
+          grep -q 'FAIL: 2 of 10 auto-policy cases failed' ctest.log
       - name: Regenerate SPIR-V with this runner's glslc and re-test (different glslc, same results)
         run: |
           glslc --version

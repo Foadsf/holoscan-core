@@ -56,6 +56,7 @@ int filter_depth_consistency(const RowPoseView& ref, float* ref_depth, const Row
 struct Mesh {
     std::vector<float> vertices;  // xyz
     std::vector<int32_t> faces;   // triangle vertex indices
+    std::vector<uint8_t> colors;  // sRGB per vertex (3 bytes), or empty: no colour
 };
 
 class TsdfVolume {
@@ -80,7 +81,8 @@ private:
     Impl* impl_;
 };
 
+// Binary PLY; vertices carry uchar red, green, blue when the mesh has colours (rgb: 3 bytes per point, optional).
 bool write_ply_mesh(const char* path, const Mesh& m);
-bool write_ply_points(const char* path, const float* xyz, size_t n);
+bool write_ply_points(const char* path, const float* xyz, size_t n, const uint8_t* rgb = nullptr);
 
 }  // namespace holoscan_core

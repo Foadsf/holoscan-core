@@ -280,7 +280,8 @@ final class ScanRunner {
             JSONObject session = session(p, id, cam);
             File mcap = new File(dir, "scan_" + p.runId + ".mcap");
             nativeOpen = NativeCapture.open(mcap.getAbsolutePath(), id, device.toString(), session.toString(),
-                    NativeCapture.nowNs(), p.runId, cam.size().getWidth() * cam.size().getHeight(), FRAME_SLOTS, SENSOR_QUEUE);
+                    NativeCapture.nowNs(), p.runId,
+                    NativeCapture.payloadBytes(cam.size().getWidth(), cam.size().getHeight()), FRAME_SLOTS, SENSOR_QUEUE);
             if (!nativeOpen) {
                 Report.error(report, "cannot create " + mcap);
                 return;

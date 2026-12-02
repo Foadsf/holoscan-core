@@ -40,11 +40,23 @@ bool NativeCapture::open(const std::string& path, const std::string& camera_id, 
 }
 
 bool NativeCapture::offer_frame(const uint8_t* header128, const uint8_t* plane, size_t plane_capacity, int width,
-                                int height, int row_stride, int pixel_stride, uint64_t arrival_ns) {
+                                int height, int row_stride, int pixel_stride, const uint8_t* u, size_t u_capacity,
+                                const uint8_t* v, size_t v_capacity, int uv_row_stride, int uv_pixel_stride,
+                                uint64_t arrival_ns) {
     const size_t w = static_cast<size_t>(width), h = static_cast<size_t>(height);
-    const bool shape_ok = w * h == payload_bytes_ && row_stride >= width && pixel_stride >= 1 &&
+    const bool shape_ok = width > 0 && height > 0 && w * h <= payload_bytes_ && row_stride >= width &&
+                          pixel_stride >= 1 &&
                           (h - 1) * static_cast<size_t>(row_stride) + (w - 1) * static_cast<size_t>(pixel_stride) +
                                   1 <= plane_capacity;
+    // chroma planes of YUV_420_888: half resolution, rounded up
+    const size_t w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+    const size_t c_bytes = holoscan_core::chroma_bytes(width, height, kChromaSubsample);
+    const size_t uv_need = shape_ok && uv_row_stride > 0 && uv_pixel_stride >= 1
+                               ? (h2 - 1) * static_cast<size_t>(uv_row_stride) +
+                                         (w2 - 1) * static_cast<size_t>(uv_pixel_stride) + 1
+                               : 0;
+    const bool chroma_ok = shape_ok && u && v && uv_need > 0 && uv_need <= u_capacity && uv_need <= v_capacity &&
+                           w * h + c_bytes <= payload_bytes_;
     Slot* s = nullptr;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -65,6 +77,26 @@ bool NativeCapture::offer_frame(const uint8_t* header128, const uint8_t* plane, 
         } else {
             for (size_t x = 0; x < w; ++x) dst[y * w + x] = src[x * static_cast<size_t>(pixel_stride)];
         }
+    }
+    if (chroma_ok) {
+        // Cb, Cr interleaved, one sample per 4 x 4 luma pixels: the rounded mean of the 2 x 2 chroma samples inside
+        const size_t cw = (w + kChromaSubsample - 1) / kChromaSubsample, ch = (h + kChromaSubsample - 1) / kChromaSubsample;
+        const size_t rs = static_cast<size_t>(uv_row_stride), ps = static_cast<size_t>(uv_pixel_stride);
+        uint8_t* c = dst + w * h;
+        for (size_t j = 0; j < ch; ++j) {
+            const size_t y0 = 2 * j, y1 = y0 + 1 < h2 ? y0 + 1 : y0;
+            for (size_t i = 0; i < cw; ++i) {
+                const size_t x0 = 2 * i, x1 = x0 + 1 < w2 ? x0 + 1 : x0;
+                const size_t a = y0 * rs + x0 * ps, b = y0 * rs + x1 * ps, d = y1 * rs + x0 * ps, e = y1 * rs + x1 * ps;
+                c[2 * (j * cw + i)] = static_cast<uint8_t>((u[a] + u[b] + u[d] + u[e] + 2) / 4);
+                c[2 * (j * cw + i) + 1] = static_cast<uint8_t>((v[a] + v[b] + v[d] + v[e] + 2) / 4);
+            }
+        }
+        uint8_t* hd = s->bytes.data();
+        const uint32_t payload = static_cast<uint32_t>(w * h + c_bytes);
+        std::memcpy(hd + 100, &payload, 4);  // payload_bytes (little-endian targets only: arm, x86)
+        hd[120] = holoscan_core::kChromaCbCr8;
+        hd[121] = static_cast<uint8_t>(kChromaSubsample);
     }
     s->arrival_ns = arrival_ns;
     {
