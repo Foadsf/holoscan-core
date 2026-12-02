@@ -61,7 +61,8 @@ bool vk_sweep_auto_ok(const VkSweepSelftest& s, std::string* why = nullptr);
 // {"available":bool,"device":"...","device_type":"...","parity":"pass"|"fail"|"skipped","cpu_valid":N,
 //  "gpu_valid":N,"agree":f,"cpu_ms":f,"gpu_ms":f,"gpu_wall_ms":f,"auto":bool,"auto_reason":null|"...",
 //  "error":null|"..."}; agree = share of CPU-valid pixels the GPU also keeps within 1 % depth. Parity passes at
-// agree >= 0.97 and |gpu_valid - cpu_valid| <= 3 % of cpu_valid; "auto" is vk_sweep_auto_ok() of this run.
+// agree >= 0.97 and |gpu_valid - cpu_valid| <= 3 % of cpu_valid, and a second GPU sweep with the census codes
+// handed in (RowPoseView::census) returns the same depth map bit for bit; "auto" is vk_sweep_auto_ok() of this run.
 // inject_error scales the CPU oracle by 1.03 so that parity must fail (negative control). Returns the parity;
 // *result (optional) receives what vk_sweep_auto_ok() needs.
 bool vk_sweep_selftest(std::string* json_out, int width = 160, int height = 120, int num_depths = 64,

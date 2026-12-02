@@ -517,12 +517,30 @@ bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_dep
     for (float& z : dc) z *= 1.03f;
   t0 = std::chrono::steady_clock::now();
   const int ng = vk->run(ref.rpv(), srcs, 2, p, dg.data(), &err);
-  const double gpu_wall_ms = ms_since(t0);
+  const double gpu_wall_ms = ms_since(t0), gpu_ms = vk->last_gpu_ms();
+  // The same sweep with the census codes handed in (RowPoseView::census, as the dense stage does) must give the
+  // same depth map, bit for bit.
+  bool handover_same = true;
+  if (ng >= 0) {
+    const size_t npx = static_cast<size_t>(width) * height;
+    std::vector<uint32_t> codes(3 * npx);
+    RowPoseView rc = ref.rpv(), sc[2] = {srcs[0], srcs[1]};
+    census5x5(rc.image, width, height, rc.stride, codes.data());
+    for (int s = 0; s < 2; ++s) census5x5(sc[s].image, width, height, sc[s].stride, codes.data() + npx * (s + 1));
+    rc.census = codes.data();
+    sc[0].census = codes.data() + npx;
+    sc[1].census = codes.data() + 2 * npx;
+    std::vector<float> dh(dg.size());
+    std::string herr;
+    const int nh = vk->run(rc, sc, 2, p, dh.data(), &herr);
+    handover_same = nh == ng && std::memcmp(dh.data(), dg.data(), dg.size() * sizeof(float)) == 0;
+    if (!handover_same) err = "depth map changed when the census codes were handed in";
+  }
   int agree = 0;
   for (size_t i = 0; i < dc.size(); ++i)
     if (dc[i] > 0 && dg[i] > 0 && std::fabs(dg[i] - dc[i]) <= 0.01f * dc[i]) ++agree;
   const double frac = nc > 0 ? static_cast<double>(agree) / nc : 0.0;
-  const bool pass = ng >= 0 && nc > 0 && frac >= 0.97 && std::abs(ng - nc) <= 0.03 * nc;
+  const bool pass = ng >= 0 && nc > 0 && frac >= 0.97 && std::abs(ng - nc) <= 0.03 * nc && handover_same;
   VkSweepSelftest st;
   st.parity = pass;
   st.device_type = vk->device_type();
@@ -538,8 +556,8 @@ bool vk_sweep_selftest(std::string* json_out, int width, int height, int num_dep
                   "\"cpu_valid\":%d,\"gpu_valid\":%d,\"agree\":%.4f,\"cpu_ms\":%.1f,\"gpu_ms\":%.1f,"
                   "\"gpu_wall_ms\":%.1f,\"auto\":%s,\"auto_reason\":%s,\"error\":%s}",
                   jstr(vk->device_name()).c_str(), st.device_type.c_str(), pass ? "pass" : "fail", width, height,
-                  num_depths, nc, ng, frac, cpu_ms, vk->last_gpu_ms(), gpu_wall_ms, auto_ok ? "true" : "false",
-                  auto_ok ? "null" : jstr(why).c_str(), ng < 0 ? jstr(err).c_str() : "null");
+                  num_depths, nc, ng, frac, cpu_ms, gpu_ms, gpu_wall_ms, auto_ok ? "true" : "false",
+                  auto_ok ? "null" : jstr(why).c_str(), ng < 0 || !handover_same ? jstr(err).c_str() : "null");
     *json_out = buf;
   }
   return pass;

@@ -206,8 +206,10 @@ int main(int argc, char** argv) {
     Scene s;
     make_scene(&s);
     int acc_o = 0, cpu_o = 0, kf_o = 0, bad_o = 0, acc_s = 0, cpu_s = 0, kf_s = 0, bad_s = 0;
-    const std::string over = run(s, true, base / "dense_pipeline_overlap", &acc_o, &cpu_o, &kf_o, &bad_o);
-    const std::string ser = run(s, false, base / "dense_pipeline_serial", &acc_s, &cpu_s, &kf_s, &bad_s);
+    // per-invocation directories: ctest -j runs the 1- and 3-worker cases at the same time
+    const std::string tag = digest.empty() ? (q16 ? "q16" : "plain") : digest;
+    const std::string over = run(s, true, base / ("dense_pipeline_" + tag + "_overlap"), &acc_o, &cpu_o, &kf_o, &bad_o);
+    const std::string ser = run(s, false, base / ("dense_pipeline_" + tag + "_serial"), &acc_s, &cpu_s, &kf_s, &bad_s);
     std::printf("  census handed to the sweep: %d / %d views wrong or missing (overlapped / serial)\n", bad_o, bad_s);
     CHECK(bad_o == 0 && bad_s == 0);
     std::printf("  overlapped: %zu bytes, %d keyframes (%d accelerated, %d CPU); serial: %zu bytes; %s\n",
