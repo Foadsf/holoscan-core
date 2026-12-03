@@ -492,6 +492,26 @@ public class ScanActivity extends Activity {
             return r == null ? "" : r;
         }
 
+        /** Every scan_<run>.mcap in the files dir, newest first, as a JSON array (see ScanLibrary.entry). */
+        @JavascriptInterface public String listScans() {
+            return ScanLibrary.list(filesDir(), reconSnapshot()).toString();
+        }
+
+        /**
+         * Makes a scan on disk the current one, for the 3D Model view, exports and Reconstruct. Returns its list
+         * entry plus "report" (report_<run>.json) and "recon_done" (recon_<run>/status.json) when present, or "".
+         */
+        @JavascriptInterface public String selectScan(String run) {
+            JSONObject e = selectStoredScan(run);
+            return e == null ? "" : e.toString();
+        }
+
+        /** The run the exports and Reconstruct act on, or "". */
+        @JavascriptInterface public String currentScan() {
+            String r = lastScanRun;
+            return r == null ? "" : r;
+        }
+
         @JavascriptInterface public String appVersion() {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -565,7 +585,9 @@ public class ScanActivity extends Activity {
                     waiting = reconRuns.size(); // none of these has started yet
                     if (waiting == 0) ReconService.end(getApplicationContext());
                 }
-                if ("ok".equals(done.optString("status"))) lastReconDir = out.getName();
+                // exports follow the current scan: a queued run finishing does not take them from another selected scan
+                String cur = lastScanRun;
+                if ("ok".equals(done.optString("status")) && (cur == null || cur.equals(run))) lastReconDir = out.getName();
                 say("reconstruction " + run + " " + done.optString("status") + " " + done.optString("error"));
                 if (headlessRunId != null) writeReconReport(headlessRunId, run, done, null);
                 try {
@@ -584,6 +606,41 @@ public class ScanActivity extends Activity {
         synchronized (reconRuns) {
             return Math.max(0, reconRuns.size() - 1);
         }
+    }
+
+    /** Runs waiting for or in reconstruction, in order; the first one is reconstructing. */
+    private java.util.List<String> reconSnapshot() {
+        synchronized (reconRuns) {
+            return new java.util.ArrayList<>(reconRuns);
+        }
+    }
+
+    /**
+     * Makes scan_<run>.mcap on disk the current scan: the 3D Model view, the exports and Reconstruct then act on it,
+     * as if it had just been recorded. Reads only. Returns the list entry with "report" and "recon_done" (the
+     * status.json object) added when they exist, or null if there is no such capture.
+     */
+    private JSONObject selectStoredScan(String run) {
+        File dir = filesDir();
+        JSONObject e = ScanLibrary.entry(dir, run, reconSnapshot());
+        if (e == null) return null;
+        JSONObject rep = ScanLibrary.report(dir, run);
+        JSONObject st = ScanLibrary.reconStatus(dir, run);
+        JSONObject rc = e.optJSONObject("recon");
+        boolean done = rc != null && "done".equals(rc.optString("state"));
+        JSONObject ses = rep == null ? null : rep.optJSONObject("session");
+        lastScanRun = run;
+        lastScanCamera = ses == null ? null : ses.optString("camera_id", null);
+        lastReconDir = done ? "recon_" + run : null;
+        if (rep != null) {
+            lastReport = rep.toString();
+            lastReportRun = run;
+            Report.put(e, "report", rep);
+        } else {
+            lastReportRun = null; // the report export must not share another scan's report
+        }
+        if (st != null) Report.put(e, "recon_done", st);
+        return e;
     }
 
     private void writeReconReport(String runId, String source, JSONObject done, String error) {
@@ -789,7 +846,68 @@ public class ScanActivity extends Activity {
         row.addView(button("Share", new View.OnClickListener() {
             @Override public void onClick(View v) { shareLastReport(); }
         }));
+        row.addView(button("Scans", new View.OnClickListener() {
+            @Override public void onClick(View v) { nativeScanList(); }
+        }));
         root.addView(row);
+    }
+
+    /** Native-UI Scans list (old WebViews): every capture on disk; picking one offers its exports and Reconstruct. */
+    private void nativeScanList() {
+        final org.json.JSONArray all = ScanLibrary.list(filesDir(), reconSnapshot());
+        if (all.length() == 0) {
+            say("no scans on this phone yet");
+            return;
+        }
+        String[] rows = new String[all.length()];
+        for (int i = 0; i < rows.length; i++) rows[i] = scanLine(all.optJSONObject(i));
+        new android.app.AlertDialog.Builder(this).setTitle("Scans (" + rows.length + ")")
+                .setItems(rows, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        JSONObject e = selectStoredScan(all.optJSONObject(which).optString("run"));
+                        if (e != null) nativeScanActions(e);
+                    }
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void nativeScanActions(JSONObject e) {
+        final String run = e.optString("run");
+        JSONObject rc = e.optJSONObject("recon");
+        String state = rc == null ? "none" : rc.optString("state");
+        final boolean done = "done".equals(state), canRecon = "none".equals(state) || "failed".equals(state);
+        final java.util.List<String> labels = new java.util.ArrayList<>(), kinds = new java.util.ArrayList<>();
+        if (done) {
+            labels.add("Export 3D model (GLB)"); kinds.add("glb");
+            labels.add("Export for printing (STL)"); kinds.add("stl");
+            labels.add("Export mesh (PLY)"); kinds.add("ply");
+        }
+        labels.add("Export raw scan (MCAP)"); kinds.add("mcap");
+        if (canRecon) { labels.add("Reconstruct"); kinds.add("reconstruct"); }
+        say("current scan " + run + ": " + scanLine(e));
+        new android.app.AlertDialog.Builder(this).setTitle("Scan " + run)
+                .setItems(labels.toArray(new String[0]), new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        String k = kinds.get(which);
+                        if (!"reconstruct".equals(k)) shareOutput(k);
+                        else if (running != null) say("finish the scan first");
+                        else startRecon(run, lastScanCamera, null, null, null, null, null);
+                    }
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    /** One line per scan for the native list: date, run, frames, mode, size, reconstruction state. */
+    private static String scanLine(JSONObject e) {
+        if (e == null) return "?";
+        String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new java.util.Date(e.optLong("mtime_ms")));
+        JSONObject rc = e.optJSONObject("recon");
+        String state = rc == null ? "none" : rc.optString("state");
+        if ("done".equals(state)) state = "3D model (" + rc.optString("scale_source", "imu") + " scale)";
+        else if ("none".equals(state)) state = "not reconstructed";
+        return String.format(Locale.US, "%s  %s\n%s%s, %.1f MB, %s", when, e.optString("run"),
+                e.has("frames") ? e.optInt("frames") + " frames, " : "", e.optString("mode", "?"),
+                e.optLong("bytes") / 1048576.0, state);
     }
 
     private Button button(String text, View.OnClickListener l) {
