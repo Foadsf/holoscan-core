@@ -31,12 +31,19 @@ The synthetic test (`python/tests/test_phone_bench.py`) renders the board along 
 
 `results-phone/sm-n950f/`, one file per scan and configuration. `main` is the default reconstruction, and `long-tracks` adds `--long-tracks`. Both use the measured profile with the stereo entries merged in (as the app does), camera 2 and the app's marker options. They were reconstructed on a laptop CPU at 4 threads.
 
-RESULTS_TABLE
+| scan | config | edge scale % | edge sd mm | corners SE3 mm | corners Sim3 mm | corner flat mm | mesh-board RMS mm | mesh-board med mm | mesh flat mm | coverage % | path scale % | path scale (selfcal lens) % | segment scale median % | segment scale SD % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| stcal4 | long-tracks | -1.39 | 0.51 | 2.16 | 2.07 | 1.61 | 7.71 | 5.62 | 4.54 | 99.96 | -4.51 | - | -0.40 | +1.74 |
+| stcal4 | main | +0.30 | 0.49 | 3.85 | 3.76 | 3.06 | 9.08 | 8.28 | 3.91 | 91.81 | -1.03 | - | -0.36 | +1.90 |
+| stcal5 | main | -2.44 | 1.06 | 2.66 | 2.29 | 1.84 | 5.32 | 3.70 | 2.82 | 100.00 | -1.22 | - | -1.48 | +1.35 |
+
+Corners passing the 2 px check: stcal4 17 (main), 55 (long-tracks); stcal5 62. On stcal5, --long-tracks verified 0 of 189 frame pairs and merged nothing, and its trajectory is byte-identical to main's, so it has no row of its own (its dense stage was not re-run).
 
 What the table shows:
 
 - **The pose drift.** On stcal4 the board's corners agree within 2 px inside each stretch where the board is in view (frames 0–399, 500–999, 1100–1399), but between stretches they disagree by 10 to 36 px. That disagreement is why few corners pass and the mesh is layered.
 - **Long tracks remove most of the drift between the later stretches.** Corners, corner RMS and the mesh-to-board distance all improve.
+- **stcal5 keeps the board in view throughout.** Every 100-frame segment sees all 63 corners, and 62 pass the 2 px check, so there is no gap for long tracks to close. Its per-segment scale still ranges from −4.1 to +1.2 % (SD 1.35 %): the path's scale changes along a scan even without drift between stretches.
 - **The scale gets worse with long tracks.** Neither the edge scale nor the path scale improves, so `--long-tracks` stays off by default until repeat scans with a measured print show which scale is right.
 
 ## Repeat scans
