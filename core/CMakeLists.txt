@@ -21,7 +21,7 @@ set(HSC_CORE_SOURCES
 foreach(extra src/geometry.cpp src/sgm.cpp src/dense_fill.cpp src/tsdf.cpp src/ply.cpp src/photometric.cpp src/gating.cpp
               src/linalg.cpp src/json.cpp src/capture_reader.cpp src/imu.cpp src/tracker.cpp src/lm.cpp
               src/sfm.cpp src/keyframes.cpp src/scale.cpp src/viba.cpp src/recon.cpp src/image_ops.cpp src/export.cpp src/marker.cpp
-              src/stereo.cpp src/colour.cpp)
+              src/stereo.cpp src/colour.cpp src/flash.cpp)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${extra})
     list(APPEND HSC_CORE_SOURCES ${extra})
   endif()

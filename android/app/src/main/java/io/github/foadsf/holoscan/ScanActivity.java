@@ -352,7 +352,7 @@ public class ScanActivity extends Activity {
                 if (r.paused) Report.put(t, "state", "paused");
             }
             Report.put(t, "duration_ms", r.durationMs);
-            Report.put(t, "flash", r.torchOn() ? "torch" : "off");
+            Report.put(t, "flash", cam != null && cam.flashPeriod() > 0 ? FlashPlan.INTERLEAVE : r.torchOn() ? "torch" : "off");
         } else {
             Report.put(t, "flash", torchPref ? "torch" : "off");
         }
@@ -419,7 +419,10 @@ public class ScanActivity extends Activity {
             r.stop();
         }
 
-        /** "off" or "torch". Photometric (flash-modulated) capture is not implemented and is refused. */
+        /**
+         * "off" or "torch". The interleaved flash (lit/unlit frames) is an opt-in measurement mode, started with the
+         * scan intent's flash=interleave extra only; the UI refuses it.
+         */
         @JavascriptInterface public void setFlash(String mode) {
             final boolean on = "torch".equals(mode);
             if (!on && !"off".equals(mode)) {

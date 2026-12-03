@@ -152,6 +152,12 @@ int main(int argc, char** argv) {
         px[0] = static_cast<uint8_t>(was ^ 0xFF);
         CHECK(px[0] == static_cast<uint8_t>(was ^ 0xFF));
         CHECK(!cf.bytes.make_writable(cf.bytes.data() + cf.bytes.size() - 1, 2));  // outside the file
+        // moving the capture moves the bytes with it: the frames' pointers stay valid
+        const uint8_t* base = cf.bytes.data();
+        const size_t n = cf.bytes.size();
+        CaptureFile moved = std::move(cf);
+        CHECK(moved.bytes.data() == base && moved.bytes.size() == n && !cf.bytes.data() && cf.bytes.size() == 0);
+        CHECK(moved.frames[0].pixels[0] == static_cast<uint8_t>(was ^ 0xFF));
     }
     CHECK(sensor_topic(16) == "/sensor/gyroscope_uncalibrated" && sensor_topic(77) == "/sensor/type_77");
     return check::finish("test_capture");

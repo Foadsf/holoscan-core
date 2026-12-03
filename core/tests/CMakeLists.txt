@@ -1,5 +1,5 @@
 foreach(t test_capture test_sensing test_sweep test_dense_fill test_tsdf test_intrinsics test_marker test_parallel test_stereo
-          test_stereo_ba test_dense_empty test_readout test_stl test_two_level test_profile)
+          test_stereo_ba test_dense_empty test_readout test_stl test_two_level test_profile test_flash)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} PRIVATE holoscan_core_static)
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
@@ -29,11 +29,12 @@ add_test(NAME test_stl_negative COMMAND test_stl ${CMAKE_CURRENT_BINARY_DIR} --m
 add_test(NAME test_two_level_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --perturb)
 add_test(NAME test_pose_check_negative COMMAND test_two_level ${CMAKE_CURRENT_BINARY_DIR} --diverged)
 add_test(NAME test_profile_negative COMMAND test_profile ${CMAKE_CURRENT_BINARY_DIR} --ram-share)
+add_test(NAME test_flash_negative COMMAND test_flash ${CMAKE_CURRENT_BINARY_DIR} --fired-bit)
 set_tests_properties(test_capture_negative test_sweep_negative test_tsdf_negative test_dense_fill_coarse_negative
                      test_dense_fill_free_space_negative test_sensing_negative
                      test_intrinsics_negative test_marker_negative test_marker_bias_negative test_parallel_negative test_stereo_negative
                      test_stereo_ba_negative test_readout_negative test_dense_empty_negative test_stl_negative
-                     test_two_level_negative test_pose_check_negative test_profile_negative
+                     test_two_level_negative test_pose_check_negative test_profile_negative test_flash_negative
                      PROPERTIES WILL_FAIL TRUE)
 
 # The keyframe solver's results must not depend on the thread count: the same run under 1 and 3 workers, compared

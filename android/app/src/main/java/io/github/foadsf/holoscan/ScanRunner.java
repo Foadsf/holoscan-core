@@ -265,6 +265,10 @@ final class ScanRunner {
         JSONObject mode = new JSONObject();
         Report.put(report, "capture_mode", mode);
         Report.put(mode, "requested", p.camera != null ? "camera" : "auto");
+        // the flash extra overrides the UI's torch choice; interleave runs its own burst (FlashPlan)
+        boolean interleave = FlashPlan.INTERLEAVE.equals(p.flash);
+        if (FlashPlan.TORCH.equals(p.flash)) torchWanted = true;
+        else if (p.flash != null) torchWanted = false;
         CameraCapture cam = null;
         boolean nativeOpen = false;
         // IMU first: the steady gate and the HUD need gyro history before recording starts
@@ -273,13 +277,17 @@ final class ScanRunner {
             phase = "opening camera";
             // why[0]: reason for the choice; why[1]: the stereo camera id when its stream was accepted
             String[] why = {"camera " + p.camera + " requested", null};
-            if (p.camera == null) cam = openStereo(cm, p, mode, why);
+            if (p.camera == null && interleave) {
+                why[0] = "flash interleave: recorded on camera " + monoId + ", the first back camera (the flash control of "
+                        + "the wide | tele stereo bridge is not measured)";
+            } else if (p.camera == null) {
+                cam = openStereo(cm, p, mode, why);
+            }
             String id = cam != null ? why[1] : monoId;
             if (cam == null) {
                 cam = new CameraCapture(cm, monoId, p.width, p.height, p.fps);
                 if (preview != null) cam.setPreview(preview);
-                if (torchWanted) cam.setTorch(true);
-                cam.setExposureCapUs(p.exposureCapUs);
+                configure(cam, p, interleave);
                 cam.open();
             }
             live = cam;
@@ -341,6 +349,7 @@ final class ScanRunner {
             Report.put(report, "pauses", pauses);
             Report.put(report, "stopped_early", stopRequested);
             Report.put(report, "torch", cam.torchOn());
+            Report.put(report, "flash", flashReport(cam));
             Report.put(report, "mcap", mcap.getAbsolutePath());
             Report.put(report, "device", device);
             Report.put(report, "session", session);
@@ -404,8 +413,7 @@ final class ScanRunner {
             return null;
         }
         CameraCapture c = new CameraCapture(cm, sid, w, h, p.fps);
-        if (torchWanted) c.setTorch(true);
-        c.setExposureCapUs(p.exposureCapUs);
+        configure(c, p, false);
         long t0 = System.nanoTime();
         try {
             c.open();
@@ -437,6 +445,55 @@ final class ScanRunner {
         why[0] = "wide | tele pairs on camera " + sid + " and a bundled " + model + "-stereo calibration";
         why[1] = sid;
         return c;
+    }
+
+    /** Torch, exposure, tone curve and flash interleave of a camera before open(). */
+    private void configure(CameraCapture c, ScanParams p, boolean interleave) {
+        if (torchWanted && !interleave) c.setTorch(true);
+        c.setExposureCapUs(p.exposureCapUs);
+        c.setManualExposure(p.exposureUs, p.iso);
+        c.setLinearTonemap("linear".equals(p.tonemap));
+        if (interleave && !c.setFlashInterleave(p.flashPeriod)) c.flashNote = "interleave refused: no flash unit";
+    }
+
+    /** session.json controls.flash: what was asked and what ran (the per-frame tallies go to the report). */
+    private static JSONObject flashControls(CameraCapture cam) {
+        JSONObject o = new JSONObject();
+        Report.put(o, "mode", cam.flashPeriod() > 0 ? cam.flashMode : cam.torchOn() ? FlashPlan.TORCH : FlashPlan.OFF);
+        Report.put(o, "period", cam.flashPeriod());
+        Report.put(o, "lit_phase", 0); // the first request of each burst is the lit one
+        Report.put(o, "tonemap_requested", cam.tonemapRequested);
+        Report.put(o, "tonemap_reported", cam.tonemapReported);
+        if (cam.flashNote != null) Report.put(o, "note", cam.flashNote);
+        return o;
+    }
+
+    /** The report's flash block: per-frame request/result agreement, FLASH_STATE, and mean luma lit vs unlit. */
+    private static JSONObject flashReport(CameraCapture cam) {
+        JSONObject o = flashControls(cam);
+        FlashPlan.Tally t = cam.pairer().flash;
+        synchronized (t) {
+            Report.put(o, "frames", t.frames);
+            Report.put(o, "lit_requested", t.litRequested);
+            Report.put(o, "lit_reported", t.litReported);
+            Report.put(o, "request_result_mismatch", t.mismatch);
+            Report.put(o, "fired_on_lit", t.firedOnLit);
+            Report.put(o, "fired_on_unlit", t.firedOnUnlit);
+        }
+        Report.put(o, "mean_luma_lit_thirds", bands(cam.pairer().meanLumaBands(1)));
+        Report.put(o, "mean_luma_unlit_thirds", bands(cam.pairer().meanLumaBands(0)));
+        return o;
+    }
+
+    private static Object bands(double[] b) {
+        if (b == null) return JSONObject.NULL;
+        try {
+            JSONArray a = new JSONArray();
+            for (double v : b) a.put(Math.round(v * 100) / 100.0);
+            return a;
+        } catch (org.json.JSONException e) { // put(double) throws on NaN / infinity only
+            return JSONObject.NULL;
+        }
     }
 
     // live state for the HUD (worker thread writes, UI thread reads)
@@ -588,6 +645,7 @@ final class ScanRunner {
         if (cam.exposureNote != null) Report.put(ex, "note", cam.exposureNote);
         Report.put(c, "exposure", ex);
         Report.put(c, "focus", focus(cam, id));
+        Report.put(c, "flash", flashControls(cam));
         Report.put(s, "controls", c);
         Report.put(s, "preview", cam.previewActive());
         Long off = fp.clockOffsetNs();

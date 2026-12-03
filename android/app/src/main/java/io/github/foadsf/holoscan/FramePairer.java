@@ -2,6 +2,7 @@ package io.github.foadsf.holoscan;
 
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.media.Image;
@@ -44,6 +45,12 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
     /** Reported LENS_FOCUS_DISTANCE (diopters, NaN when absent), CONTROL_AF_MODE and LENS_STATE of the last result. */
     volatile float lastFocusDiopters = Float.NaN;
     volatile Integer lastAfMode, lastLensState;
+    /** Reported TONEMAP_MODE of the last result (null when absent). */
+    volatile Integer lastTonemapMode;
+    /** Per-frame flash bookkeeping of the recorded frames (FlashPlan), and their mean luma by row third. */
+    final FlashPlan.Tally flash = new FlashPlan.Tally();
+    private final double[][] lumaSum = new double[2][3];
+    private final int[] lumaCount = new int[2];
     /**
      * Frames whose predicted motion blur exceeds this many pixels count as blurry in the HUD and report. Must equal
      * the host's keyframe threshold (python/holoscan_core/blur.py BLUR_THRESHOLD_PX) so phone and host agree on "blurry".
@@ -224,6 +231,7 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         lastFocusDiopters = fd == null ? Float.NaN : fd;
         lastAfMode = r.get(CaptureResult.CONTROL_AF_MODE);
         lastLensState = r.get(CaptureResult.LENS_STATE);
+        lastTonemapMode = r.get(CaptureResult.TONEMAP_MODE);
         if (ts == null) return;
         long skew = Build.VERSION.SDK_INT >= 23 ? orZero(r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)) : 0L;
         long t0 = toBoottime(ts);
@@ -269,6 +277,9 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
             Image.Plane u = planes.length >= 3 ? planes[1] : null, v = planes.length >= 3 ? planes[2] : null;
             FrameHeader h = header(r, img.getTimestamp());
             h.colourEncoding = colourEncoding(img);
+            flash.add(r.getRequest().get(CaptureRequest.FLASH_MODE), r.get(CaptureResult.FLASH_MODE),
+                    r.get(CaptureResult.FLASH_STATE));
+            lumaBands((h.flags & FrameHeader.FLAG_TORCH) != 0 ? 1 : 0, y.getBuffer(), y.getRowStride(), y.getPixelStride());
             offered++;
             NativeCapture.offerFrame(h.encode(), y.getBuffer(), width, height, y.getRowStride(),
                     y.getPixelStride(), u == null ? null : u.getBuffer(), v == null ? null : v.getBuffer(),
@@ -296,6 +307,30 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         }
         // BT.601 (625 or 525 lines) and anything else: the BT.601 matrix, which is also JFIF's
         return limited ? FrameHeader.ENC_BT601_LIMITED : FrameHeader.ENC_JFIF;
+    }
+
+    /** Adds the mean luma of each row third (every 16th pixel, absolute reads) to the lit (1) or unlit (0) sums. */
+    private void lumaBands(int lit, java.nio.ByteBuffer buf, int rowStride, int pixelStride) {
+        for (int band = 0; band < 3; band++) {
+            long sum = 0;
+            int n = 0;
+            for (int j = band * height / 3; j < (band + 1) * height / 3; j += 16) {
+                for (int i = 0; i < width; i += 16) {
+                    sum += buf.get(j * rowStride + i * pixelStride) & 0xff;
+                    n++;
+                }
+            }
+            if (n > 0) lumaSum[lit][band] += (double) sum / n;
+        }
+        lumaCount[lit]++;
+    }
+
+    /** Mean luma (0-255) of the recorded lit (1) or unlit (0) frames by row third, top first; null without frames. */
+    synchronized double[] meanLumaBands(int lit) {
+        if (lumaCount[lit] == 0) return null;
+        double[] out = new double[3];
+        for (int b = 0; b < 3; b++) out[b] = lumaSum[lit][b] / lumaCount[lit];
+        return out;
     }
 
     /** Every step-th luma pixel (absolute reads, the buffer position is untouched), rotated by the sensor orientation. */
@@ -351,6 +386,7 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         // the wide | tele stereo bridge echoes the requested AF mode and focus without applying them, so "focus
         // cannot move" is not known on its frames: bit 2 stays clear (docs/FORMAT.md)
         h.flags = FocusHold.frameFlags(h.flags | flags(r), focusUnverified());
+        h.flags = FlashPlan.frameFlags(h.flags, r.get(CaptureResult.FLASH_MODE));
         return h;
     }
 

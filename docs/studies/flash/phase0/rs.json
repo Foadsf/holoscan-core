@@ -1,0 +1,214 @@
+{
+ "led_node": "/sys/class/camera/flash/rear_flash",
+ "on_value": 1,
+ "report_flash": {
+  "mode": "off",
+  "period": 0,
+  "lit_phase": 0,
+  "tonemap_requested": "linear",
+  "tonemap_reported": "contrast_curve",
+  "frames": 290,
+  "lit_requested": 0,
+  "lit_reported": 0,
+  "request_result_mismatch": 0,
+  "fired_on_lit": 0,
+  "fired_on_unlit": 0,
+  "mean_luma_lit_thirds": null,
+  "mean_luma_unlit_thirds": [
+   2.44,
+   2.3,
+   1.78
+  ]
+ },
+ "exposure": {
+  "mode": "manual_forced",
+  "cap_us": 4000,
+  "ae_exposure_ns": 19990000,
+  "ae_iso": 400,
+  "manual_exposure_ns": 100000,
+  "manual_iso": 1250,
+  "gain_shortfall": 1.28
+ },
+ "fits": [
+  {
+   "freq_hz": 200,
+   "duty": 0.5,
+   "ledpulse": {
+    "path": "/sys/class/camera/flash/rear_flash",
+    "level": "1",
+    "freq_hz": "200.000",
+    "duty": "0.5000",
+    "rt": "1"
+   },
+   "frames_fitted": 27,
+   "rows": 720,
+   "exposure_us": 100.0,
+   "row_time_us_header": 44.504,
+   "row_time_us_fitted": 33.297,
+   "latency_us": 3946.7,
+   "rise_tau_us": 763.6240019655579,
+   "fall_tau_us": 0.0738231619074897,
+   "rows_used": 594,
+   "amplitude_fraction": 1.072,
+   "fit_rms_fraction": 0.16,
+   "row_lit_level_luma_median": 3.67,
+   "profile_rms_fraction": 0.474,
+   "write_late_us": {
+    "median": 0.5,
+    "p99": 0.69,
+    "max": 0.81
+   },
+   "write_duration_us": {
+    "median": 697.08,
+    "p99": 959.47,
+    "max": 1331.19
+   },
+   "rows_fully_on_frac": 0.191,
+   "rows_fully_off_frac": 0.457
+  },
+  {
+   "freq_hz": 500,
+   "duty": 0.5,
+   "ledpulse": {
+    "path": "/sys/class/camera/flash/rear_flash",
+    "level": "1",
+    "freq_hz": "500.000",
+    "duty": "0.5000",
+    "rt": "1"
+   },
+   "frames_fitted": 24,
+   "rows": 720,
+   "exposure_us": 100.0,
+   "row_time_us_header": 44.504,
+   "row_time_us_fitted": 33.224,
+   "latency_us": -80.0,
+   "rise_tau_us": 53645.98265403721,
+   "fall_tau_us": 0.027018874122968474,
+   "rows_used": 612,
+   "amplitude_fraction": 47.261,
+   "fit_rms_fraction": 0.234,
+   "row_lit_level_luma_median": 3.604,
+   "profile_rms_fraction": 0.437,
+   "write_late_us": {
+    "median": 0.54,
+    "p99": 72.75,
+    "max": 577.69
+   },
+   "write_duration_us": {
+    "median": 713.33,
+    "p99": 1069.53,
+    "max": 1576.31
+   },
+   "rows_fully_on_frac": 0.0,
+   "rows_fully_off_frac": 1.0
+  },
+  {
+   "freq_hz": 1000,
+   "duty": 0.5,
+   "ledpulse": {
+    "path": "/sys/class/camera/flash/rear_flash",
+    "level": "1",
+    "freq_hz": "1000.000",
+    "duty": "0.5000",
+    "rt": "1"
+   },
+   "frames_fitted": 36,
+   "rows": 720,
+   "exposure_us": 100.0,
+   "row_time_us_header": 44.504,
+   "row_time_us_fitted": 33.623,
+   "latency_us": 664.9,
+   "rise_tau_us": 104.72490631364155,
+   "fall_tau_us": 0.019641881715366374,
+   "rows_used": 628,
+   "amplitude_fraction": 0.314,
+   "fit_rms_fraction": 0.379,
+   "row_lit_level_luma_median": 2.598,
+   "profile_rms_fraction": 0.396,
+   "write_late_us": {
+    "median": 170423.81,
+    "p99": 343221.77,
+    "max": 347095.61
+   },
+   "write_duration_us": {
+    "median": 697.71,
+    "p99": 1029.62,
+    "max": 1472.69
+   },
+   "rows_fully_on_frac": 0.372,
+   "rows_fully_off_frac": 0.37
+  },
+  {
+   "freq_hz": 2000,
+   "duty": 0.5,
+   "ledpulse": {
+    "path": "/sys/class/camera/flash/rear_flash",
+    "level": "1",
+    "freq_hz": "2000.000",
+    "duty": "0.5000",
+    "rt": "1"
+   },
+   "frames_fitted": 72,
+   "rows": 720,
+   "exposure_us": 100.0,
+   "row_time_us_header": 44.504,
+   "row_time_us_fitted": 33.783,
+   "latency_us": 737.8,
+   "rise_tau_us": 61.90702770594855,
+   "fall_tau_us": 0.061162054532239,
+   "rows_used": 624,
+   "amplitude_fraction": 0.261,
+   "fit_rms_fraction": 0.322,
+   "row_lit_level_luma_median": 2.852,
+   "profile_rms_fraction": 0.336,
+   "write_late_us": {
+    "median": 928176.65,
+    "p99": 1860553.6,
+    "max": 1879905.0
+   },
+   "write_duration_us": {
+    "median": 696.5,
+    "p99": 1017.29,
+    "max": 1438.15
+   },
+   "rows_fully_on_frac": 0.446,
+   "rows_fully_off_frac": 0.366
+  },
+  {
+   "freq_hz": 500,
+   "duty": 0.25,
+   "ledpulse": {
+    "path": "/sys/class/camera/flash/rear_flash",
+    "level": "1",
+    "freq_hz": "500.000",
+    "duty": "0.2500",
+    "rt": "1"
+   },
+   "frames_fitted": 13,
+   "rows": 720,
+   "exposure_us": 100.0,
+   "row_time_us_header": 44.504,
+   "row_time_us_fitted": 33.283,
+   "latency_us": 6.1,
+   "rise_tau_us": 362128.600250492,
+   "fall_tau_us": 8.60891944496245e-08,
+   "rows_used": 583,
+   "amplitude_fraction": 458.253,
+   "fit_rms_fraction": 0.356,
+   "row_lit_level_luma_median": 1.715,
+   "profile_rms_fraction": 0.469,
+   "write_late_us": {
+    "median": 0.54,
+    "p99": 68.19,
+    "max": 562.77
+   },
+   "write_duration_us": {
+    "median": 685.81,
+    "p99": 927.06,
+    "max": 1395.85
+   },
+   "rows_fully_on_frac": 0.0,
+   "rows_fully_off_frac": 1.0
+  }
+ ]
+}

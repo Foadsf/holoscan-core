@@ -27,10 +27,20 @@ final class ScanParams {
     // reconstruct: marker scale options (extras "marker" off|4x4_50|5x5_100, "marker_size_mm", "marker_ids" "0,3",
     // "marker_apply" true|false) as the native options keys; null = ReconRunner.DEFAULT_MARKER
     final org.json.JSONObject marker;
+    // scan: flash "off" | "torch" | "interleave" (FlashPlan); null = the UI's torch choice
+    final String flash;
+    // scan, interleave: frames per burst, one lit (2-8)
+    final int flashPeriod;
+    // scan: "linear" = linear contrast curve (photometry); null = the HAL's default tone curve
+    final String tonemap;
+    // scan: fixed exposure in µs (0 = AE) and ISO (0 = keep the AE brightness), for measurements
+    final int exposureUs;
+    final int iso;
 
     ScanParams(String action, String runId, int durationMs, int width, int height, int fps, String camera,
                String source, String profile, int exposureCapUs, String accel,
-               String depth, org.json.JSONObject marker) {
+               String depth, org.json.JSONObject marker, String flash, int flashPeriod, String tonemap,
+               int exposureUs, int iso) {
         this.action = action;
         this.runId = runId;
         this.durationMs = durationMs;
@@ -44,6 +54,11 @@ final class ScanParams {
         this.accel = accel;
         this.depth = depth;
         this.marker = marker;
+        this.flash = flash;
+        this.flashPeriod = flashPeriod;
+        this.tonemap = tonemap;
+        this.exposureUs = exposureUs;
+        this.iso = iso;
     }
 
     static ScanParams fromIntent(Intent intent) {
@@ -59,7 +74,10 @@ final class ScanParams {
                 sanitizeOrNull(str(ex, "source_run", null)), sanitizeOrNull(str(ex, "profile", null)),
                 clamp(ex, "exposure_cap_us", 0, 1000000, DEFAULT_EXPOSURE_CAP_US),
                 sanitizeOrNull(str(ex, "accel", null)), sanitizeOrNull(str(ex, "depth_backend", null)),
-                marker(ex));
+                marker(ex), FlashPlan.mode(str(ex, "flash", null)),
+                clamp(ex, "flash_period", FlashPlan.MIN_PERIOD, FlashPlan.MAX_PERIOD, FlashPlan.DEFAULT_PERIOD),
+                "linear".equals(str(ex, "tonemap", null)) ? "linear" : null,
+                clamp(ex, "exposure_us", 0, 1000000, 0), clamp(ex, "iso", 0, 100000, 0));
     }
 
     /** Marker extras as native options, or null when none was given. Bad numbers are dropped, not guessed. */

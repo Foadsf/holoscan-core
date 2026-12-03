@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "holoscan_core/capture.hpp"
@@ -46,6 +47,14 @@ public:
     ~CaptureBytes();
     CaptureBytes(const CaptureBytes&) = delete;
     CaptureBytes& operator=(const CaptureBytes&) = delete;
+    CaptureBytes(CaptureBytes&& o) noexcept { take(o); }
+    CaptureBytes& operator=(CaptureBytes&& o) noexcept {
+        if (this != &o) {
+            reset();
+            take(o);
+        }
+        return *this;
+    }
     bool open(const std::string& path, std::string* error);
     uint8_t* data() { return p_; }
     const uint8_t* data() const { return p_; }
@@ -59,6 +68,15 @@ public:
 
 private:
     void reset();
+    void take(CaptureBytes& o) noexcept {  // the pointer moves with the mapping or the heap block it points into
+        p_ = o.p_;
+        n_ = o.n_;
+        mapped_ = o.mapped_;
+        heap_ = std::move(o.heap_);
+        o.p_ = nullptr;
+        o.n_ = 0;
+        o.mapped_ = false;
+    }
     uint8_t* p_ = nullptr;
     size_t n_ = 0;
     bool mapped_ = false;
@@ -70,6 +88,10 @@ struct CaptureFile {
     std::string profile, library;
     Json device, session, stats;
     std::vector<CaptureFrame> frames;                     // sorted by t_sensor_ns
+    // Lit frames of a flash-interleaved capture, set aside by recon's prepare_flash (empty otherwise)
+    std::vector<CaptureFrame> lit_frames;
+    // ... and the frame after each lit one, whose top rows the LED still lights (the HAL switches mid-readout)
+    std::vector<CaptureFrame> spill_frames;
     std::map<int32_t, std::vector<SensorSample>> sensors;  // sorted by t_ns (stable)
     int data_crc_ok = -1;                                  // -1 unknown, 0 mismatch, 1 ok
     std::vector<std::string> camera_ids() const;
