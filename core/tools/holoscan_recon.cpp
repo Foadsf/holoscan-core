@@ -1,6 +1,7 @@
 // holoscan_recon: native reconstruction of a capture (same outputs as `python -m holoscan_core.cli recon`).
 // usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] [--vi-outer N]
-//                       [--readout auto|fixed|free|off] [--readout-sigma REL] [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
+//                       [--readout auto|fixed|free|off] [--readout-sigma REL] [--heading off|report|auto]
+//                       [--heading-source mag|rotvec] [--accel uncal] [--gpu | --gpu-only] [--marker DICT [--marker-size-mm MM]
 //                       [--marker-ids 0,3] [--marker-report-only]] [--quiet]
 // --marker 4x4_50 takes the metric scale from the printed docs/scale-marker-60mm.svg (any id unless --marker-ids);
 // --marker-report-only keeps the IMU scale and reports the marker/IMU ratio.
@@ -35,6 +36,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
                      "[--all-frames] [--no-pose-check] [--vi-outer N] [--readout auto|fixed|free|off] [--readout-sigma REL] "
+                     "[--heading off|report|auto] [--heading-source mag|rotvec] [--heading-inject-yaw DEG_S] "
+                     "[--heading-inject-step UT] "
                      "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
@@ -83,6 +86,24 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "--readout-sigma: a positive relative sigma\n");
                 return 2;
             }
+        } else if (a == "--heading" && i + 1 < argc) {
+            opt.heading = argv[++i];
+            if (opt.heading != "off" && opt.heading != "report" && opt.heading != "auto") {
+                std::fprintf(stderr, "--heading: off, report or auto\n");
+                return 2;
+            }
+        } else if (a == "--heading-source" && i + 1 < argc) {
+            opt.heading_source = argv[++i];
+            if (opt.heading_source != "mag" && opt.heading_source != "rotvec") {
+                std::fprintf(stderr, "--heading-source: mag or rotvec\n");
+                return 2;
+            }
+        } else if (a == "--heading-inject-yaw" && i + 1 < argc) {  // negative control: field turning, deg/s
+            opt.heading_inject_yaw_deg_s = std::atof(argv[++i]);
+        } else if (a == "--heading-inject-step" && i + 1 < argc) {  // negative control: field step, uT
+            opt.heading_inject_step_uT = std::atof(argv[++i]);
+        } else if (a == "--heading-consistency" && i + 1 < argc) {  // diagnostics: open the vision-consistency gate
+            opt.heading_max_consistency = std::atof(argv[++i]);
         } else if (a == "--accel" && i + 1 < argc) {
             opt.accel = argv[++i];
         } else if (a == "--gpu" || a == "--gpu-only") {

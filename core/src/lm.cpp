@@ -662,6 +662,38 @@ bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int
     return true;
 }
 
+bool inverse_block(const Structure& s, const Normal& N, const std::vector<int>& cam_cols, std::vector<double>* block) {
+    const size_t k = cam_cols.size();
+    block->assign(k * k, NAN);
+    std::vector<double> e(s.na), sol;
+    auto put = [&](size_t i, const std::vector<double>& x) {
+        for (size_t j = 0; j < k; ++j) (*block)[i * k + j] = x[s.perm[cam_cols[j]]];
+    };
+    if (s.two_level()) {
+        TwoLevel tl(s, N);
+        if (!tl.factor(0.0)) return false;
+        bool all = true;
+        for (size_t i = 0; i < k && all; ++i) {
+            std::fill(e.begin(), e.end(), 0.0);
+            e[s.perm[cam_cols[i]]] = 1.0;
+            if (!tl.pcg(e, &sol, &all)) return false;
+            put(i, sol);
+        }
+        if (all) return true;
+    }
+    Skyline S;
+    std::vector<M3> Ci;
+    std::vector<double> rhs;
+    if (!(s.two_level() ? reduced_filled(s, N, 0.0, &S, &Ci, &rhs) : reduced(s, N, 0.0, &S, &Ci, &rhs))) return false;
+    for (size_t i = 0; i < k; ++i) {
+        std::fill(e.begin(), e.end(), 0.0);
+        e[s.perm[cam_cols[i]]] = 1.0;
+        S.solve(e.data());
+        put(i, e);
+    }
+    return true;
+}
+
 Info levenberg_marquardt(Problem& p, std::vector<double>* x, double huber_px, int max_iter,
                          const std::atomic<bool>* cancel, double rtol) {
     const Structure& s = p.structure();

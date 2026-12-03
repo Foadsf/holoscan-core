@@ -167,6 +167,32 @@ def test_twin_header_gyro_norm_is_finite(tmp_path):
     assert off == twin_app.camera_clock_offset_ns(p)
 
 
+def test_twin_magnetometer_is_earths_field_plus_hard_iron(tmp_path):
+    twin_app, p, cam, frames, imu = _twin_inputs()
+    from scipy.spatial.transform import Rotation
+    rots = {}
+
+    class Traj:  # turning about a tilted axis
+        def camera_pose(self, t, cam, _):
+            return rots.setdefault(t, Rotation.from_rotvec([0.3 * t, -0.5 * t, 0.2 + 0.4 * t]).as_matrix()), None
+
+    t_mag = imu["t_ns"][::twin_app.MAG_DECIMATE] * 1e-9
+    raw = twin_app.magnetometer(Traj(), cam, t_mag, 7)
+    m = raw - twin_app.MAG_HARD_IRON_D
+    assert np.allclose(np.linalg.norm(m, axis=1), 49.0, atol=2.0)
+    # the angle to gravity, in the device frame: 90 + 67 deg (the field dips 67 deg below the horizon)
+    down_d = np.array([(R @ twin_app.R_DC_BACK_90.T).T @ [0.0, 0.0, -1.0] for R in (rots[t] for t in t_mag)])
+    dip = np.degrees(np.arcsin(np.sum(m * down_d, 1) / np.linalg.norm(m, axis=1)))
+    assert abs(np.median(dip) - 67.0) < 1.0
+    dev = {"cameras": {"0": {"timestamp_source": "REALTIME"}}}
+    to_boot = lambda t: (10_000_000_000 + np.round(np.asarray(t) * 1e9)).astype(np.int64)  # noqa: E731
+    twin_app.write_capture(str(tmp_path / "m.mcap"), p, dev, {}, "r", cam, frames, imu, to_boot, mag=(t_mag, raw))
+    s = load_capture(tmp_path / "m.mcap", load_images=False).sensors[twin_app.TYPE_MAGNETIC_FIELD_UNCALIBRATED]
+    assert len(s) == len(t_mag)
+    assert np.allclose(s[:, 2:5], raw, atol=1e-4)  # float32 on disk
+    assert np.allclose(s[:, 5:8], twin_app.MAG_DRIVER_BIAS_D, atol=1e-4)
+
+
 def test_twin_device_json_has_contract_keys():
     sim3d = pytest.importorskip("sim3d.twin.device")
     del sim3d

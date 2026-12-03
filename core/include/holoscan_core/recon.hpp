@@ -39,6 +39,16 @@ struct ReconOptions {
     // the header skew (or the profile's rolling_shutter_ms) with a relative sigma readout_prior_sigma.
     std::string readout = "auto";
     double readout_prior_sigma = 0.1;
+    // Heading prior on the gyro bias in the VI-BA (ViBaOptions::heading_mode, pose.hpp "heading"): "off", "report"
+    // (evaluate and report the drift against the source, change nothing) or "auto" (apply when gated in). Source
+    // "mag": the uncalibrated magnetometer (type 14, else 2), hard iron fitted on the scan; "rotvec": the OS rotation
+    // vector (type 11). Off by default: see docs/UNITS.md "Heading prior" for what it buys on the measured scans.
+    std::string heading = "off";
+    std::string heading_source = "mag";
+    // Negative controls only (never in production): disturb the magnetometer before the heading prior sees it.
+    double heading_inject_yaw_deg_s = 0;  // turn the field about gravity at this rate (|field| and dip unchanged)
+    double heading_inject_step_uT = 0;    // add this field along device x from the middle of the scan on
+    double heading_max_consistency = 3.0; // HeadingGate::max_consistency; diagnostics only (the gate is fixed at 3)
     bool dense = true;
     int num_depths = 96;
     // > 0: cap the plane-sweep cost volume (width x height x depths x 7 bytes) to this many bytes by lowering

@@ -120,6 +120,86 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         *var_td = e[S.perm[prob->cTD()]] * rms * rms;
         return std::isfinite(*var_r) && *var_r > 0 && std::isfinite(*var_td) && *var_td > 0 && std::isfinite(*step);
     };
+    // Heading prior (ViBaOptions::heading_mode, pose.hpp "heading"). Gated on the final solution without it: vision's
+    // b_g covariance there against the heading's estimate, in the directions the heading informs. When it passes, that
+    // solution is kept (snap) and one more pass runs with the prior; if the fitted b_g then leaves vision's, the kept
+    // solution is restored. A prior that is rejected or dropped therefore leaves the result bit-identical to "off".
+    const bool hd = (opt.heading_mode == "report" || opt.heading_mode == "auto") && opt.heading &&
+                    !opt.heading->empty();
+    HeadingFit hf;
+    hf.mode = opt.heading_mode == "report" || opt.heading_mode == "auto" ? opt.heading_mode : "off";
+    if (opt.heading) hf.source = opt.heading->source;
+    if (hf.mode != "off" && !hd) hf.gate = "rejected: the capture has no samples of the source";
+    HeadingState hst;
+    HeadingPrior hp;
+    bool h_on = false, h_decided = false, snap_take = false;
+    struct Snap {
+        std::unique_ptr<RsProblem> prob;
+        size_t ntrs = 0, ntms = 0;
+        std::vector<V3> P, X, v;
+        V3 bg{}, gw{}, ba{};
+        double td = 0, s = 0, rms = 0, rho = 1, chi_last = NAN, infl = 1;
+        std::vector<double> x, err, z;
+        std::vector<char> inl;
+        bool ro_free = false, ro_reverted = false;
+        ReadoutFit rf;
+    } snap;
+    V3 bg_gate{};
+    M3 C_vis = zero3();
+    // b_g block of the covariance at x (whitened by rms^2, scale gauge hard, as the posterior below)
+    auto bg_cov = [&](M3* C) {
+        const lm::Structure& S = prob->structure();
+        std::vector<double> r, sw;
+        prob->residuals(x, &r);
+        lm::robust(r, opt.huber_px, prob->nobs(), &sw);
+        sw[2 * prob->nobs()] *= 1e4;
+        lm::Jacobian J;
+        prob->jacobian(x, r, &J);
+        lm::Normal N;
+        lm::build_normal(S, J, r, sw, &N);
+        std::vector<double> b;
+        if (!lm::inverse_block(S, N, {prob->cBG(), prob->cBG() + 1, prob->cBG() + 2}, &b)) return false;
+        for (int i = 0; i < 9; ++i) {
+            (*C)[i] = 0.5 * (b[i] + b[3 * (i % 3) + i / 3]) * rms * rms;
+            if (!std::isfinite((*C)[i])) return false;
+        }
+        return true;
+    };
+    // chi-square of a b_g difference d in the subspace the heading informs (eigenvectors of A), covariance
+    // A^+ (heading, when with_heading) + C (vision); *dof its dimension; the 3-sigma (p = 0.0027) quantile in *thr
+    // ksig: the gate in sigmas (the quantiles below are at 3 sigma)
+    auto subspace_chi2 = [](const M3& A, const V3& d, const M3& C, bool with_heading, double ksig, int* dof,
+                            double* thr) -> double {
+        const double kq = ksig / 3.0;
+        V3 ev;
+        M3 V;
+        eig3_sym(A, &ev, &V);
+        const double emax = std::max({ev[0], ev[1], ev[2], 0.0});
+        std::vector<V3> vs;
+        std::vector<double> lam;
+        for (int i = 0; i < 3; ++i)
+            if (ev[i] > 1e-9 * emax && ev[i] > 0) {
+                vs.push_back(col(V, i));
+                lam.push_back(ev[i]);
+            }
+        const int r = static_cast<int>(vs.size());
+        *dof = r;
+        static const double q3[4] = {0.0, 9.0, 11.829, 14.156};
+        *thr = q3[r] * kq * kq;
+        if (r == 0) return NAN;
+        Mat Cs(r, r);
+        std::vector<double> ds(r);
+        for (int i = 0; i < r; ++i) {
+            ds[i] = dot(vs[i], d);
+            for (int j = 0; j < r; ++j) Cs(i, j) = dot(vs[i], C * vs[j]) + (with_heading && i == j ? 1.0 / lam[i] : 0.0);
+        }
+        std::vector<double> z = ds;
+        if (!cholesky(&Cs)) return NAN;
+        cholesky_solve(Cs, z.data());
+        double c2 = 0;
+        for (int i = 0; i < r; ++i) c2 += ds[i] * z[i];
+        return c2;
+    };
     int last = opt.outer - 1;
     for (int it = stereo_on ? -1 : 0; it <= last; ++it) {
         const Tracks& tr = *trs.back();
@@ -139,6 +219,19 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
         vs.readout = !ro ? 0 : ro_free && it >= 0 ? 2 : 1;
         vs.rho_ref = rho;
         vs.sig_rho = opt.readout_prior_sigma;
+        if (h_on) {  // re-linearised at this pass's b_g and gravity, the gate's decisions kept
+            HeadingFit tmp = hf;
+            double dr;
+            if (heading_prior(g, *opt.heading, bg, gw, opt.heading_gate, false, &hst, &hp, &tmp, &dr)) {
+                vs.heading = true;
+                vs.heading_U = rms * hp.U;  // whitened rows in the pixel units of the other rows
+                vs.heading_mu = hp.mu;
+            }
+        }
+        if (snap_take) {  // the solution without the heading, kept with its problem (which references trs and tms)
+            snap.prob = std::move(prob);
+            snap_take = false;
+        }
         prob.reset(new RsProblem(K, g, tmi, tr, norm(P[n - 1]), &vs, keyframe));
         x.clear();
         for (int f = 1; f < n; ++f) x.insert(x.end(), P[f].begin(), P[f].end());
@@ -222,6 +315,10 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
                           vs.readout > 1 ? "true" : "false");
             hist += buf;
         }
+        if (hd) {
+            std::snprintf(buf, sizeof buf, ", \"heading_prior\": %s", vs.heading ? "true" : "false");
+            hist += buf;
+        }
         hist += "}";
         if (log) {
             std::snprintf(buf, sizeof buf, "VI-BA[%d]: rms %.3f px, s %.4f, t_d %.3f ms, inertial chi2/row %.2f, %d it",
@@ -300,6 +397,107 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
                 ro_reverted = true;
                 rho = 1.0;
                 ++last;
+            }
+        }
+        if (hd && it == last && !h_decided) {
+            h_decided = true;
+            bg_gate = bg;
+            const bool cov_ok = bg_cov(&C_vis);
+            HeadingPrior p0;
+            double drift = NAN;
+            const bool h_ok = heading_prior(g, *opt.heading, bg, gw, opt.heading_gate, true, &hst, &p0, &hf, &drift);
+            hf.drift_vision_deg = drift;
+            if (h_ok && !cov_ok) hf.gate = "rejected: vision's b_g covariance is singular";
+            if (h_ok && cov_ok) hf.yaw_sigma_vision_deg = std::sqrt(std::max(dot(p0.dyaw, C_vis * p0.dyaw), 0.0)) * 57.29577951308232;
+            if (h_ok && cov_ok) {
+                int dof;
+                double thr;
+                const double c2 =
+                    subspace_chi2(p0.A, p0.mu - bg, C_vis, true, opt.heading_gate.max_consistency, &dof, &thr);
+                hf.consistency = std::isfinite(c2) ? opt.heading_gate.max_consistency * std::sqrt(std::max(c2, 0.0) / thr) : NAN;
+                const bool pass = std::isfinite(c2) && c2 <= thr;
+                std::snprintf(buf, sizeof buf, "%s: vision and heading %s (chi2 %.2f, %d dof, gate %.2f)",
+                              !pass ? "rejected" : opt.heading_mode == "auto" ? "applied" : "report only",
+                              pass ? "agree" : "disagree", c2, dof, thr);
+                hf.gate = buf;
+                if (pass && opt.heading_mode == "auto") {
+                    snap.ntrs = trs.size();
+                    snap.ntms = tms.size();
+                    snap.P = P;
+                    snap.X = X;
+                    snap.v = v;
+                    snap.bg = bg;
+                    snap.gw = gw;
+                    snap.ba = ba;
+                    snap.td = td;
+                    snap.s = s;
+                    snap.rms = rms;
+                    snap.rho = rho;
+                    snap.chi_last = chi_last;
+                    snap.infl = infl;
+                    snap.x = x;
+                    snap.err = err;
+                    snap.z = z;
+                    snap.inl = inl;
+                    snap.ro_free = ro_free;
+                    snap.ro_reverted = ro_reverted;
+                    snap.rf = rf;
+                    snap_take = true;
+                    h_on = true;
+                    ++last;  // one pass with the prior
+                }
+            }
+            if (log) {
+                std::snprintf(buf, sizeof buf,
+                              "VI-BA: heading (%s, %s) %d/%d bins (mag %.0f %%, dip %.0f %%, horizontal %.0f %%, "
+                              "innovation %.0f %% rejected), sigma %.2f deg, vision drift %.2f deg over %.1f s -> ",
+                              hf.source.c_str(), hf.mode.c_str(), hf.bins_ok, hf.bins, 100 * hf.rej_magnitude,
+                              100 * hf.rej_dip, 100 * hf.rej_horizontal, 100 * hf.rej_innovation, hf.sigma_deg,
+                              hf.drift_vision_deg, hf.span_s);
+                log(buf + hf.gate);
+            }
+        }
+        if (h_on && it == last) {
+            // The fitted b_g must stay as consistent with vision's as the gate found the heading: else the prior is
+            // pulling b_g where the linearised gate did not see it go. Drop it: restore the solution without it.
+            int dof = 0;
+            double thr = 0;
+            const bool rows = prob->n_heading() > 0;
+            const double c2 =
+                rows ? subspace_chi2(hp.A, bg - bg_gate, C_vis, false, opt.heading_gate.max_shift, &dof, &thr) : NAN;
+            if (!(c2 <= thr)) {
+                if (rows)
+                    std::snprintf(buf, sizeof buf,
+                                  "dropped after fitting: b_g moved chi2 %.2f from vision's (%d dof, gate %.2f)", c2, dof,
+                                  thr);
+                else
+                    std::snprintf(buf, sizeof buf, "dropped: the prior could not be re-linearised");
+                hf.gate = buf;
+                if (log) log(std::string("VI-BA: heading ") + buf + "; the solution without it is kept");
+                prob = std::move(snap.prob);  // before trs/tms shrink: the prior's problem references their tails
+                trs.resize(snap.ntrs);
+                tms.resize(snap.ntms);
+                P = snap.P;
+                X = snap.X;
+                v = snap.v;
+                bg = snap.bg;
+                gw = snap.gw;
+                ba = snap.ba;
+                td = snap.td;
+                s = snap.s;
+                rms = snap.rms;
+                rho = snap.rho;
+                chi_last = snap.chi_last;
+                infl = snap.infl;
+                x = snap.x;
+                err = snap.err;
+                z = snap.z;
+                inl = snap.inl;
+                ro_free = snap.ro_free;
+                ro_reverted = snap.ro_reverted;
+                rf = snap.rf;
+                h_on = false;
+                break;
             }
         }
         if (it == last) break;
@@ -395,6 +593,26 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     rf.freed = ro && prob->vi()->readout > 1;
     if (ro && !rf.freed) rf.sigma = rf.prior_sigma;  // held at the prior: known to the prior only
     sfm->readout = rf;
+    if (hd) {
+        hf.applied = h_on && prob->n_heading() > 0;
+        HeadingFit tmp = hf;
+        HeadingPrior pf;
+        double drift = NAN;
+        if (hst.bin_ok.size() && heading_prior(g, *opt.heading, bg, gw, opt.heading_gate, false, &hst, &pf, &tmp, &drift))
+            hf.drift_final_deg = drift;
+        if (hf.applied) {
+            hf.bg_shift = bg - bg_gate;
+            hf.yaw_shift_deg = dot(pf.dyaw, hf.bg_shift) * 57.29577951308232;
+        }
+        if (log) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "VI-BA: heading %s; drift against %s %.2f deg (vision alone %.2f)",
+                          hf.applied ? "applied" : "not applied", hf.source.c_str(), hf.drift_final_deg,
+                          hf.drift_vision_deg);
+            log(buf);
+        }
+    }
+    sfm->heading = hf;
     if (ro && log) {
         char buf[256];
         std::snprintf(buf, sizeof buf, "VI-BA: readout x%.4f +- %.4f (%s)", rho, rf.sigma, rf.freed ? "fitted" : "prior");

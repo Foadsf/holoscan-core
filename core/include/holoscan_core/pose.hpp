@@ -139,6 +139,94 @@ struct ReadoutFit {
     std::string gate;            // why it was freed or held
 };
 
+// ---------------------------------------------------------------------------------------------- heading
+// Heading (rotation about gravity) from the magnetometer or the OS rotation vector, as a prior on the gyro bias.
+//
+// The reconstruction's attitude is the gyro's with one constant bias correction b_g (GyroIntegrator, first order), so
+// heading drift is b_g error integrated over the scan; vision usually pins b_g, the IMU alone never pins heading. A
+// heading source gives, per time bin, the heading of the gyro world against the source's world; its change over the
+// scan constrains b_g along the gravity axis of S(t) = int R (the only freedom), a rank-1 to rank-3 prior.
+//
+// "mag": the uncalibrated magnetometer (type 14) in the camera frame. Indoors its hard iron is unknown (the driver's
+// estimate is tens of uT off on the SM-N950F) and the field is bent by steel. The hard iron is fitted on the scan
+// itself against the gyro attitude (raw = R(t)^T m_w + b, 6 unknowns, linear; soft iron is not identifiable from a
+// scan's rotation and stays in the residual). Samples whose corrected world field departs from the scan's median in
+// magnitude or dip, or whose field is nearly vertical, are rejected; bins whose heading departs from the fit by more
+// than HeadingGate::innov_k sigma are rejected; the bin sigma is inflated for the residuals' lag-1 correlation.
+// "rotvec": the OS rotation vector (type 11), camera -> OS world (z up); samples with a reported heading accuracy
+// worse than HeadingGate::max_rotvec_accuracy_rad are rejected.
+struct HeadingSamples {
+    std::string source;              // "mag" or "rotvec"
+    std::vector<int64_t> t_ns;       // boot time, ascending
+    std::vector<V3> v;               // mag: raw field in the camera frame (uT)
+    std::vector<M3> R;               // rotvec: camera -> OS world rotation
+    std::vector<double> accuracy;    // rotvec: heading accuracy (rad), < 0 unknown
+    V3 bias_driver{};                // mag: the driver's hard-iron estimate (camera frame, uT), reported only
+    bool empty() const { return t_ns.empty(); }
+};
+
+// Fixed gates (set on physical grounds before any evaluation, docs/UNITS.md "Heading prior"; never tuned to a result).
+struct HeadingGate {
+    double bin_s = 0.25;             // samples are averaged in bins of this length
+    double max_mag_dev = 0.05;       // |field| within 5 % of the scan's median (Earth's field varies < 1 uT per room)
+    double max_dip_dev_deg = 5.0;    // dip within 5 deg of the median (steel bends the field's direction)
+    double min_horizontal = 0.2;     // horizontal / total field: below it heading is ill defined
+    double max_rotvec_accuracy_rad = 0.35;
+    double innov_k = 3.0;            // bin innovation gate, robust sigmas
+    double sigma_floor_deg = 0.5;    // bin sigma at least this
+    double min_accepted = 0.5;       // at least half the bins accepted ...
+    double min_span_s = 2.0;         // ... spanning at least this long
+    double max_consistency = 3.0;    // vision and heading must agree within 3 sigma (chi-square, observable subspace)
+    double max_shift = 3.0;          // after fitting with the prior, b_g within 3 sigma of vision's there, or dropped
+};
+
+// What the heading did (recon.json "heading").
+struct HeadingFit {
+    std::string mode = "off";        // ViBaOptions::heading_mode
+    std::string source;              // "mag" / "rotvec"
+    std::string gate;                // why it was applied or rejected
+    bool applied = false;
+    int samples = 0, samples_ok = 0, bins = 0, bins_ok = 0;
+    double rej_magnitude = 0, rej_dip = 0, rej_horizontal = 0, rej_accuracy = 0;  // fractions of the samples
+    double rej_innovation = 0;       // fraction of the usable bins
+    double accepted = NAN;           // accepted bins / bins
+    V3 hard_iron{}, hard_iron_driver{};  // mag: fitted and driver hard iron (camera frame, uT)
+    double field_uT = NAN, dip_deg = NAN, resid_uT = NAN;  // mag: median |field|, dip, 3-D fit residual rms
+    double sigma_deg = NAN, lag1 = NAN;  // bin sigma (after the correlation inflation) and the residuals' lag-1 corr.
+    int rank = 0;                    // directions of b_g the heading informs
+    double consistency = NAN;        // vision vs heading at the gate, scaled so that 3 is the gate (sigma for 1 dof)
+    // 1-sigma heading change over the scan (deg) that b_g's uncertainty allows: vision alone (at the gate) and the
+    // heading alone; their ratio is what the prior can add
+    double yaw_sigma_vision_deg = NAN, yaw_sigma_heading_deg = NAN;
+    double drift_vision_deg = NAN;   // heading drift over the scan of the vision solution against the source
+    double drift_final_deg = NAN;    // ... of the final solution
+    double span_s = NAN;
+    V3 bg_shift{};                   // final b_g - b_g at the gate (rad/s)
+    double yaw_shift_deg = NAN;      // heading change over the scan that bg_shift makes
+};
+
+// Linearised prior on b_g: cost 0.5 |U (b_g - mu)|^2 with U = rows sqrt(lambda_i) v_i^T (rank-deficient allowed).
+struct HeadingPrior {
+    bool valid = false;
+    M3 U = zero3(), A = zero3();     // A = U^T U, the information (rad/s)^-2
+    V3 mu{};
+    int rank = 0;
+    V3 dyaw{};                       // d(heading change over the scan)/d b_g (rad per rad/s)
+};
+
+// Per-sample / per-bin decisions and the bin sigma, made once (decide) and reused when re-linearising.
+struct HeadingState {
+    std::vector<char> sample_ok, bin_ok;
+    double sigma = NAN;              // rad
+};
+
+// The heading prior at gyro bias bg and gravity gw (world). decide: run the gates and estimate sigma into *st;
+// otherwise reuse *st. Sets fit's counts, fit, sigma, drift_deg (the heading drift of bg against the source) and
+// returns false when the gates leave too little (fit->gate says why).
+bool heading_prior(const GyroIntegrator& g, const HeadingSamples& hs, const V3& bg, const V3& gw,
+                   const HeadingGate& gate, bool decide, HeadingState* st, HeadingPrior* prior, HeadingFit* fit,
+                   double* drift_deg);
+
 struct SfmResult {
     std::vector<V3> positions;   // camera centres at frame anchors (arbitrary scale)
     std::vector<V3> points;
@@ -148,6 +236,7 @@ struct SfmResult {
     double rms_px = 0, inlier_ratio = 0;
     std::string info_json = "{}";
     ReadoutFit readout;
+    HeadingFit heading;
 };
 
 struct LinearInitInfo {
@@ -247,6 +336,16 @@ struct ViBaOptions {
     // When it ends != 1, *intra is left invalid: build it on tm.with_readout(sfm->readout.scale).
     std::string readout = "off";
     double readout_prior_sigma = 0.1;
+    // Heading prior on b_g (see HeadingSamples), evaluated on the final VI solution without it:
+    //   "off"    not evaluated;
+    //   "report" evaluated and reported (drift of the vision solution against the source), never applied;
+    //   "auto"   applied in one more pass when the gates pass and vision and heading agree within
+    //            HeadingGate::max_consistency; the fitted b_g must stay within HeadingGate::max_shift of vision's, or
+    //            the prior is dropped and the solution without it is kept. Rejected or dropped, the result is
+    //            bit-identical to "off".
+    std::string heading_mode = "off";
+    const HeadingSamples* heading = nullptr;  // must outlive the call
+    HeadingGate heading_gate;
 };
 
 // Gate for freeing the readout ("auto"). Information: the data alone must give it a relative sigma of at most

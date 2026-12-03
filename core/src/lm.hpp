@@ -123,6 +123,9 @@ bool step(const Structure& s, const Normal& N, double lam, std::vector<double>* 
 // numerical failure.
 bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int>& cam_cols,
                       std::vector<double>* entries);
+// The k x k block (row-major) of that inverse at the given camera columns (a covariance block); false on a numerical
+// failure.
+bool inverse_block(const Structure& s, const Normal& N, const std::vector<int>& cam_cols, std::vector<double>* block);
 
 // Cap on the conjugate-gradient iterations of one solve (500). Tests lower it to force the factorisation fallback.
 int& cg_iteration_cap();
