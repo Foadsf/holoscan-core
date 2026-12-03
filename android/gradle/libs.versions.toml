@@ -1,9 +1,11 @@
 [versions]
 agp = "9.4.1"
 junit = "4.13.2"
+orgjson = "20240303"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
+orgjson = { module = "org.json:json", version.ref = "orgjson" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

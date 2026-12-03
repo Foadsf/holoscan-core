@@ -323,6 +323,13 @@ html[data-hand="left"] #app-shell.wide .inspect-panel{border-left:none;border-ri
 .row-btn .sub{display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-top:1px}
 .row-btn .val{color:var(--accent-cyan);font-weight:800;flex-shrink:0;margin-left:10px}
 .row-btn .chev{width:20px;height:20px;color:var(--text-muted);flex-shrink:0;margin-left:10px}
+/* Scans library: one row per capture on the phone */
+#scan-list{margin-top:6px}
+.scan-row{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:68px;padding:10px 14px;border-radius:var(--radius-md);background:var(--bg-surface);border:1px solid var(--border-hairline);text-align:left;margin-top:8px}
+.scan-row.cur{border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
+.scan-row .t{display:block;font-size:15px;font-weight:700}
+.scan-row .sub{display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-top:2px}
+.scan-row .badge{margin-left:10px;flex-shrink:0}
 .tele-wrap{display:flex;flex-wrap:wrap;margin:4px -3px 0}
 .tele-pill{margin:3px;min-height:36px;padding:0 11px;border-radius:var(--radius-pill);background:var(--bg-elevated);border:1px solid var(--border-hairline);font-size:12px;font-weight:700;display:inline-flex;align-items:center;white-space:nowrap;color:var(--text-primary)}
 .tele-pill.muted{color:var(--text-secondary)}.tele-pill.cyan{color:var(--accent-cyan);border-color:var(--accent-cyan);background:var(--accent-cyan-soft)}
@@ -450,6 +457,7 @@ html.demo #toast-container{top:34px}
       <h2>No 3D model yet</h2>
       <ol class="howto"><li><b>1</b><span>Put the object on a table with some texture around it.</span></li><li><b>2</b><span>Tap the red button and move the phone sideways in a slow arc around the object.</span></li><li><b>3</b><span>The 3D model builds on the phone in about 2 to 3 minutes.</span></li></ol>
       <button class="primary-btn" id="ms-go-scan">Start scanning</button>
+      <div class="btns center"><button class="secondary-btn" id="ms-open-saved">Open a saved scan</button></div>
     </div>
     <div class="state-card hide" id="ms-ready">
       <div class="state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></div>
@@ -473,6 +481,15 @@ html.demo #toast-container{top:34px}
       <details><summary>Technical details</summary><pre class="mono" id="ms-fail-raw"></pre></details>
     </div>
   </div>
+</section>
+
+<!-- ================= SCANS: every capture on the phone (read-only list) ================= -->
+<section id="view-scans" class="view-panel scroll-view" aria-label="Scans">
+  <div class="view-header">
+    <div class="view-title-group"><h1>Scans</h1><p id="scans-sub">Every scan saved on this phone, newest first.</p></div>
+    <button class="secondary-btn" id="btn-scans-refresh">Refresh</button>
+  </div>
+  <div id="scan-list" role="list"></div>
 </section>
 
 <!-- ================= ADVANCED: reconstruction details ================= -->
@@ -565,6 +582,7 @@ html.demo #toast-container{top:34px}
   <div class="nav-brand-rail"><span class="brand-dot"></span><span>HOLOSCAN</span></div>
   <button class="nav-btn active" data-view="capture" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/></svg><span>Scan</span></button>
   <button class="nav-btn" data-view="inspect"><span class="nav-dot"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>3D Model</span></button>
+  <button class="nav-btn" data-view="scans"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/></svg><span>Scans</span></button>
   <button class="nav-btn" id="btn-more" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Advanced</span></button>
 </nav>
 </div>
@@ -741,6 +759,9 @@ html.demo #toast-container{top:34px}
     cancelRecon: function () { bcall("cancelRecon"); },
     exportFile: function (k) { bcall("exportFile", k); },
     lastReport: function () { var r = bcall("lastReport"); return r ? String(r) : ""; },
+    listScans: function () { var r = bcall("listScans"); return r ? String(r) : ""; },
+    selectScan: function (run) { var r = bcall("selectScan", String(run)); return r ? String(r) : ""; },
+    currentScan: function () { var r = bcall("currentScan"); return r ? String(r) : ""; },
     rigProfile: function () { var r = bcall("rigProfile"); return r ? String(r) : ""; },
     appVersion: function () { var r = bcall("appVersion"); return r ? String(r) : ""; }
   };
@@ -772,9 +793,9 @@ html.demo #toast-container{top:34px}
   $("btn-theme").onclick = toggleTheme;
   $("btn-hand").onclick = toggleHand;
 
-  /* Primary views are Scan (capture) and 3D Model (inspect). The engineering pages (reconstruct, calib, device) open
-     from the Advanced sheet and have a Back button to the primary view they came from. */
-  var PRIMARY = { capture: true, inspect: true };
+  /* Primary views are Scan (capture), 3D Model (inspect) and Scans (the saved captures). The engineering pages
+     (reconstruct, calib, device) open from the Advanced sheet and have a Back button to the primary view they came from. */
+  var PRIMARY = { capture: true, inspect: true, scans: true };
   function switchView(v) {
     if (PRIMARY[v]) { S.prevView = v; }
     S.view = v;
@@ -786,6 +807,7 @@ html.demo #toast-container{top:34px}
       if (on && dv) { b.setAttribute("aria-current", "page"); } else { b.removeAttribute("aria-current"); }
     });
     if (v === "inspect") { $$('.nav-btn[data-view="inspect"]').forEach(function (b) { b.classList.remove("news"); }); renderModel(); }
+    if (v === "scans") { renderScans(); }
     resizeAll();
   }
   $$(".nav-btn[data-view]").forEach(function (b) { b.onclick = function () { switchView(b.getAttribute("data-view")); }; });
@@ -1131,7 +1153,7 @@ html.demo #toast-container{top:34px}
     ingestReport(r);
     var ok = (String(r.status || "").toLowerCase() === "ok" || String(r.status || "").toLowerCase() === "success");
     var isScan = r.action === "scan" || (r.action !== "device_report" && num(r.frames) !== null);
-    if (isScan) { showResult(r); } else { toast((r.action || "report") + ": " + (r.status || "received")); }
+    if (isScan) { if (ok && r.run_id) { S.sel = String(r.run_id); M.queued[S.sel] = false; } showResult(r); } else { toast((r.action || "report") + ": " + (r.status || "received")); }
     if (r.recon && typeof r.recon === "object") { onReconDone(r.recon); }
     if (S.tele) { renderTelemetry(S.tele); } else { setText($("kf-count-text"), S.frames === null ? "--" : String(S.frames)); }
     return ok;
@@ -1349,8 +1371,13 @@ html.demo #toast-container{top:34px}
     el.innerHTML = h;
     $$("[data-copy]", el).forEach(function (b) { b.onclick = function () { copyText(b.getAttribute("data-copy")); }; });
   }
+  /* A reconstruction is running for the scan the 3D Model view shows (S.sel, set by a new scan or the Scans list).
+     R.running alone is the app's queue being busy, possibly with another scan. */
+  function busyHere() { return !!R.running && (!S.sel || !R.p || !R.p.run || R.p.run === S.sel); }
   function startRecon() {
-    if (R.running) { return; }
+    if (busyHere()) { return; }
+    /* another scan is reconstructing: the app queues this one behind it (ScanActivity.startRecon) */
+    if (R.running) { M.queued[S.sel] = true; bridge.reconstruct(); renderModel(); return; }
     R.running = true; R.done = null; R.p = { stage: "load", fraction: 0, stages: [], message: "Starting..." };
     renderRecon(); bridge.reconstruct();
   }
@@ -1377,7 +1404,7 @@ html.demo #toast-container{top:34px}
 
   /* ----- 3D Model view: one state card at a time (empty, ready, progress, failed) or the viewer ----- */
   var STAGE_PLAIN = { load: "Loading the scan", gyro: "Preparing motion data", tracks: "Following features", init: "Estimating the camera path", ba: "Refining the camera path", viba: "Refining with motion sensors", depth: "Computing depth", fusion: "Building the surface", mesh: "Creating the mesh", export: "Saving the model" };
-  var M = { dismissed: null };
+  var M = { dismissed: null, queued: {} };
   /* plain-language reading of the pipeline's error strings (core/src/recon.cpp and friends); raw text stays under details */
   function friendlyError(d) {
     var e = String(d && d.error || ""), s = String(d && d.status || "");
@@ -1390,10 +1417,18 @@ html.demo #toast-container{top:34px}
   }
   function showCard(id) { ["ms-empty", "ms-ready", "ms-progress", "ms-failed"].forEach(function (k) { $(k).className = "state-card" + (k === id ? "" : " hide"); }); $("model-state").className = id ? "" : "hide"; }
   function renderModel() {
-    var d = R.done, failed = d && d.status !== "ok" && !R.running && M.dismissed !== d;
-    var viewer = !R.running && !failed && (V.G || V.loading);
+    var busy = busyHere(), waiting = !busy && !!(S.sel && M.queued[S.sel]);
+    var d = R.done, failed = d && d.status !== "ok" && !busy && !waiting && M.dismissed !== d;
+    var viewer = !busy && !waiting && !failed && (V.G || V.loading);
     $("model-bar").className = "model-bar" + (viewer && V.G ? "" : " hide");
-    if (R.running) {
+    $("ms-cancel").className = "secondary-btn" + (waiting ? " hide" : ""); /* Cancel stops the running scan, not a queued one */
+    if (waiting) {
+      setText($("ms-pct"), "0%"); $("ms-fill").style.width = "0%";
+      setText($("ms-stage"), "Waiting for the current reconstruction");
+      $("ms-note").innerHTML = "Scan " + esc(S.sel) + " is queued. It starts when the scan before it is finished.";
+      showCard("ms-progress"); return;
+    }
+    if (busy) {
       var p = R.p || {}, frac = num(p.fraction) !== null ? clamp(p.fraction, 0, 1) : 0, stg = typeof p.stage === "string" ? p.stage : null;
       if (Array.isArray(p.stages)) { p.stages.forEach(function (s) { if (s && s.status === "running") { stg = s.name; } }); }
       setText($("ms-pct"), Math.round(frac * 100) + "%");
@@ -1431,6 +1466,7 @@ html.demo #toast-container{top:34px}
 
   function onReconProgress(p) {
     p = parseJSON(p); if (!p) { return; }
+    if (p.run && M.queued[p.run]) { M.queued[p.run] = false; }
     R.running = true; R.p = p; renderRecon();
   }
   function onReconQueued(q) {
@@ -1441,15 +1477,84 @@ html.demo #toast-container{top:34px}
     d = parseJSON(d); if (!d) { return; }
     /* more scans queued: the app starts the next one right away, so stay in the running state */
     var more = num(d.queued) > 0 ? d.queued : 0, tag = d.run ? " " + d.run : "";
-    R.running = more > 0; R.done = d;
+    /* a run of another scan than the one on show (picked in Scans) finishing does not replace its model */
+    var mine = !d.run || !S.sel || d.run === S.sel;
+    if (d.run) { M.queued[d.run] = false; }
+    R.running = more > 0;
+    if (mine) { R.done = d; }
     if (R.p && d.status === "ok") { R.p.fraction = 1; }
     if (more) { R.p = { stage: "load", fraction: 0, stages: [], queued: more - 1, message: "Starting the next queued scan..." }; }
     renderRecon();
+    if (S.view === "scans") { renderScans(); }
     var next = more ? " (" + more + " more queued)" : "";
-    if (S.view !== "inspect") { $$('.nav-btn[data-view="inspect"]').forEach(function (b) { b.classList.add("news"); }); }
-    if (d.status === "ok") { toast("3D model ready" + next); if (d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
-    else if (S.view !== "inspect" || more) { toast(friendlyError(d).t + next); } /* on the 3D Model view the card already says it */
+    if (mine && S.view !== "inspect") { $$('.nav-btn[data-view="inspect"]').forEach(function (b) { b.classList.add("news"); }); }
+    if (d.status === "ok") { toast("3D model ready" + (mine ? "" : " for scan" + tag) + next); if (mine && d.mesh_url) { loadMesh(d.mesh_url, d.metrics); } }
+    else if (!mine || S.view !== "inspect" || more) { toast(friendlyError(d).t + (mine ? "" : " (scan" + tag + ")") + next); } /* on the 3D Model view the card already says it */
   }
+
+  /* =====================================================================
+     5b. SCANS: every capture saved on the phone (Android.listScans), newest first. Tapping one makes it the current
+         scan (Android.selectScan): the 3D Model view, Export and Reconstruct then act on it. Read-only: no delete.
+     ===================================================================== */
+  var SCAN_STATE = { none: ["muted", "No 3D model"], queued: ["info", "Queued"], running: ["info", "Building"], done: ["ok", "3D model"], failed: ["bad", "Failed"] };
+  function fmtBytes(b) {
+    var n = num(b); if (n === null) { return "?"; }
+    return n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GB" : (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+  }
+  function fmtWhen(ms) {
+    var n = num(ms); if (n === null || n <= 0) { return "unknown date"; }
+    var d = new Date(n), p = function (x) { return (x < 10 ? "0" : "") + x; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function scanLabel(e) {
+    var rc = e.recon || {}, st = SCAN_STATE[rc.state] || SCAN_STATE.none, lbl = st[1];
+    if (rc.state === "done") { lbl = "3D model · " + (rc.scale_source === "marker" ? "marker scale" : "IMU scale"); }
+    else if (rc.state === "failed") { lbl = rc.status === "cancelled" ? "Cancelled" : (rc.status === "interrupted" ? "Unfinished" : "Failed"); }
+    else if (rc.state === "queued" && num(rc.ahead) > 0) { lbl += " (" + rc.ahead + " ahead)"; }
+    return badge(st[0], lbl);
+  }
+  function renderScans() {
+    var el = $("scan-list"), list = parseJSON(bridge.listScans());
+    if (!Array.isArray(list)) { setText($("scans-sub"), ""); el.innerHTML = '<div class="card"><div class="empty">This app build cannot list saved scans.</div></div>'; return; }
+    setText($("scans-sub"), list.length ? list.length + (list.length === 1 ? " scan" : " scans") + " on this phone, newest first. Tap one to open it." : "No scans on this phone yet.");
+    if (!list.length) {
+      el.innerHTML = '<div class="card"><div class="empty">Your scans appear here, also after the app restarts.<div class="btns"><button class="primary-btn" id="scans-go">Start scanning</button></div></div></div>';
+      $("scans-go").onclick = function () { switchView("capture"); };
+      return;
+    }
+    el.innerHTML = list.map(function (e) {
+      var parts = [String(e.run)], dur = num(e.recorded_ms) !== null ? e.recorded_ms : e.duration_ms;
+      if (num(dur) !== null) { parts.push((dur / 1000).toFixed(dur < 10000 ? 1 : 0) + " s"); }
+      if (num(e.frames) !== null) { parts.push(e.frames + " frames"); }
+      if (e.mode) { parts.push(e.mode === "stereo" ? "wide + tele stereo" : "one camera"); }
+      if (!e.has_report) { parts.push("no report"); }
+      parts.push(fmtBytes(e.bytes));
+      var rc = e.recon || {}, tip = rc.error ? ' title="' + esc(rc.error) + '"' : "";
+      return '<button class="scan-row' + (String(e.run) === S.sel ? " cur" : "") + '" role="listitem" data-run="' + esc(e.run) + '"' + tip + '>' +
+        '<span><span class="t">' + esc(fmtWhen(e.mtime_ms)) + '</span><span class="sub">' + esc(parts.join(" · ")) + "</span></span>" + scanLabel(e) + "</button>";
+    }).join("");
+    $$(".scan-row", el).forEach(function (b) { b.onclick = function () { openScan(b.getAttribute("data-run")); }; });
+  }
+  function openScan(run) {
+    var e = parseJSON(bridge.selectScan(run));
+    if (!e || !e.run) { toast("Scan " + run + " is not on the phone any more"); renderScans(); return; }
+    S.sel = String(e.run);
+    if (e.report) { ingestReport(e.report); }
+    else { S.scan = { action: "scan", status: "ok", run_id: S.sel, mcap: e.mcap }; S.frames = null; S.dropped = null; }
+    var rc = e.recon || {}, st = e.recon_done || null;
+    M.dismissed = null;
+    if (rc.state === "done" && st) { R.done = st; R.done.run = S.sel; }
+    else if (rc.state === "failed") { R.done = { status: rc.status === "cancelled" ? "cancelled" : "failed", error: rc.error || (st && st.error) || "", run: S.sel, warnings: [] }; }
+    else { R.done = null; }
+    if (rc.state === "queued") { M.queued[S.sel] = true; }
+    clearMesh();
+    hideResult(); renderRecon();
+    if (rc.state === "done" && st && st.mesh_url) { loadMesh(st.mesh_url, st.metrics); }
+    switchView("inspect");
+    toast("Opened scan " + S.sel);
+  }
+  $("btn-scans-refresh").onclick = renderScans;
+  $("ms-open-saved").onclick = function () { switchView("scans"); };
 
   /* =====================================================================
      6. RIG & CALIB: profile from rigProfile(), else from the last report's cameras
@@ -2054,10 +2159,14 @@ html.demo #toast-container{top:34px}
     if (!m.conf && V.mode === "conf") { V.mode = "shaded"; $$("[data-rmode]").forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-rmode") === "shaded"); }); }
     vmsg(""); V.loading = false; V.dirty = true; fitCamera(); updateCaliperReadout(); renderModel();
   }
+  /* Drops the mesh on show (another scan was opened); a load still in flight is ignored when it lands. */
+  function clearMesh() { V.seq = (V.seq || 0) + 1; freeMesh(); V.mesh = null; V.pts = []; V.loading = false; vmsg(""); V.dirty = true; renderModel(); }
   function loadMesh(url, metrics) {
     /* V.loading stays set on a load error, so the viewer keeps showing the message and its Retry button */
+    var seq = V.seq = (V.seq || 0) + 1;
     V.loading = true; vmsg("Loading the 3D model..."); renderModel();
     fetchBuf(url, function (err, buf) {
+      if (seq !== V.seq) { return; }
       if (err) { vmsg("Could not load the mesh:<br>" + esc(err.message) + '<div class="btns"><button class="secondary-btn" id="vm-retry">Retry</button></div>'); var rb = $("vm-retry"); if (rb) { rb.onclick = function () { loadMesh(url, metrics); }; } return; }
       try { setMesh(parseGLB(buf), metrics); } catch (e) { vmsg("The mesh could not be read:<br>" + esc(e.message || e)); }
     });
@@ -2153,6 +2262,9 @@ html.demo #toast-container{top:34px}
       case "exportFile": break;
       case "rigProfile": return demoRigOn ? JSON.stringify(DEMO_RIG) : "";
       case "lastReport": return "";
+      case "currentScan": return S.sel || "";
+      case "listScans": return JSON.stringify(demoScans());
+      case "selectScan": return demoSelect(args[0]);
       case "appVersion": return "demo";
     }
     return undefined;
@@ -2182,6 +2294,25 @@ html.demo #toast-container{top:34px}
     }, 180);
   }
   function demoStages(ids, cur, ms) { return ids.map(function (id, i) { return { name: id, status: i < cur ? "done" : (i === cur ? "running" : "pending"), ms: ms[id] || 0 }; }); }
+  /* DEMO scan library: three synthetic saved scans (done, failed, not reconstructed); the done one opens the procedural mesh */
+  function demoScans() {
+    var t = Date.now();
+    return [
+      { run: "demo_c", mcap: "scan_demo_c.mcap", bytes: 412000000, mtime_ms: t - 3600e3, has_report: true, status: "ok", frames: 600, recorded_ms: 20000, duration_ms: 20000, mode: "stereo", recon: { state: "none" } },
+      { run: "demo_b", mcap: "scan_demo_b.mcap", bytes: 198000000, mtime_ms: t - 26 * 3600e3, has_report: true, status: "ok", frames: 300, recorded_ms: 10000, duration_ms: 10000, mode: "mono", recon: { state: "failed", status: "failed", error: "dense: no keyframe has two sources with 4-25 % baseline (move the phone more)" } },
+      { run: "demo_a", mcap: "scan_demo_a.mcap", bytes: 305000000, mtime_ms: t - 50 * 3600e3, has_report: true, status: "ok", frames: 450, recorded_ms: 15000, duration_ms: 15000, mode: "stereo", recon: { state: "done", status: "ok", scale_source: "imu", dir: "recon_demo_a" } }
+    ];
+  }
+  function demoSelect(run) {
+    var e = null; demoScans().forEach(function (x) { if (x.run === run) { e = x; } });
+    if (!e) { return ""; }
+    e.report = demoReport("scan", e.frames); e.report.run_id = run; e.report.capture_mode = { mode: e.mode, camera_id: "0", reason: "DEMO" };
+    if (e.recon.state === "done") {
+      var g = demoBuildGlb();
+      e.recon_done = { status: "ok", error: "", mesh_url: URL.createObjectURL(new Blob([g], { type: "model/gltf-binary" })), metrics: { frames: e.frames, scale_source: "imu", vertices: demoMeshStats.v, faces: demoMeshStats.f, bbox_m: demoMeshStats.bbox }, warnings: ["DEMO: procedural mesh, not a reconstruction"] };
+    } else if (e.recon.state === "failed") { e.recon_done = { status: "failed", error: e.recon.error, warnings: [] }; }
+    return JSON.stringify(e);
+  }
   var demoMeshStats = { v: 0, f: 0, bbox: [0, 0, 0] };
   function demoBuildGlb() {
     var NU = 72, NV = 40, nv = (NU + 1) * (NV + 1), pos = new Float32Array(nv * 3), conf = new Float32Array(nv), col = new Uint8Array(nv * 4), idx = [], u, v, i = 0, th, ph, r;
@@ -2248,6 +2379,7 @@ html.demo #toast-container{top:34px}
     buildSliders(); buildPipeline(); setDuration(S.durS); setFlashLabel(null);
     if (demo) { $("demo-spike-row").className = "switch-row"; }
     var lr = bridge.lastReport(); if (lr) { ingestReport(parseJSON(lr)); }
+    S.sel = bridge.currentScan() || null; /* the page reloaded while the app kept a current scan */
     loadRig(); renderDevice(); renderRecon(); renderCalib(); renderRig(); resetViewerMsg(); updateSlice();
     layout(); drawDome(); drawTracks(); renderShutter();
     if (demo) {

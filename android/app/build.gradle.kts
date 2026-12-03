@@ -86,4 +86,6 @@ android {
 
 dependencies {
     testImplementation(libs.junit)
+    // android.jar's org.json is a stub in JVM unit tests; the reference implementation stands in for it
+    testImplementation(libs.orgjson)
 }
