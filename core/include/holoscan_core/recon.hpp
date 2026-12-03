@@ -289,6 +289,9 @@ void center_crop(double W0, double H0, double w, double h, double* ox, double* o
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
                         const Json& profile, Intrinsics* K, std::string* error);
 M3 camera_rotation(const Json& device, const std::string& camera_id, const Json& profile);
+// ReconOptions::focus_breathing "thin_lens": fx(D_scan) / fx(D_cal) for focal length f_mm and reported focus in
+// diopters, delta = reported-to-true focus offset.
+double focus_breathing_scale(double f_mm, double d_cal, double d_scan, double delta);
 M3 device_from_camera(const std::string& facing, int sensor_orientation);
 
 // blur.frame_blur_px.

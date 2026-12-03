@@ -602,6 +602,7 @@ html.demo #toast-container{top:34px}
         <div class="tele-pill muted mono" id="pill-tracks"><span id="tracks-text">tracks n/a</span></div>
         <div class="tele-pill mono" id="pill-frames"><span id="kf-count-text">--</span>&nbsp;<span id="kf-dropped-text">frames</span></div>
         <div class="tele-pill amber" id="pill-nopreview" style="display:none" role="status"><span>YUV only, no preview</span></div>
+        <div class="tele-pill coral" id="pill-mono" style="display:none" role="alert"><span id="mono-text">Tele off</span></div>
       </div>
       <div class="hud-box">
         <div class="hud-row">
@@ -944,6 +945,18 @@ html.demo #toast-container{top:34px}
     setGuide("", "Focusing", "Keep the object in view");
   }
 
+  function showMono(msg) {
+    var p = $("pill-mono"); if (!p) { return; }
+    p.style.display = msg ? "inline-flex" : "none"; p.title = msg || ""; setText($("mono-text"), msg || "");
+  }
+  var stereoCheckedAt = 0;
+  function renderStereoStatus() {
+    if (!bridge || typeof bridge.stereoStatus !== "function" || Date.now() - stereoCheckedAt < 3000) { return; }
+    stereoCheckedAt = Date.now();
+    var s = null; try { s = parseJSON(bridge.stereoStatus()); } catch (e) { s = null; }
+    showMono(s && s.expected && !s.ready ? s.message : "");
+  }
+
   function renderTelemetry(t) {
     var st = effState(t), phase = (typeof t.phase === "string") ? t.phase : null;
     S.state = st; S.tele = t; S.lastTele = Date.now();
@@ -955,6 +968,8 @@ html.demo #toast-container{top:34px}
     var e = num(t.exposure_ms), iso = num(t.iso);
     setText($("exp-text"), (e === null ? "--" : e.toFixed(1)) + " ms | ISO " + (iso === null ? "--" : Math.round(iso)));
     $("pill-nopreview").style.display = (t.preview === false) ? "inline-flex" : "none";
+    /* tele (metric scale) unavailable: from the running scan, else the pre-scan check (StereoStatus) while idle */
+    if (typeof t.capture_warning === "string" && t.capture_warning) { showMono(t.capture_warning); } else if (st === "idle" || st === null) { renderStereoStatus(); }
     if (typeof t.flash === "string") { setFlashLabel(t.flash); S.flashLocal = t.flash; } else { setFlashLabel(S.flashLocal); }
 
     var th = (typeof t.thermal === "string") ? t.thermal.toLowerCase() : null;
@@ -2380,7 +2395,7 @@ html.demo #toast-container{top:34px}
     if (demo) { $("demo-spike-row").className = "switch-row"; }
     var lr = bridge.lastReport(); if (lr) { ingestReport(parseJSON(lr)); }
     S.sel = bridge.currentScan() || null; /* the page reloaded while the app kept a current scan */
-    loadRig(); renderDevice(); renderRecon(); renderCalib(); renderRig(); resetViewerMsg(); updateSlice();
+    loadRig(); renderDevice(); renderRecon(); renderCalib(); renderRig(); resetViewerMsg(); updateSlice(); renderStereoStatus();
     layout(); drawDome(); drawTracks(); renderShutter();
     if (demo) {
       demoInit(); demoSim.timer = setInterval(demoTick, 200);

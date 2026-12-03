@@ -148,6 +148,11 @@ void center_crop(double W0, double H0, double w, double h, double* ox, double* o
     *s = w / cw;
 }
 
+double focus_breathing_scale(double f_mm, double d_cal, double d_scan, double delta) {
+    const double f = f_mm * 1e-3;  // thin lens: image distance v(D) = f / (1 - f D), fx proportional to v
+    return (1 - f * (d_cal + delta)) / (1 - f * (d_scan + delta));
+}
+
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
                         const Json& profile, Intrinsics* K, std::string* error) {
     const int w = h.width, hh = h.height;
@@ -401,7 +406,7 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         if (pc.has("focus_diopters") && !fd.empty() && f_mm > 0) {
             const double d_cal = pc["focus_diopters"].num(), d_scan = median(fd);
             const double delta = pc.has("focus_offset_diopters") ? pc["focus_offset_diopters"].num() : 0.0;
-            const double f = f_mm * 1e-3, s = (1 - f * (d_cal + delta)) / (1 - f * (d_scan + delta));
+            const double s = focus_breathing_scale(f_mm, d_cal, d_scan, delta);
             K.fx *= s;
             K.fy *= s;
             K.source += fmt(", focus breathing x%.5f (scan %.3f D, calibration %.3f D, f %.2f mm)", s, d_scan, d_cal,

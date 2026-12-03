@@ -330,6 +330,7 @@ public class ScanActivity extends Activity {
         Report.put(t, "phase", r == null ? "idle" : r.phase);
         Report.put(t, "blur_limit_px", FramePairer.BLUR_PX_LIMIT);
         Report.put(t, "steady_threshold_rad_s", ScanRunner.STEADY_RAD_S);
+        if (r != null && r.captureWarning != null) Report.put(t, "capture_warning", r.captureWarning);
         if (r != null) {
             try {
                 JSONObject imu = new JSONObject(NativeCapture.imuStats());
@@ -490,7 +491,22 @@ public class ScanActivity extends Activity {
             return ReconRunner.bundledProfile(ScanActivity.this);
         }
 
-        @JavascriptInterface public String lastReport() {
+        /** Before a scan: will the default scan be wide | tele stereo? (StereoStatus; no camera is opened.) */
+    @JavascriptInterface public String stereoStatus() {
+        String id = ScanRunner.stereoCameraId(ScanActivity.this);
+        boolean present = false;
+        try {
+            android.hardware.camera2.CameraManager cm =
+                    (android.hardware.camera2.CameraManager) ScanActivity.this.getSystemService(CAMERA_SERVICE);
+            present = id != null && cm != null && java.util.Arrays.asList(cm.getCameraIdList()).contains(id);
+        } catch (Exception e) {
+            present = false;
+        }
+        return StereoStatus.current(ScanRunner.stereoExpected(ScanActivity.this), id, present,
+                android.os.SystemClock.elapsedRealtime()).toString();
+    }
+
+    @JavascriptInterface public String lastReport() {
             String r = lastReport;
             return r == null ? "" : r;
         }
@@ -759,6 +775,7 @@ public class ScanActivity extends Activity {
         ScanRunner r = running;
         if (r == null) return "";
         StringBuilder b = new StringBuilder(r.phase);
+        if (r.captureWarning != null) b.append("\n").append(r.captureWarning);
         try {
             JSONObject imu = new JSONObject(NativeCapture.imuStats());
             b.append(String.format(Locale.US, "\ngyro %.0f Hz  |w| %.3f rad/s", imu.optDouble("gyro_hz"),

@@ -64,5 +64,10 @@ int main(int argc, char** argv) {
     CHECK(resolve_intrinsics(h, dev, "0", none, &k, &err) && near(k.fx, 4.0 / 5.6 * 1280, 1e-9));
     h.width = h.height = 1080;
     CHECK(resolve_intrinsics(h, dev, "0", none, &k, &err) && near(k.fx, 4.0 / 4.2 * 1080, 1e-9));
+    // focus breathing (thin lens): no change at the calibration focus; nearer focus, longer image distance, larger fx.
+    // Hand value: f 4.3 mm, 2.5 D -> 3.6344 D: (1 - 0.0043 * 2.5) / (1 - 0.0043 * 3.6344) = 1.0049554
+    CHECK(near(focus_breathing_scale(4.3, 2.5, 2.5, 0.824), 1.0));
+    CHECK(near(focus_breathing_scale(4.3, 2.5, 3.6344, 0.0), 1.0049554, 1e-6));
+    CHECK(focus_breathing_scale(4.3, 2.5, 1.5, 0.824) < 1.0);
     return check::finish("test_intrinsics");
 }
