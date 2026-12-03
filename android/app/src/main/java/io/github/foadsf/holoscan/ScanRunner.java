@@ -282,6 +282,8 @@ final class ScanRunner {
                         + "the wide | tele stereo bridge is not measured)";
             } else if (p.camera == null) {
                 cam = openStereo(cm, p, mode, why);
+                StereoStatus.recordProbe(cam != null, why[0], android.os.SystemClock.elapsedRealtime());
+                if (cam == null && stereoExpected(ctx)) captureWarning = StereoStatus.fallbackWarning(why[0]);
             }
             String id = cam != null ? why[1] : monoId;
             if (cam == null) {
@@ -496,7 +498,30 @@ final class ScanRunner {
         }
     }
 
+    /** A bundled <model>-stereo profile ships: the default scan tries wide | tele stereo first. */
+    static boolean stereoExpected(Context ctx) {
+        return !ReconRunner.bundledProfile(ctx, (Build.MODEL == null ? "" : Build.MODEL) + "-stereo").isEmpty();
+    }
+
+    /** The camera id of the stereo profile's "<id>.wide" entry, or null. */
+    static String stereoCameraId(Context ctx) {
+        try {
+            JSONObject cams = new JSONObject(ReconRunner.bundledProfile(ctx, (Build.MODEL == null ? "" : Build.MODEL)
+                    + "-stereo")).optJSONObject("cameras");
+            if (cams == null) return null;
+            for (java.util.Iterator<String> it = cams.keys(); it.hasNext();) {
+                String k = it.next();
+                if (k.endsWith(".wide")) return k.substring(0, k.length() - ".wide".length());
+            }
+        } catch (org.json.JSONException e) {
+            return null;
+        }
+        return null;
+    }
+
     // live state for the HUD (worker thread writes, UI thread reads)
+    /** Set when a default scan fell back to mono where stereo was expected; shown by the HUD for the whole scan. */
+    volatile String captureWarning;
     volatile String phase = "idle";
     volatile CameraCapture live;
     volatile long recordStartNs;

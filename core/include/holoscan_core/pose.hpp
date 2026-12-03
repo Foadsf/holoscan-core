@@ -192,6 +192,7 @@ struct BaOptions {
     // One flag per frame (first and last set); empty: none. Does not change the problem, only how each step is
     // solved: conjugate gradients preconditioned on the keyframes instead of a dense factorisation (rs_problem.hpp).
     std::vector<char> keyframe;
+    V3 b_g0{};  // starting gyro bias (a warm start from an earlier adjustment)
 };
 
 SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,

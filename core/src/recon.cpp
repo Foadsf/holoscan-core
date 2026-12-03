@@ -20,6 +20,7 @@
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/marker.hpp"
 #include "holoscan_core/stereo.hpp"
+#include "holoscan_core/track_merge.hpp"
 #include "parallel.hpp"
 
 namespace holoscan_core {
@@ -145,6 +146,11 @@ void center_crop(double W0, double H0, double w, double h, double* ox, double* o
     *ox = (W0 - cw) / 2;
     *oy = (H0 - ch) / 2;
     *s = w / cw;
+}
+
+double focus_breathing_scale(double f_mm, double d_cal, double d_scan, double delta) {
+    const double f = f_mm * 1e-3;  // thin lens: image distance v(D) = f / (1 - f D), fx proportional to v
+    return (1 - f * (d_cal + delta)) / (1 - f * (d_scan + delta));
 }
 
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
@@ -388,6 +394,28 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
 
     Intrinsics& K = out->K;
     if (!resolve_intrinsics(frames[0].header, cap->device, cam, opt.profile, &K, error)) return false;
+    if (opt.focus_breathing == "thin_lens" && K.source.rfind("profile", 0) == 0) {
+        const Json& pc = profile_camera(opt.profile, cam);
+        std::vector<double> fd;
+        double f_mm = 0;
+        for (const auto& f : frames)
+            if (f.header.focus_distance_diopters > 0) {
+                fd.push_back(f.header.focus_distance_diopters);
+                f_mm = f.header.focal_length_mm;
+            }
+        if (pc.has("focus_diopters") && !fd.empty() && f_mm > 0) {
+            const double d_cal = pc["focus_diopters"].num(), d_scan = median(fd);
+            const double delta = pc.has("focus_offset_diopters") ? pc["focus_offset_diopters"].num() : 0.0;
+            const double s = focus_breathing_scale(f_mm, d_cal, d_scan, delta);
+            K.fx *= s;
+            K.fy *= s;
+            K.source += fmt(", focus breathing x%.5f (scan %.3f D, calibration %.3f D, f %.2f mm)", s, d_scan, d_cal,
+                            f_mm);
+        } else {
+            K.source += ", focus breathing not applied (no calibration focus or no reported focus)";
+        }
+        emit(log, "intrinsics: " + K.source);
+    }
     const M3 R_dc = camera_rotation(cap->device, cam, opt.profile);
 
     // IMU in the camera frame: uncalibrated gyro first (BA estimates the bias), calibrated accel first
@@ -506,6 +534,63 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     }
     emit(log, fmt("BA: rms %.3f px, inliers %.3f, t_d %.3f ms, b_g [%.5f, %.5f, %.5f]", sfm.rms_px, sfm.inlier_ratio,
                   sfm.t_d * 1e3, sfm.b_g[0], sfm.b_g[1], sfm.b_g[2]));
+    // Long-range tracks (track_merge.hpp): with the gyro bias and t_d of this adjustment the gyro rotations hold over
+    // the whole scan, so features are re-identified between frames far apart in time; the adjustment then runs again
+    // from its own solution with the merged tracks (merges it cannot reconcile are dropped by its outlier rounds).
+    std::string merge_json;
+    if (opt.long_tracks) {
+        const std::vector<double> an = tm.anchors(gyro, sfm.t_d);
+        std::vector<M3> R_cw(n);
+        for (int i = 0; i < n; ++i) R_cw[i] = gyro.rotation_s(an[i], &sfm.b_g);
+        TrackMergeParams mp = opt.track_merge;
+        mp.pixels_undistorted = true;  // the adjustment's tracks are undistorted pixels
+        TrackMergeInfo mi;
+        const Tracks merged = merge_tracks_long_range(imgs, sfm.tracks, K, R_cw, mp, &mi, &sfm.positions, &sfm.points);
+        emit(log, fmt("long-range tracks: %d anchors, %d of %d pairs verified (%d inliers of %d matches), %d merges "
+                      "(%d refused: shared frame), tracks %d -> %d (%.0f ms)",
+                      mi.anchors, mi.pairs_verified, mi.pairs_tried, mi.inliers, mi.matches, mi.merges, mi.conflicts,
+                      mi.tracks_before, mi.tracks_after, mi.ms));
+        std::string ba2 = "null";
+        if (mi.merges > 0) {
+            std::vector<V3> X1(merged.n_tracks);
+            std::vector<char> set(merged.n_tracks, 0);
+            for (size_t o = 0; o < merged.size(); ++o) {
+                const int t = merged.track[o];
+                if (!set[t]) X1[t] = sfm.points[sfm.tracks.track[o]];
+                set[t] = 1;
+            }
+            BaOptions bo2 = bo;
+            bo2.b_g0 = sfm.b_g;
+            // the first adjustment already cleaned the tracks: one wide round only drops merges it cannot reconcile
+            // (rerunning its relative 3-sigma rounds would thin out good tracks a second time)
+            bo2.reject_k = {8.0};
+            SfmResult s2 = bundle_adjust(K, gyro, tm, merged, sfm.positions, X1, sfm.t_d, bo2, cancel);
+            if (cancelled(cancel)) {
+                *error = "cancelled";
+                return false;
+            }
+            // tracks that still span the gap after the outlier rounds
+            int spanning = 0;
+            {
+                std::vector<int> lo(s2.tracks.n_tracks, n), hi(s2.tracks.n_tracks, -1);
+                for (size_t o = 0; o < s2.tracks.size(); ++o) {
+                    lo[s2.tracks.track[o]] = std::min(lo[s2.tracks.track[o]], s2.tracks.frame[o]);
+                    hi[s2.tracks.track[o]] = std::max(hi[s2.tracks.track[o]], s2.tracks.frame[o]);
+                }
+                for (int t = 0; t < s2.tracks.n_tracks; ++t) spanning += hi[t] - lo[t] >= mp.min_gap_frames * 2;
+            }
+            emit(log, fmt("BA with long-range tracks: rms %.3f px (was %.3f), inliers %.3f, t_d %.3f ms, %d tracks "
+                          "span >= %d frames", s2.rms_px, sfm.rms_px, s2.inlier_ratio, s2.t_d * 1e3, spanning,
+                          mp.min_gap_frames * 2));
+            ba2 = "{\"rms_px\": " + json_num(s2.rms_px) + ", \"rms_px_before\": " + json_num(sfm.rms_px) +
+                  ", \"inlier_ratio\": " + json_num(s2.inlier_ratio) + ", \"long_tracks_kept\": " +
+                  std::to_string(spanning) + "}";
+            sfm = std::move(s2);
+        }
+        merge_json = mi.json();
+        merge_json.back() = ',';
+        merge_json += " \"ba\": " + ba2 + "}";
+    }
 
     // loosely coupled scale, then the tightly coupled VI-BA
     report(progress, "scale", 0.0);
@@ -763,7 +848,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     warn_json += "]";
     out->info_json = "{\"linear_init\": {\"eig_ratio\": " + json_num(li.eig_ratio) + ", \"positive_depth\": " +
                      json_num(li.positive_depth) + ", \"median_err_px\": " + json_num(li.median_err_px) +
-                     ", \"iterations\": " + std::to_string(li.iterations) + "}, \"ba\": " + sfm.info_json +
+                     ", \"iterations\": " + std::to_string(li.iterations) + "}, \"long_tracks\": " +
+                     (merge_json.empty() ? std::string("null") : merge_json) + ", \"ba\": " + sfm.info_json +
                      ", \"n_tracks\": " + std::to_string(sfm.tracks.n_tracks) + ", \"n_obs\": " +
                      std::to_string(sfm.tracks.size()) + ", \"intrinsics_source\": " + json_quote(K.source) +
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +

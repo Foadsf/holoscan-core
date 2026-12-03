@@ -1,0 +1,169 @@
+{
+ "schema": "holoscan_core.phone_bench/1",
+ "source": "phone",
+ "device": "SM-N950F",
+ "scan": "stcal4",
+ "config": "long-tracks",
+ "capture": "scan_stcal4.mcap",
+ "stereo": true,
+ "frames": 1357,
+ "image": [
+  720,
+  1080
+ ],
+ "host": "laptop-cpu",
+ "python": "3.13.11",
+ "board": {
+  "squares": "10x8",
+  "square_mm": [
+   20.0,
+   20.0
+  ],
+  "corners": 55,
+  "edges": 92,
+  "edge_scale_error_pct": -1.388599234931298,
+  "edge_scale_error_x_pct": -0.33551861444327535,
+  "edge_scale_error_y_pct": -2.038086900788094,
+  "edge_error_mean_mm": -0.2916547022960566,
+  "edge_error_sd_mm": 0.5054441393526562,
+  "edge_error_mad_mm": 0.3696486208102789,
+  "corner_rms_se3_mm": 2.1605775215723693,
+  "corner_rms_sim3_mm": 2.0676821855632004,
+  "sim3_scale_error_pct": -0.9576213500715136,
+  "corner_flatness_rms_mm": 1.6120579554832066,
+  "corner_reproj_rms_px_median": 0.8609349578219405,
+  "observations_median": 488.0
+ },
+ "recon": {
+  "scale_source": "stereo_ba",
+  "readout_ms": 26.50000000000075,
+  "readout_freed": false,
+  "t_d_s": -0.026288792725657765,
+  "reproj_rms_px": 0.34613034996395586,
+  "inlier_ratio": 1,
+  "path_length_m": 1.7997367089747156,
+  "intrinsics": {
+   "fx": 1136.6829749923745,
+   "fy": 1136.939267104718,
+   "cx": 376.52265268066776,
+   "cy": 536.3653331696854,
+   "source": "profile sm-n950f-measured",
+   "dist_opencv_k1k2p1p2k3": [
+    0.15109694246662386,
+    -0.39118623879818754,
+    0.0006038443646216785,
+    0.0002644383510533476,
+    0
+   ],
+   "dist_source": "profile sm-n950f-measured dist"
+  }
+ },
+ "focus": {},
+ "board_frames": 947,
+ "dense_mesh": {
+  "vertices_on_board": 143628,
+  "board_area_coverage_pct": 99.95833333333333,
+  "to_board_mean_mm": 6.178602435028785,
+  "to_board_rms_mm": 7.713021021750338,
+  "to_board_median_abs_mm": 5.6200133568710955,
+  "to_board_p90_abs_mm": 13.037395793315566,
+  "within_2mm_pct": 21.238198679923133,
+  "within_5mm_pct": 45.693040354248474,
+  "flatness_rms_mm": 4.538033470216427,
+  "off_surface_15_150mm": 57697
+ },
+ "dense_points": {
+  "vertices_on_board": 288248,
+  "board_area_coverage_pct": 100.0,
+  "to_board_mean_mm": -0.10348284445584613,
+  "to_board_rms_mm": 6.286851409709344,
+  "to_board_median_abs_mm": 4.286772601664213,
+  "to_board_p90_abs_mm": 10.740912552734414,
+  "within_2mm_pct": 25.08499625322639,
+  "within_5mm_pct": 56.70603091782076,
+  "flatness_rms_mm": 6.237150624366372,
+  "off_surface_15_150mm": 53039
+ },
+ "board_segments": {
+  "segment_frames": 100,
+  "segments": [
+   {
+    "first_frame": 0,
+    "corners": 63,
+    "edge_scale_error_pct": 3.073764280517688
+   },
+   {
+    "first_frame": 100,
+    "corners": 63,
+    "edge_scale_error_pct": -3.0188476854102753
+   },
+   {
+    "first_frame": 200,
+    "corners": 52,
+    "edge_scale_error_pct": -2.5136408719870995
+   },
+   {
+    "first_frame": 300,
+    "corners": 18,
+    "edge_scale_error_pct": -3.2663890605980406
+   },
+   {
+    "first_frame": 500,
+    "corners": 63,
+    "edge_scale_error_pct": -0.8879205712949201
+   },
+   {
+    "first_frame": 600,
+    "corners": 63,
+    "edge_scale_error_pct": -0.47615253176096495
+   },
+   {
+    "first_frame": 700,
+    "corners": 63,
+    "edge_scale_error_pct": -0.3024941060946307
+   },
+   {
+    "first_frame": 800,
+    "corners": 63,
+    "edge_scale_error_pct": -0.3175181517545367
+   },
+   {
+    "first_frame": 900,
+    "corners": 63,
+    "edge_scale_error_pct": -0.30388830806746814
+   },
+   {
+    "first_frame": 1100,
+    "corners": 39,
+    "edge_scale_error_pct": -1.895581053795936
+   },
+   {
+    "first_frame": 1200,
+    "corners": 63,
+    "edge_scale_error_pct": 0.009646791439754665
+   },
+   {
+    "first_frame": 1300,
+    "corners": 63,
+    "edge_scale_error_pct": 0.4772562157300264
+   }
+  ],
+  "median_pct": -0.3968353417577508,
+  "sd_pct": 1.73918924586192,
+  "range_pct": 6.3401533411157285
+ },
+ "path_scale": {
+  "poses": 881,
+  "reproj_median_px": 0.27150513293524337,
+  "skew_ms": 26.5,
+  "scale_error_pct": -4.512989849361604,
+  "ci95_pct": [
+   -5.205556223372635,
+   -3.8190653906705427
+  ],
+  "residual_rms_mm": 20.194808257433994,
+  "camera_span_mm": 362.8272007545085,
+  "median_distance_mm": 655.8432930294235
+ },
+ "bench_s": 110.7
+}

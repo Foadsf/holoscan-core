@@ -17,6 +17,7 @@
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/dense.hpp"
 #include "holoscan_core/pose.hpp"
+#include "holoscan_core/track_merge.hpp"
 
 namespace holoscan_core {
 
@@ -26,6 +27,10 @@ struct ReconOptions {
     std::string camera_id;          // empty: the first frame's camera
     Json profile;                   // rig profile (object) or Null
     int max_features = 400;
+    // Long-range track association (track_merge.hpp): features re-identified between frames far apart in time
+    // join one track, so the adjustment ties the start of a scan to its end. false: KLT tracks only.
+    bool long_tracks = false;
+    TrackMergeParams track_merge;
     double t_d0 = 0.0;
     int vi_outer = 3;
     // Keyframes precondition the linear solves of both bundle adjustments (same problem, same solution; a step
@@ -39,6 +44,12 @@ struct ReconOptions {
     // the header skew (or the profile's rolling_shutter_ms) with a relative sigma readout_prior_sigma.
     std::string readout = "auto";
     double readout_prior_sigma = 0.1;
+    // Focus breathing (FUS-15). "thin_lens": a profile lens calibrated at focus D_cal (profile camera
+    // "focus_diopters") gets fx, fy times (1 - f (D_cal + delta)) / (1 - f (D_scan + delta)), the thin-lens image
+    // distance ratio, with D_scan the scan's median reported focus, f the header focal length and delta the profile's
+    // "focus_offset_diopters" (reported to true focus, 0 when absent). Skipped when the profile camera has no
+    // focus_diopters (the stereo halves: the bridge reports a focus it does not apply). "off": as calibrated.
+    std::string focus_breathing = "off";
     bool dense = true;
     int num_depths = 96;
     // > 0: cap the plane-sweep cost volume (width x height x depths x 7 bytes) to this many bytes by lowering
@@ -278,6 +289,9 @@ void center_crop(double W0, double H0, double w, double h, double* ox, double* o
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
                         const Json& profile, Intrinsics* K, std::string* error);
 M3 camera_rotation(const Json& device, const std::string& camera_id, const Json& profile);
+// ReconOptions::focus_breathing "thin_lens": fx(D_scan) / fx(D_cal) for focal length f_mm and reported focus in
+// diopters, delta = reported-to-true focus offset.
+double focus_breathing_scale(double f_mm, double d_cal, double d_scan, double delta);
 M3 device_from_camera(const std::string& facing, int sensor_orientation);
 
 // blur.frame_blur_px.
