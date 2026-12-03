@@ -66,6 +66,25 @@ int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     CHECK(crc32_update(0, "123456789", 9) == 0xCBF43926u);
     CHECK(crc32_update(crc32_update(0, "1234", 4), "56789", 5) == 0xCBF43926u);
+    {  // the table-sliced and hardware paths against a bit-wise CRC, at every length and offset up to 40 bytes
+        std::vector<uint8_t> buf(4096 + 64);
+        uint32_t s = 12345u;
+        for (auto& v : buf) v = static_cast<uint8_t>((s = s * 1664525u + 1013904223u) >> 24);
+        auto bitwise = [](const uint8_t* p, size_t n) {
+            uint32_t c = 0xFFFFFFFFu;
+            for (size_t i = 0; i < n; ++i) {
+                c ^= p[i];
+                for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            return c ^ 0xFFFFFFFFu;
+        };
+        bool same = true;
+        for (size_t off = 0; off < 9; ++off)
+            for (size_t n = 0; n < 40; ++n) same = same && crc32_update(0, &buf[off], n) == bitwise(&buf[off], n);
+        same = same && crc32_update(0, &buf[3], 4096) == bitwise(&buf[3], 4096);
+        same = same && crc32_update(crc32_update(0, &buf[0], 1001), &buf[1001], 3000) == bitwise(&buf[0], 4001);
+        CHECK(same);
+    }
 
     const std::string path = write_sample(dir);
     std::ifstream in(path, std::ios::binary);
@@ -126,6 +145,13 @@ int main(int argc, char** argv) {
     if (cf.frames.size() == 3) {
         CHECK(cf.frames[0].pixels && !cf.frames[0].chroma.cbcr && !cf.frames[2].chroma.cbcr);
         CHECK(cf.frames[1].chroma.cbcr == cf.frames[1].pixels + 16 * 8 && cf.frames[1].chroma.w == 4);
+        // the (mapped) bytes can be patched in place after make_writable, without touching the file
+        uint8_t* px = cf.bytes.data() + (cf.frames[0].pixels - cf.bytes.data());
+        const uint8_t was = px[0];
+        CHECK(cf.bytes.make_writable(px, 16));
+        px[0] = static_cast<uint8_t>(was ^ 0xFF);
+        CHECK(px[0] == static_cast<uint8_t>(was ^ 0xFF));
+        CHECK(!cf.bytes.make_writable(cf.bytes.data() + cf.bytes.size() - 1, 2));  // outside the file
     }
     CHECK(sensor_topic(16) == "/sensor/gyroscope_uncalibrated" && sensor_topic(77) == "/sensor/type_77");
     return check::finish("test_capture");

@@ -25,18 +25,27 @@ void main() {
     float z = 0.0;
     if (x >= 2 && y >= 2 && x < pc.w - 2 && y < pc.h - 2) {
         uint base = p * uint(pc.D2);
+        // one load per word (two labels); labels in increasing order, so ties keep the lowest label
         int best = 0;
-        uint bs = S(base, 0);
-        for (int d = 1; d < pc.D; ++d) {
-            uint s = S(base, d);
-            if (s < bs) {
-                bs = s;
-                best = d;
+        uint bs = 0xFFFFFFFFu;
+        for (int k = 0; k < pc.D2; ++k) {
+            uint w = sv.v[base + uint(k)];
+            uint s0 = w & 0xFFFFu, s1 = w >> 16;
+            if (s0 < bs) {
+                bs = s0;
+                best = 2 * k;
+            }
+            if (2 * k + 1 < pc.D && s1 < bs) {
+                bs = s1;
+                best = 2 * k + 1;
             }
         }
         uint second = 0xFFFFFFFFu;
-        for (int d = 0; d < pc.D; ++d)
-            if (abs(d - best) > 1) second = min(second, S(base, d));
+        for (int k = 0; k < pc.D2; ++k) {
+            uint w = sv.v[base + uint(k)];
+            if (abs(2 * k - best) > 1) second = min(second, w & 0xFFFFu);
+            if (2 * k + 1 < pc.D && abs(2 * k + 1 - best) > 1) second = min(second, w >> 16);
+        }
         bool ok = valid_at(base, best) >= uint(pc.min_valid);
         if (ok && second != 0xFFFFFFFFu && float(bs) >= pc.uniqueness * float(second)) ok = false;
         if (best == 0 || best == pc.D - 1) ok = false;

@@ -1,26 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-// One SGM path direction (pc.dx, pc.dy), the GPU form of aggregate_path() in core/src/sgm.cpp. One workgroup walks
-// one scanline; thread t owns labels 2t and 2t+1, so the previous pixel's path costs live in shared memory and no
-// full L volume is stored. Scanline i starts at the i-th pixel whose predecessor lies outside the image:
+// One SGM path direction (pc.dx, pc.dy), the GPU form of aggregate_path() in core/src/sgm.cpp. Scanline i starts at
+// the i-th pixel whose predecessor lies outside the image:
 //   horizontal: one per row (h), vertical: one per column (w), diagonal: the first column then the rest of the
 //   first row (w + h - 1).
-// The path costs are added into the 16-bit sums in sv (zeroed before the first direction). Needs D <= 256.
+// A workgroup walks kLines scanlines; kThreads threads share each one, and thread t keeps the path costs of labels
+// [2 WPT t, 2 WPT (t + 1)) in registers. Per pixel the threads exchange only their edge labels and their minimum
+// through shared memory (double-buffered: one barrier per pixel). The integer recurrence is that of the CPU, so the
+// result does not depend on this layout.
+// FIRST (specialization constant) marks the first direction: it writes the sums; the others add to them (16 bit,
+// saturating). Needs D <= 2 * WPT * kThreads.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+layout(constant_id = 0) const int WPT = 3;      // cost words (label pairs) per thread
+layout(constant_id = 1) const int FIRST = 0;    // 1: first direction, sums are written, not read
+const int kThreads = 16;                        // threads per scanline
+const int kLines = 4;                           // scanlines per workgroup
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;  // kThreads * kLines
 
 #include "sweep_common.glsl"
 
-shared uint Lp[256];
-shared uint red[128];
+shared uint s_min[2][kLines][kThreads];
+shared uint s_lo[2][kLines][kThreads];  // path cost of the thread's first label
+shared uint s_hi[2][kLines][kThreads];  // ... and of its last label
 
 const uint kNone = 0xFFFFu;  // labels >= D: excluded from the minimum
 
-void main() {
-    int t = int(gl_LocalInvocationID.x);
-    int i = int(gl_WorkGroupID.x);
-    int x, y;
+void line_start(int i, out int x, out int y) {
     if (pc.dy == 0) {
         x = pc.dx > 0 ? 0 : pc.w - 1;
         y = i;
@@ -35,60 +42,91 @@ void main() {
         x = pc.dx > 0 ? j : pc.w - 1 - j;
         y = pc.dy > 0 ? 0 : pc.h - 1;
     }
-    int d0 = 2 * t, d1 = 2 * t + 1;
-    bool own = t < pc.D2;
+}
+
+int line_count() { return pc.dy == 0 ? pc.h : pc.dx == 0 ? pc.w : pc.w + pc.h - 1; }
+
+int line_steps(int i) {  // pixels on scanline i (0 past the last scanline)
+    if (i >= line_count()) return 0;
+    int x, y;
+    line_start(i, x, y);
+    int n = 1 << 30;
+    if (pc.dx > 0) n = min(n, pc.w - x);
+    if (pc.dx < 0) n = min(n, x + 1);
+    if (pc.dy > 0) n = min(n, pc.h - y);
+    if (pc.dy < 0) n = min(n, y + 1);
+    return n;
+}
+
+void main() {
+    int lt = int(gl_LocalInvocationID.x);
+    int t = lt % kThreads, ln = lt / kThreads;
+    int i = int(gl_WorkGroupID.x) * kLines + ln;
+    int steps = 0;  // the workgroup walks its longest scanline; threads of shorter ones idle at the barriers
+    for (int k = 0; k < kLines; ++k) steps = max(steps, line_steps(int(gl_WorkGroupID.x) * kLines + k));
+    int mine = line_steps(i);
+    int x = 0, y = 0;
+    if (mine > 0) line_start(i, x, y);
+    int d_first = 2 * WPT * t;
     uint P1 = uint(pc.p1), P2 = uint(pc.p2);
-    bool first = true;
-    uint mprev = 0u;
-    // x, y are the same for every thread: the loop and its barriers are in uniform control flow
-    while (x >= 0 && y >= 0 && x < pc.w && y < pc.h) {
-        uint p = uint(y * pc.w + x);
-        uint l0 = kNone, l1 = kNone;
-        if (own) {
-            uint cw = cv.v[p * uint(pc.D2) + uint(t)];
-            uint c0 = cw & 0xFFu, c1 = (cw >> 16) & 0xFFu;
-            if (first) {
-                if (d0 < pc.D) l0 = c0;
-                if (d1 < pc.D) l1 = c1;
-            } else {
-                if (d0 < pc.D) {
-                    uint v = Lp[d0];
-                    if (d0 > 0) v = min(v, Lp[d0 - 1] + P1);
-                    if (d0 + 1 < pc.D) v = min(v, Lp[d0 + 1] + P1);
-                    v = min(v, mprev + P2);
-                    l0 = c0 + v - mprev;
+    uint L[2 * WPT];
+    uint mprev = 0u, left = kNone, right = kNone;
+    for (int s = 0; s < steps; ++s) {
+        int b = s & 1;
+        bool act = s < mine;
+        uint lmin = kNone;
+        if (act) {
+            uint p = uint(y * pc.w + x);
+            uint base = p * uint(pc.D2) + uint(WPT * t);
+            uint c[2 * WPT];
+            for (int k = 0; k < WPT; ++k) {
+                uint cw = (WPT * t + k < pc.D2) ? cv.v[base + uint(k)] : 0u;
+                c[2 * k] = cw & 0xFFu;
+                c[2 * k + 1] = (cw >> 16) & 0xFFu;
+            }
+            uint nl[2 * WPT];
+            for (int j = 0; j < 2 * WPT; ++j) {
+                int d = d_first + j;
+                uint l = kNone;
+                if (d < pc.D) {
+                    if (s == 0) {
+                        l = c[j];
+                    } else {
+                        uint v = L[j];
+                        if (d > 0) v = min(v, (j > 0 ? L[j - 1] : left) + P1);
+                        if (d + 1 < pc.D) v = min(v, (j + 1 < 2 * WPT ? L[j + 1] : right) + P1);
+                        v = min(v, mprev + P2);
+                        l = c[j] + v - mprev;
+                    }
                 }
-                if (d1 < pc.D) {
-                    uint v = Lp[d1];
-                    v = min(v, Lp[d1 - 1] + P1);
-                    if (d1 + 1 < pc.D) v = min(v, Lp[d1 + 1] + P1);
-                    v = min(v, mprev + P2);
-                    l1 = c1 + v - mprev;
+                nl[j] = l;
+                lmin = min(lmin, l);
+            }
+            for (int j = 0; j < 2 * WPT; ++j) L[j] = nl[j];
+            for (int k = 0; k < WPT; ++k) {
+                if (WPT * t + k >= pc.D2) break;
+                int d0 = d_first + 2 * k;
+                uint a0 = d0 < pc.D ? L[2 * k] : 0u, a1 = d0 + 1 < pc.D ? L[2 * k + 1] : 0u;
+                if (FIRST == 1) {
+                    sv.v[base + uint(k)] = a0 | (a1 << 16);
+                } else {
+                    uint sw = sv.v[base + uint(k)];
+                    uint s0 = min((sw & 0xFFFFu) + a0, 65535u);
+                    uint s1 = min((sw >> 16) + a1, 65535u);
+                    sv.v[base + uint(k)] = s0 | (s1 << 16);
                 }
             }
         }
-        barrier();  // every thread has read Lp for this pixel
-        if (own) {
-            Lp[d0] = l0;
-            Lp[d1] = l1;
-        }
-        red[t] = min(l0, l1);
-        barrier();
-        for (int s = 64; s > 0; s >>= 1) {
-            if (t < s) red[t] = min(red[t], red[t + s]);
-            barrier();
-        }
-        mprev = red[0];
-        if (own) {
-            uint idx = p * uint(pc.D2) + uint(t);
-            uint sw = sv.v[idx];
-            uint s0 = min((sw & 0xFFFFu) + (d0 < pc.D ? l0 : 0u), 65535u);
-            uint s1 = min((sw >> 16) + (d1 < pc.D ? l1 : 0u), 65535u);
-            sv.v[idx] = s0 | (s1 << 16);
-        }
-        first = false;
+        s_min[b][ln][t] = lmin;
+        s_lo[b][ln][t] = act ? L[0] : kNone;
+        s_hi[b][ln][t] = act ? L[2 * WPT - 1] : kNone;
+        barrier();  // the next pixel's writes go to the other buffer, so one barrier per pixel suffices
+        uint m = kNone;
+        for (int k = 0; k < kThreads; ++k) m = min(m, s_min[b][ln][k]);
+        mprev = m;
+        left = t > 0 ? s_hi[b][ln][t - 1] : kNone;
+        right = t + 1 < kThreads ? s_lo[b][ln][t + 1] : kNone;
         x += pc.dx;
         y += pc.dy;
-        // red[0] is read above before any thread can pass the next iteration's first barrier and overwrite red
     }
 }

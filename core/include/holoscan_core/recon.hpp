@@ -101,7 +101,33 @@ struct ReconOptions {
     int stereo_ba_frames = 60;
     int stereo_ba_points = 300;
     double stereo_ba_max_rate_rad_s = 0.05;
+    // true: mesh.stl and points.step are not written with the reconstruction; write_deferred_export makes them from
+    // mesh.ply and points.ply when they are asked for (same bytes). They repeat those files: on scan 114350 (825
+    // frames) 118 MB and 13 MB of the 316 MB of exports. recon.json lists them under dense.deferred_exports.
+    bool defer_exports = false;
+    // recon.json "processing_profile" (ProcessingProfile::json), when one was applied; empty: none.
+    std::string processing_json;
 };
+
+// CAP-22: the processing profile, sized from the device. The tier follows the total RAM (the MVP configuration's
+// 512 MB / 2400 MB working budgets: light below 2.8 GB, balanced below 4.5 GB, full above). The plane-sweep budget
+// (ReconOptions::mem_budget_bytes) is 1/8 of the total RAM: on the SM-N950F (5377 MB) 672 MB, which keeps 96 depths
+// at 1280x720. It comes from the total, not from the momentary free memory, so a phone reconstructs a scan the same
+// way on every run; only when less than twice the budget is free is it lowered to half the free memory, and
+// memory_limited says so. threads: the workers the pose and dense stages use (worker_count).
+struct ProcessingProfile {
+    std::string name;        // "full", "balanced", "light", or "none" (total RAM unknown: nothing applied)
+    double total_ram_mb = 0;
+    double avail_ram_mb = 0;  // free when the reconstruction started (0: unknown)
+    double budget_mb = 0;     // working-memory budget of the tier
+    double depth_budget_mb = 0;
+    bool memory_limited = false;
+    int threads = 0;
+    std::string json() const;
+};
+ProcessingProfile processing_profile(double total_ram_mb, double avail_ram_mb);
+// Sets opt->mem_budget_bytes (unless already set) and opt->processing_json from processing_profile.
+ProcessingProfile apply_processing_profile(ReconOptions* opt, double total_ram_mb, double avail_ram_mb);
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
 // frac is the progress within the stage (0..1). Called from the reconstructing thread.
@@ -274,5 +300,11 @@ bool write_stl(const std::string& path, const Mesh& m);
 // product. More than max_points points are thinned with a uniform stride. Returns the number of points written,
 // or -1 on an I/O error (0 points writes nothing).
 long write_step_points(const std::string& path, const float* xyz_m, size_t n, size_t max_points = 200000);
+// Points write_step_points writes for n points (its thinning), without writing them.
+size_t step_point_count(size_t n, size_t max_points = 200000);
+// Deferred exports (ReconOptions::defer_exports) of the reconstruction in dir: "stl" writes mesh.stl from mesh.ply,
+// "step" writes points.step from points.ply, the same bytes run_recon writes when it does not defer them (the PLY
+// files hold the same float coordinates, in the same order). Written under a temporary name, then renamed.
+bool write_deferred_export(const std::string& dir, const std::string& kind, std::string* error = nullptr);
 
 }  // namespace holoscan_core

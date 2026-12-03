@@ -6,9 +6,18 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <set>
 
 #include "holoscan_core/crc32.hpp"
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define HOLOSCAN_CORE_MMAP 1
+#endif
 
 namespace holoscan_core {
 
@@ -81,11 +90,45 @@ const std::vector<SensorSample>* CaptureFile::sensor(std::initializer_list<int32
     return nullptr;
 }
 
-bool load_capture_file(const std::string& path, const std::string& camera_id, CaptureFile* out, std::string* error) {
+CaptureBytes::~CaptureBytes() { reset(); }
+
+void CaptureBytes::reset() {
+#if defined(HOLOSCAN_CORE_MMAP)
+    if (mapped_ && p_) munmap(p_, n_);
+#endif
+    heap_.reset();
+    p_ = nullptr;
+    n_ = 0;
+    mapped_ = false;
+}
+
+bool CaptureBytes::open(const std::string& path, std::string* error) {
+    reset();
     auto fail = [&](const std::string& m) {
         if (error) *error = m;
         return false;
     };
+#if defined(HOLOSCAN_CORE_MMAP)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return fail("cannot open " + path);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        ::close(fd);
+        return fail("empty file " + path);
+    }
+    const size_t n = static_cast<size_t>(st.st_size);
+    // read-only, so the mapping does not count against the commit limit; make_writable() opens single pages
+    void* m = mmap(nullptr, n, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m != MAP_FAILED) {
+        ::close(fd);  // the mapping keeps the file
+        madvise(m, n, MADV_SEQUENTIAL);  // the CRC and the tracker read it front to back
+        p_ = static_cast<uint8_t*>(m);
+        n_ = n;
+        mapped_ = true;
+        return true;
+    }
+    ::close(fd);
+#endif
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return fail("cannot open " + path);
     // 64-bit size: long is 32 bits on Windows, and a 60 s 1440x1080 stereo scan is 2.8 GB
@@ -102,10 +145,41 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
         std::fclose(f);
         return fail("empty file " + path);
     }
-    out->bytes.resize(static_cast<size_t>(sz));
-    const size_t got = std::fread(out->bytes.data(), 1, out->bytes.size(), f);
+    heap_.reset(new (std::nothrow) uint8_t[static_cast<size_t>(sz)]);  // not zero-filled: fread overwrites it
+    if (!heap_) {
+        std::fclose(f);
+        return fail("out of memory reading " + path);
+    }
+    const size_t got = std::fread(heap_.get(), 1, static_cast<size_t>(sz), f);
     std::fclose(f);
-    if (got != out->bytes.size()) return fail("short read " + path);
+    if (got != static_cast<size_t>(sz)) {
+        heap_.reset();
+        return fail("short read " + path);
+    }
+    p_ = heap_.get();
+    n_ = static_cast<size_t>(sz);
+    return true;
+}
+
+bool CaptureBytes::make_writable(const uint8_t* p, size_t len) {
+    if (!p_ || p < p_ || p + len > p_ + n_) return false;
+#if defined(HOLOSCAN_CORE_MMAP)
+    if (mapped_ && len) {
+        const uintptr_t pg = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+        const uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~(pg - 1);
+        const uintptr_t e = reinterpret_cast<uintptr_t>(p) + len;
+        return mprotect(reinterpret_cast<void*>(a), e - a, PROT_READ | PROT_WRITE) == 0;
+    }
+#endif
+    return true;
+}
+
+bool load_capture_file(const std::string& path, const std::string& camera_id, CaptureFile* out, std::string* error) {
+    auto fail = [&](const std::string& m) {
+        if (error) *error = m;
+        return false;
+    };
+    if (!out->bytes.open(path, error)) return false;
     const uint8_t* b = out->bytes.data();
     const size_t n = out->bytes.size();
     if (n < 16 + 29 || std::memcmp(b, kMagic, 8) != 0 || std::memcmp(b + n - 8, kMagic, 8) != 0)

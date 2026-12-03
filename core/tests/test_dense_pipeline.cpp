@@ -218,6 +218,30 @@ int main(int argc, char** argv) {
     CHECK(kf_o >= 8);              // enough keyframes for the +-2 window to slide
     CHECK(acc_o > 0 && cpu_o > 0);  // both sweep paths ran
     CHECK(over == ser);
+    // 3. deferred exports: mesh.stl and points.step made later from mesh.ply / points.ply are the eager bytes
+    {
+        const std::filesystem::path eager = base / ("dense_pipeline_" + tag + "_overlap");
+        const std::filesystem::path later = base / ("dense_pipeline_" + tag + "_deferred");
+        std::error_code ec;
+        std::filesystem::remove_all(later, ec);
+        std::filesystem::create_directories(later, ec);
+        for (const char* n : {"mesh.ply", "points.ply"})
+            std::filesystem::copy_file(eager / n, later / n, std::filesystem::copy_options::overwrite_existing, ec);
+        std::string e1, e2, e3;
+        const bool ok_stl = write_deferred_export(later.string(), "stl", &e1);
+        const bool ok_step = write_deferred_export(later.string(), "step", &e2);
+        const bool bad_kind = write_deferred_export(later.string(), "obj", &e3);
+        const std::string a = read_file(eager / "mesh.stl"), b = read_file(later / "mesh.stl");
+        const std::string c = read_file(eager / "points.step"), d = read_file(later / "points.step");
+        std::printf("  deferred exports: mesh.stl %zu / %zu bytes %s, points.step %zu / %zu bytes %s%s%s\n", a.size(),
+                    b.size(), !a.empty() && a == b ? "identical" : "DIFFERENT", c.size(), d.size(),
+                    !c.empty() && c == d ? "identical" : "DIFFERENT", e1.empty() ? "" : (" " + e1).c_str(),
+                    e2.empty() ? "" : (" " + e2).c_str());
+        CHECK(ok_stl && ok_step && !bad_kind);
+        CHECK(!a.empty() && a == b);
+        CHECK(!c.empty() && c == d);
+        CHECK(!std::filesystem::exists(later / "mesh.stl.part") && !std::filesystem::exists(later / "points.step.part"));
+    }
     if (!digest.empty() && !over.empty()) {
         std::ofstream f(base / ("dense_pipeline_" + digest + ".bin"), std::ios::binary);
         f.write(over.data(), static_cast<std::streamsize>(over.size()));

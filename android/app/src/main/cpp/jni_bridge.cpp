@@ -167,11 +167,13 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
 
 // On-device reconstruction (holoscan_core::run_recon): poses, dense depth, TSDF mesh, exports into out_dir.
 // options JSON: {"camera", "accel", "num_depths", "dense", "vi_outer", "max_features", "mem_budget_mb",
+// "total_mem_mb" and "avail_mem_mb" (device RAM: the processing profile, holoscan_core::processing_profile),
 // "depth_backend": "auto" (default: Vulkan when its self-test here passed parity on a real GPU, see
 // vk_sweep_auto_ok, else CPU) | "vulkan" (forced, software devices included) | "cpu",
 // "marker": "off" (default here) | "4x4_50" | "5x5_100", "marker_size_mm" (60), "marker_ids" ([] = any),
-// "marker_apply" (true: metric scale from the marker when one is found)}. Outputs: trajectory.tum, recon.json,
-// mesh.ply, mesh.glb, mesh.stl, points.ply, points.step.
+// "marker_apply" (true: metric scale from the marker when one is found), "defer_exports" (true: mesh.stl and
+// points.step are left for writeDeferredExport)}. Outputs: trajectory.tum, recon.json, mesh.ply, mesh.glb, mesh.stl,
+// points.ply, points.step.
 // profile JSON: rig profile or "".
 // listener: onProgress(String stage, double fraction) and onLog(String line), called on this (the caller's)
 // thread only; blocking in onProgress pauses the pipeline (thermal guard). Returns recon.json, or
@@ -196,6 +198,7 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
     }
     const std::string oj = str(env, options_json);
     std::string backend = "auto";
+    double total_mb = 0, avail_mb = 0;
     if (!oj.empty()) {
         const Json o = Json::parse(oj, &perr);
         if (!perr.empty()) return fail("options JSON: " + perr);
@@ -213,7 +216,12 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
             for (size_t i = 0; i < o["marker_ids"].size(); ++i)
                 opt.marker_ids.push_back(static_cast<int>(o["marker_ids"][i].num()));
         if (o.has("marker_apply")) opt.marker_apply = o["marker_apply"].boolean(true);
+        if (o.has("defer_exports")) opt.defer_exports = o["defer_exports"].boolean(false);
+        total_mb = o["total_mem_mb"].num(0);
+        avail_mb = o["avail_mem_mb"].num(0);
     }
+    // CAP-22: the processing profile from the device RAM (an explicit mem_budget_mb wins)
+    if (total_mb > 0) holoscan_core::apply_processing_profile(&opt, total_mb, avail_mb);
     if (!opt.marker_dict.empty()) {
         holoscan_core::MarkerDict md;
         if (!holoscan_core::parse_marker_dict(opt.marker_dict, &md)) return fail("marker: off, 4x4_50 or 5x5_100");
@@ -272,6 +280,15 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
 }
 
 JNI(void, cancelRecon)(JNIEnv*, jclass) { g_recon_cancel = true; }
+
+// A deferred export of a finished reconstruction (holoscan_core::write_deferred_export): kind "stl" (mesh.stl from
+// mesh.ply) or "step" (points.step from points.ply). Returns "" on success, else the error.
+JNI(jstring, writeDeferredExport)(JNIEnv* env, jclass, jstring dir, jstring kind) {
+    std::string err;
+    if (holoscan_core::write_deferred_export(str(env, dir), str(env, kind), &err)) err.clear();
+    else if (err.empty()) err = "deferred export failed";
+    return env->NewStringUTF(err.c_str());
+}
 
 // CPU vs Vulkan plane sweep on a synthetic scene (vk_sweep_selftest JSON); {"available":false,...} without Vulkan.
 JNI(jstring, vkSweepSelftest)(JNIEnv* env, jclass, jint width, jint height, jint depths) {
