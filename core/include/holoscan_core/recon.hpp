@@ -184,10 +184,11 @@ bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
 bool prepare_stereo(CaptureFile* cap, ReconOptions* opt, std::string* json, std::string* error,
                     const ReconLog& log = nullptr);
 
-// Flash interleave preparation: when the capture holds both lit (kFlagTorch) and unlit frames, moves the lit ones
+// Flash interleave preparation: when session.json says controls.flash.mode "interleave" (only then: a torch toggled
+// mid-scan also mixes lit and unlit frames) and the capture holds lit (kFlagTorch) and unlit frames, moves the lit ones
 // from cap->frames to cap->lit_frames and the frame after each to cap->spill_frames (the LED switches mid-readout, so
 // its top rows are lit), so the pose and dense stages see one lighting. Returns false and leaves *json
-// empty for a capture that is not interleaved (no lit frame, or every frame lit as in a continuous-torch scan).
+// empty for any other capture. The frame flags only feed a consistency report (period_matches, irregular_gaps).
 bool prepare_flash(CaptureFile* cap, std::string* json, const ReconLog& log = nullptr);
 
 // Stereo scale stage: on synchronous, sharp pairs, each reconstructed point is searched along the tele's epipolar
