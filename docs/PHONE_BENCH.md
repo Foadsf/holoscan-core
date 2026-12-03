@@ -9,7 +9,9 @@ python -m holoscan_core.phone_bench table results-phone/sm-n950f/bench_*.json
 
 ## Truth
 
-- **The board.** It is flat, and its corners lie on a 20 mm grid. The print size is not yet measured: printers rescale (android-instruments measured 0.947 on one print), and this sheet read about 0.9 % longer in y than in x on scan 123348. `--square-mm` and `--square-mm-y` take the measured sizes once they exist ([capture protocol](#repeat-scans)). Until then, every absolute size below carries the print's unknown scale, which is common to all scans and configurations. Comparisons between configurations and the spread across scans do not depend on it.
+- **The board.** It is flat, and its corners lie on a 20 mm grid along x (the 10-square axis, `--square-mm`) and y (the 8-square axis, `--square-mm-y`). Printers rescale: android-instruments measured 0.947 of nominal on one print. Measure the rectangle of the four outermost inner corners: 8 squares along x (nominal 160 mm) and 6 along y (nominal 120 mm).
+- **The stcal sheet** (every stored scan below) measured 160 mm on both x sides, at ruler resolution. So x is 20.0 mm per square, ±0.5 %. Its y sides were not measured, so y-axis lengths have no ruler truth. Its x/y difference (about 0.9 % on scan 123348) is image-derived, not measured. Only `edge_scale_error_x_pct` is scored against truth. The y and combined edge scales are reported without truth.
+- **The repeat-scan sheet** (`make_board("10x8", 20, 14, "5x5_100")` on A4 landscape) measured 160.0–160.5 mm by 120.0–120.5 mm. Score it against 20.0 mm squares with +0 / +0.4 % uncertainty: a scale error under 0.4 % is within sheet truth.
 - **No lens model in the truth.** Every board metric uses the reconstruction's own path, intrinsics and readout, and the board's geometry. A focal-length error in a profile cannot move the truth and the result together.
 
 ## Metrics
@@ -39,13 +41,21 @@ The synthetic test (`python/tests/test_phone_bench.py`) renders the board along 
 
 Corners passing the 2 px check: stcal4 17 (main), 55 (long-tracks); stcal5 62. On stcal5, --long-tracks verified 0 of 189 frame pairs and merged nothing, and its trajectory is byte-identical to main's, so it has no row of its own (its dense stage was not re-run).
 
+Edge scale along x, the only axis with ruler truth (20.0 mm ±0.5 %):
+
+| scan | config | x edge scale % | y edge scale % (no truth) |
+|---|---|---|---|
+| stcal4 | main | +0.69 | −1.77 |
+| stcal4 | long-tracks | −0.34 (within sheet truth) | −2.04 |
+| stcal5 | main | −2.56 | −2.18 |
+
 What the table shows:
 
 - **The pose drift.** On stcal4 the board's corners agree within 2 px inside each stretch where the board is in view (frames 0–399, 500–999, 1100–1399), but between stretches they disagree by 10 to 36 px. That disagreement is why few corners pass and the mesh is layered.
 - **Long tracks remove most of the drift between the later stretches.** Corners, corner RMS and the mesh-to-board distance all improve.
 - **stcal5 keeps the board in view throughout.** Every 100-frame segment sees all 63 corners, and 62 pass the 2 px check, so there is no gap for long tracks to close. Its per-segment scale still ranges from −4.1 to +1.2 % (SD 1.35 %): the path's scale changes along a scan even without drift between stretches.
-- **The scale gets worse with long tracks.** Neither the edge scale nor the path scale improves, so `--long-tracks` stays off by default until repeat scans with a measured print show which scale is right.
+- **The scale evidence is mixed.** With long tracks, the x edge scale, the only one with ruler truth, moves from +0.69 to −0.34 %, which is within sheet truth. The y edge scale, which has no truth, moves from −1.77 to −2.04 %. The path scale against PnP moves from −1.03 to −4.51 %. That truth depends on the profile's fx at the scan's focus. One scan cannot settle this, so `--long-tracks` stays off by default until the repeat scans on the measured sheet do.
 
 ## Repeat scans
 
-The stored board scans differ in stream, distance and motion, so none of them are repeats of each other, and the spread across them is not a precision measurement. The capture protocol for five repeat scans of one fixed scene (the sheet measured with a ruler, plus two caliper-measured objects) has been handed to the coordinator. Within a scan, `board_segments.sd_pct` measures how the path's scale changes along the scan.
+The stored board scans differ in stream, distance and motion, so none of them are repeats of each other, and the spread across them is not a precision measurement. The capture protocol for five repeat scans of one fixed scene (on the new, ruler-measured sheet, plus two caliper-measured objects) has been handed to the coordinator. Within a scan, `board_segments.sd_pct` measures how the path's scale changes along the scan.
