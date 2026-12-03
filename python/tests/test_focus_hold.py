@@ -35,6 +35,18 @@ def test_hold_rule_follows_focus_distance_calibration():
     assert twin_app.focus_controls("SM-N950F", "0", 3.6, 2)["hold_rule"] == "distance"
 
 
+def test_stereo_bridge_focus_is_unverified():
+    # mirrors ScanRunner.focus() on a wide | tele stream: the bridge echoes the request, so nothing shows the hold
+    f = twin_app.focus_controls("SM-N950F", "2", 3.6, stereo_bridge=True)
+    assert f["mode"] == "unverified" and f["held"] is False and f["reported_mode"] == "manual"
+    assert "without applying them" in f["note"] and f["diopters"] == 3.6
+    # the same request on a mono stream is held, with no note
+    m = twin_app.focus_controls("SM-N950F", "2", 3.6)
+    assert m["mode"] == "manual" and m["held"] is True and "note" not in m
+    far = twin_app.focus_controls("SM-N950F", "0", 6.0, stereo_bridge=True)["calibration"]["warning"]
+    assert far.startswith("focus near at 6.00 D")
+
+
 def test_no_calibration_block_without_a_profile_focus(tmp_path):
     # negative controls: a camera the profile lacks, a model with no profile, a profile without focus_diopters
     assert "calibration" not in twin_app.focus_controls("SM-N950F", "2", 6.0)

@@ -1071,8 +1071,15 @@ html.demo #toast-container{top:34px}
     if (ok && fr && bl !== null && bl / fr > 0.15) { tips.push("Many pictures were blurry. Next time move more slowly."); }
     if (ok && st.passed === false) { tips.push("The phone was not steady at the start. Hold still until recording begins."); }
     var err = Array.isArray(r.errors) && r.errors.length ? r.errors[0] : (r.error || "");
+    /* capture_mode (ScanRunner): which cameras recorded and why; the reason stays visible so a mono fallback is not silent */
+    var cm = r.capture_mode || null, cmTxt = "";
+    if (cm && cm.mode) {
+      cmTxt = (cm.mode === "stereo" ? "Wide + tele stereo (camera " : "One camera (camera ") + esc(String(cm.camera_id)) + ")" +
+        (cm.reason ? ": " + esc(String(cm.reason)) : "");
+    }
     var h = "<h2>" + (ok ? "Scan complete" : "Scan did not finish") + "</h2>" +
       '<div class="rc-sub">' + (fr === null ? "" : fr + " frames") + (bl ? " · " + bl + " blurry" : "") + "</div>" +
+      (cmTxt ? '<div class="rc-sub" id="rc-mode">' + cmTxt + "</div>" : "") +
       tips.map(function (t) { return '<div class="rc-tip">' + esc(t) + "</div>"; }).join("") +
       (!ok && err ? '<div class="rc-err">' + esc(typeof err === "string" ? err : JSON.stringify(err)) + "</div>" : "") +
       '<div class="rc-prog hide" id="rc-prog"><div class="progress-track"><div class="progress-fill" id="rc-fill"></div></div></div>' +
@@ -2125,9 +2132,10 @@ html.demo #toast-container{top:34px}
       schema: "holoscan_core.report/1", status: "ok", action: action, run_id: "DEMO-0001", demo: true, errors: [],
       frames: frames, dropped_frames: 1, blurry_frames: demoSim.blurry, steady: { passed: true, waited_ms: 1500, gyro: true, norm_rad_s: 0.031 },
       session: { controls: { ae_lock: true, af_lock: true, awb_lock: false, ois: "OFF", noise_reduction: "OFF", edge: "OFF", exposure_ns: 8300000, iso: 400 }, width: 1920, height: 1080, thermal_status: 1 },
-      device: demoDevice(), mcap: "/sdcard/Android/data/demo/files/scan_DEMO-0001.mcap"
+      device: demoDevice(), mcap: "/sdcard/Android/data/demo/files/scan_DEMO-0001.mcap",
+      capture_mode: { mode: "mono", requested: "auto", camera_id: "0", reason: "DEMO: no stereo calibration for this phone" }
     };
-    if (action === "device_report") { delete r.session; delete r.mcap; delete r.frames; delete r.dropped_frames; delete r.blurry_frames; delete r.steady; }
+    if (action === "device_report") { delete r.session; delete r.mcap; delete r.frames; delete r.dropped_frames; delete r.blurry_frames; delete r.steady; delete r.capture_mode; }
     return r;
   }
   var DEMO_RIG = { name: "demo-rig", description: "DEMO rig profile", cameras: { "0": { width: 1920, height: 1080, fx: 1432.1, fy: 1431.7, cx: 960.2, cy: 540.9, dist: [0.151, -0.391, 0.0006, 0.0003, 0], dist_order: "OpenCV [k1, k2, p1, p2, k3]", rolling_shutter_ms: 14.2, R_dc: [[0.9998, -0.0123, 0.0151], [0.0124, 0.9999, -0.0042], [-0.0151, 0.0044, 0.9999]], t_d_ms: 2.18, gyro_noise: 0.00017 } } };

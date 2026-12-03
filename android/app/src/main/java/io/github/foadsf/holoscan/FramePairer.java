@@ -108,10 +108,65 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         return offered;
     }
 
+    /** Frames whose luma row 0 is checked for the stereo pair header (the first ones of the session). */
+    static final int STEREO_CHECK_FRAMES = 8;
+    private volatile int stereoChecked, stereoHeaders;
+
+    /** Frames checked for the stereo pair header so far (at most STEREO_CHECK_FRAMES), and how many carried one. */
+    int stereoChecked() {
+        return stereoChecked;
+    }
+
+    int stereoHeaders() {
+        return stereoHeaders;
+    }
+
+    /** At least 3 of the checked frames carry a valid wide | tele pair header that fits this stream. */
+    boolean stereoStream() {
+        return stereoHeaders >= 3 && 2 * stereoHeaders >= stereoChecked;
+    }
+
+    /**
+     * True once a frame carried the stereo pair header: the stream comes from the wide | tele bridge, whose capture
+     * results echo the requested focus and AF mode without applying them, so a held focus cannot be confirmed.
+     */
+    boolean focusUnverified() {
+        return stereoHeaders > 0;
+    }
+
+    // android-instruments' stereo shim header (core/src/stereo.cpp decode_stereo_header): "ISTR", version 1, ...,
+    // half width / height at bytes 56 / 58, FNV-1a of bytes 0-59 at byte 60; little-endian
+    private static final int STEREO_MAGIC = 0x52545349, STEREO_VERSION = 1, STEREO_HEADER_BYTES = 64;
+
+    /** True when the first 64 luma bytes of row 0 hold a valid stereo pair header whose halves fit width x height. */
+    static boolean stereoHeader(java.nio.ByteBuffer buf, int pixelStride, int width, int height) {
+        if (buf == null || (long) (STEREO_HEADER_BYTES - 1) * pixelStride >= buf.capacity()) return false;
+        byte[] b = new byte[STEREO_HEADER_BYTES];
+        for (int i = 0; i < b.length; i++) b[i] = buf.get(i * pixelStride);
+        int hash = 0x811C9DC5;
+        for (int i = 0; i < 60; i++) hash = (hash ^ (b[i] & 0xff)) * 0x01000193;
+        int halfW = u16(b, 56), halfH = u16(b, 58);
+        return u32(b, 0) == STEREO_MAGIC && u32(b, 4) == STEREO_VERSION && u32(b, 60) == hash
+                && halfW > 0 && halfH > 0 && 2 * halfW <= width && halfH <= height;
+    }
+
+    private static int u16(byte[] b, int o) {
+        return (b[o] & 0xff) | (b[o + 1] & 0xff) << 8;
+    }
+
+    private static int u32(byte[] b, int o) {
+        return u16(b, o) | u16(b, o + 2) << 16;
+    }
+
     @Override
     public synchronized void onImageAvailable(ImageReader reader) {
         Image img;
         while ((img = reader.acquireNextImage()) != null) {
+            if (stereoChecked < STEREO_CHECK_FRAMES) {
+                Image.Plane y = img.getPlanes()[0];
+                if (stereoHeader(y.getBuffer(), y.getPixelStride(), width, height)) stereoHeaders++;
+                stereoChecked++;
+            }
             long ts = img.getTimestamp();
             if (timestampSource == 0) {
                 // arrival - stamp = true offset + delivery latency; the minimum is the tightest bound
@@ -293,7 +348,9 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
         float bp = blurPx(h.gyroNormRadS, h.exposureNs);
         if (!Float.isNaN(bp) && bp > BLUR_PX_LIMIT) blurryFrames++;
         if (oisCapable) ois(h, r);
-        h.flags |= flags(r);
+        // the wide | tele stereo bridge echoes the requested AF mode and focus without applying them, so "focus
+        // cannot move" is not known on its frames: bit 2 stays clear (docs/FORMAT.md)
+        h.flags = FocusHold.frameFlags(h.flags | flags(r), focusUnverified());
         return h;
     }
 

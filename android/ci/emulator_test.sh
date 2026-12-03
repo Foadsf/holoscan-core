@@ -81,7 +81,7 @@ if [ "$API" -ge 24 ]; then
   check "$OUT/report_sc$API.json" 'set(("passed", "gyro", "waited_ms")) <= set(d["steady"]) and "ok" in d["camera_configure"]'
   check "$OUT/report_sc$API.json" 'd["blurry_frames"] >= 0 and "lens_distortion" in list(d["device"]["cameras"].values())[0]'
   # held focus (docs/FORMAT.md): every camera reports how focus was held, and a scan report carries warnings
-  check "$OUT/report_sc$API.json" 'd["session"]["controls"]["focus"]["mode"] in ("manual", "manual_requested_not_seen", "af_locked", "af_unlocked", "fixed") and isinstance(d["warnings"], list)'
+  check "$OUT/report_sc$API.json" 'd["session"]["controls"]["focus"]["mode"] in ("manual", "manual_requested_not_seen", "af_locked", "af_unlocked", "fixed", "unverified") and isinstance(d["warnings"], list)'
   # UNKNOWN camera clocks must carry the offset the host needs to align frames with the IMU
   check "$OUT/report_sc$API.json" 'list(d["device"]["cameras"].values())[0]["timestamp_source"] == "REALTIME" or "camera_clock_offset_ns" in d["session"]'
   # The report names the capture's path. On recent images the shell user may not read Android/data, so fall back

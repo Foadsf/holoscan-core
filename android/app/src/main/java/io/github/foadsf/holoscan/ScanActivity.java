@@ -220,9 +220,12 @@ public class ScanActivity extends Activity {
 
     private static String summary(JSONObject rep) {
         if (!rep.has("frames")) return "";
+        JSONObject cm = rep.optJSONObject("capture_mode");
+        String mode = cm == null ? "" : "\n" + ("stereo".equals(cm.optString("mode")) ? "wide + tele stereo" : "one camera")
+                + " (camera " + cm.optString("camera_id") + "): " + cm.optString("reason");
         return String.format(Locale.US, "\nframes %d, dropped %d, blurry %d, steady %s", rep.optInt("frames"),
                 rep.optInt("dropped_frames"), rep.optInt("blurry_frames"),
-                rep.optJSONObject("steady") == null ? "-" : rep.optJSONObject("steady").optBoolean("passed") ? "yes" : "no");
+                rep.optJSONObject("steady") == null ? "-" : rep.optJSONObject("steady").optBoolean("passed") ? "yes" : "no") + mode;
     }
 
     /** Preview buffer sized to the YUV stream the scan will pick, so the HAL sees one consistent size pair. */

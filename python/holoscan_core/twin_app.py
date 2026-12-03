@@ -11,6 +11,9 @@ its CPU ray tracer costs ~3 s per frame per core at that size (see docs/SPEC_DEV
 independent, so they render in worker processes (`render_workers`, 0 = all cores but two; output is identical
 to serial rendering because each frame's noise is seeded by its index).
 
+Without ``camera`` the app first tries the wide | tele stereo stream (report field ``capture_mode``); the twin has no
+stereo shim, so it records camera 0 and reports the reason the app would give (``capture_mode()``).
+
 writes ``files/scan_<run>.mcap`` and ``files/report_<run>.json`` (schema holoscan_core.report/1). The frames and IMU
 come from sim3d's physics: a handheld helical orbit with tremor, a rolling-shutter ray-traced camera, CMOS
 noise and an IMU with bias, noise, misalignment and quantisation. Like the SM-N950F, the frame headers carry
@@ -74,11 +77,47 @@ def scan_params(ex: dict[str, Any]) -> dict[str, Any]:
     h = _clamp(ex.get("height"), 48, 1080, 240) // 2 * 2
     return {"duration_s": _clamp(ex.get("duration_ms"), 1000, 30000, 6000) / 1000.0, "width": w, "height": h,
             "fps": _clamp(ex.get("fps"), 2, 30, 30), "camera": str(ex.get("camera", "0")),
+            "camera_requested": ex.get("camera") is not None,
             # period of one full orbit: a handheld scan circles the object in ~20 s, the scan covers part of it
             "orbit_s": _clamp(ex.get("orbit_ms"), 2000, 120000, 20000) / 1000.0,
             "t_d_s": _clamp(ex.get("t_d_us"), -20000, 20000, 3000) * 1e-6, "seed": _clamp(ex.get("seed"), 0, 2**31, 7),
             "scene": str(ex.get("scene", "calibration_stage")), "rolling_shutter_s": 0.024, "exposure_s": 0.004,
             "imu_rate_hz": 400.0, "render_workers": _clamp(ex.get("render_workers"), 0, 64, 0)}
+
+
+STEREO_CHECK_FRAMES = 8  # app: FramePairer.STEREO_CHECK_FRAMES
+PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
+
+
+def capture_mode(model: str, camera_ids: list[str], p: dict[str, Any],
+                 profiles: Path = PROFILES_DIR) -> dict[str, Any]:
+    """The report's ``capture_mode`` as the app's ScanRunner.openStereo decides it. A default scan (no ``camera``
+    extra) tries the wide | tele stereo stream when a ``<model>-stereo`` profile ships; the twin renders no stereo
+    pair header (it has no android-instruments shim), so its scans always fall back to one camera, with the reason
+    the app would give."""
+    m: dict[str, Any] = {"requested": "camera" if p.get("camera_requested") else "auto"}
+    reason = f"camera {p['camera']} requested"
+    if not p.get("camera_requested"):
+        name = re.sub(r"[^a-z0-9._-]", "_", f"{model}-stereo".lower())
+        path = profiles / f"{name}.json"
+        cams = json.loads(path.read_text(encoding="utf-8")).get("cameras", {}) if path.is_file() else None
+        wide = next(((k[:-5], c) for k, c in (cams or {}).items() if k.endswith(".wide") and isinstance(c, dict)), None)
+        if cams is None:
+            reason = f"no stereo calibration for {model} (no bundled {model.lower()}-stereo profile)"
+        elif wide is None or not wide[1].get("width") or not wide[1].get("height"):
+            reason = f"the {model}-stereo profile has no <camera>.wide entry with a size"
+        else:
+            sid, c = wide
+            m["stereo_probe"] = {"camera": sid, "size": f"{2 * int(c['width'])}x{int(c['height'])}"}
+            if sid not in camera_ids:
+                reason = f"no camera {sid} for the wide | tele stream"
+            else:
+                m["stereo_probe"].update({"checked_frames": STEREO_CHECK_FRAMES, "header_frames": 0, "waited_ms": 0})
+                reason = (f"camera {sid} gave 0 of {STEREO_CHECK_FRAMES} frames with a wide | tele pair header "
+                          "(needs root and android-instruments' camera shim in stereo mode)")
+    m.update({"camera_id": p["camera"], "reason": reason, "mode": "mono", "header_frames": 0,
+              "checked_frames": STEREO_CHECK_FRAMES})
+    return m
 
 
 def build_sim(p: dict[str, Any]):
@@ -154,12 +193,19 @@ def focus_hold_rule(calibration: Any) -> str:
 
 
 def focus_controls(model: str | None, camera: str, diopters: float, calibration: Any = None,
-                   profiles_dir: Path = PROFILES_DIR) -> dict[str, Any]:
+                   profiles_dir: Path = PROFILES_DIR, stereo_bridge: bool = False) -> dict[str, Any]:
     """controls.focus of session.json as the app's ScanRunner.focus(): focus held manually at ``diopters`` (judged by
     ``focus_hold_rule(calibration)``), and how far that is from the focus the bundled profile's intrinsics were
-    measured at (``cameras.<id>.focus_diopters``)."""
-    f: dict[str, Any] = {"mode": "manual", "held": True, "af_diopters": round(diopters, 4),
-                         "diopters": round(diopters, 4), "hold_rule": focus_hold_rule(calibration)}
+    measured at (``cameras.<id>.focus_diopters``). ``stereo_bridge``: the stream is the wide | tele stereo bridge,
+    which echoes the requested focus and AF mode without applying them, so the hold is unverified (the twin itself
+    always records mono)."""
+    f: dict[str, Any] = {"mode": "unverified" if stereo_bridge else "manual", "held": not stereo_bridge,
+                         "af_diopters": round(diopters, 4), "diopters": round(diopters, 4),
+                         "hold_rule": focus_hold_rule(calibration)}
+    if stereo_bridge:
+        f["reported_mode"] = "manual"
+        f["note"] = ("the wide | tele stereo bridge reports the requested focus and AF mode back without applying "
+                     "them: whether focus held is not known")
 
     def path(name: str) -> Path:
         return profiles_dir / (re.sub(r"[^a-z0-9._-]", "_", name.lower()) + ".json")
@@ -173,7 +219,7 @@ def focus_controls(model: str | None, camera: str, diopters: float, calibration:
     k: dict[str, Any] = {"profile": name.lower(), "focus_diopters": cal,
                          "delta_diopters": round(diopters - cal, 3)}
     if abs(diopters - cal) > FOCUS_WARN_DIOPTERS:
-        k["warning"] = (f"focus held at {diopters:.2f} D but the {name.lower()} intrinsics were measured at "
+        k["warning"] = (f"focus {'near' if stereo_bridge else 'held'} at {diopters:.2f} D but the {name.lower()} intrinsics were measured at "
                         f"{cal:.2f} D: the focal length may differ from the profile")
     f["calibration"] = k
     return f
@@ -428,9 +474,8 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         import os
         import shutil
         import subprocess
-        from pathlib import Path
 
-        src = posixpath.join(self.files_dir, f"scan_{source}.mcap")
+        src =posixpath.join(self.files_dir, f"scan_{source}.mcap")
         host_src = Path(self.device.vfs.host(src))
         if not host_src.is_file():
             self.report(run_id, {"action": "reconstruct", "status": "error", "source_run": source,
@@ -525,6 +570,8 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                                         "threshold_rad_s": STEADY_THRESHOLD_RAD_S, "hold_ms": STEADY_HOLD_MS,
                                         "norm_rad_s": gyro_mean},
                              "camera_configure": f"{p['width']}x{p['height']} ok",
+                             "capture_mode": capture_mode(str(dev.get("model") or ""),
+                                                          [str(c) for c in self.device.camera_ids()], p),
                              "blurry_frames": blurry, "blur_px_limit": BLUR_PX_LIMIT,
                              "camera_clock_offset_ns_final": session.get("camera_clock_offset_ns"),
                              "duration_ms": int(p["duration_s"] * 1000), "warnings": warnings, "errors": [],
