@@ -156,6 +156,36 @@ def test_stereo_depth_truth_measures_a_depth_bias(scan, tmp_path, capsys, bias):
     assert abs(out["depth_scale_error_pct"] - 100 * (bias - 1)) < 0.3, out["depth_scale_error_pct"]
 
 
+@pytest.mark.parametrize("bias", [1.03, 1.0])
+def test_dense_depth_truth_measures_bias_and_coverage(scan, tmp_path, capsys, bias):
+    """dense_depth_truth reads dumped keyframe maps (undistorted pinhole grid) and recovers a known depth scale and
+    the share of board pixels with a depth (every other column emptied: 50 %); bias 1.0 is the negative control."""
+    from holoscan_core import dense_depth_truth
+    path, _ = scan
+    poses = board_poses(20, np.random.default_rng(3))
+    K, _ = stereo.K_of(WIDE_H)
+    u, v = np.meshgrid(np.arange(HALF, dtype=np.float64), np.arange(H, dtype=np.float64))
+    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)], -1)
+    dd = tmp_path / "depth"
+    dd.mkdir()
+    index = []
+    for i in range(4, 20):
+        R, t = poses[i]
+        z = bias * (R[:, 2] @ t) / (rays @ R[:, 2])
+        z[:, 1::2] = 0.0
+        z.astype("<f4").tofile(dd / f"depth_{i}.f32")
+        index.append({"frame": i, "width": HALF, "height": H, "tele_views": 1, "file": f"depth_{i}.f32"})
+    (dd / "depth_maps.json").write_text(json.dumps(index))
+    prof = tmp_path / "p.json"
+    prof.write_text(json.dumps({"cameras": {"2.wide": dict(WIDE_H, width=HALF, height=H)}}))
+    assert dense_depth_truth.main([str(path), str(dd), "--profile", str(prof), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["maps_with_board"] >= 12
+    assert abs(out["depth_scale_error_pct"] - 100 * (bias - 1)) < 0.05, out["depth_scale_error_pct"]
+    assert abs(out["coverage"] - 0.5) < 0.01, out["coverage"]
+    assert out["within_1pct"] > 0.99 if bias == 1.0 else out["within_1pct"] < 0.01
+
+
 def test_header_roundtrip_and_rejection():
     h = header(7, 123_456_789_000, 55_000)
     b = h.encode()

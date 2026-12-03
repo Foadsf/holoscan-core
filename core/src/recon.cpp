@@ -1143,6 +1143,39 @@ bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
 }
 
 // ------------------------------------------------------------------------------------------------ dense
+void tele_sweep_view(const StereoRig& rig, double wide_fx, const uint8_t* tele, int w, int h, int stride,
+                     const std::vector<double>& R_wide, const std::vector<double>& C_wide, DenseView* out) {
+    const double s = wide_fx / rig.tele.fx;
+    const int ow = std::max(8, static_cast<int>(std::lround(w * s))), oh = std::max(8, static_cast<int>(std::lround(h * s)));
+    RowPoseView& v = out->v;
+    v = RowPoseView();
+    v.width = ow;
+    v.height = oh;
+    v.fx = rig.tele.fx * s;
+    v.fy = rig.tele.fy * s;
+    v.cx = rig.tele.cx * s;
+    v.cy = rig.tele.cy * s;
+    out->img = resample_pinhole(rig.tele, tele, w, h, stride, v.fx, v.fy, v.cx, v.cy, ow, oh);
+    const M3 Rt = transpose(rig.R);  // wide-from-tele rotation
+    const V3 off = Rt * rig.t;       // the tele centre in the wide frame is -off
+    out->R.resize(9 * static_cast<size_t>(oh));
+    out->C.resize(3 * static_cast<size_t>(oh));
+    for (int r = 0; r < oh; ++r) {
+        // the tele row this output row samples (on the optical axis), read when the wide reads the same row
+        const int rt = std::min(std::max(static_cast<int>(std::lround(rig.tele.cy + (r - v.cy) / v.fy * rig.tele.fy)), 0), h - 1);
+        M3 Rr;
+        std::copy(R_wide.begin() + 9 * rt, R_wide.begin() + 9 * rt + 9, Rr.begin());
+        const M3 Rc = Rr * Rt;
+        const V3 c = v3(C_wide[3 * rt], C_wide[3 * rt + 1], C_wide[3 * rt + 2]) - Rr * off;
+        std::copy(Rc.begin(), Rc.end(), out->R.begin() + 9 * r);
+        for (int k = 0; k < 3; ++k) out->C[3 * r + k] = c[k];
+    }
+    v.image = out->img.data();
+    v.stride = ow;
+    v.R = out->R.data();
+    v.C = out->C.data();
+}
+
 namespace {
 
 std::unique_ptr<DenseView> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i) {
@@ -1161,6 +1194,17 @@ std::unique_ptr<DenseView> make_view(const CaptureFile& cap, const PoseEstimate&
     v.stride = h.width;
     v.R = d->R.data();
     v.C = d->C.data();
+    return d;
+}
+
+// The tele half of stereo frame i as a plane-sweep source (tele_sweep_view with the wide frame's row poses).
+std::unique_ptr<DenseView> make_tele_view(const CaptureFile& cap, const PoseEstimate& pr, const StereoRig& rig, int i) {
+    std::unique_ptr<DenseView> d(new DenseView);
+    const CaptureFrame& f = cap.frames[i];
+    std::vector<double> Rw, Cw;
+    pr.pose_at_rows(i, &Rw, &Cw);
+    tele_sweep_view(rig, pr.K.fx, f.tele, static_cast<int>(f.header.width), static_cast<int>(f.header.height),
+                    static_cast<int>(f.header.row_stride), Rw, Cw, d.get());
     return d;
 }
 
@@ -1316,6 +1360,52 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
               json_num(pr.K.fx) + "}\n";
         dump_raw(opt.dense_debug_dir, "frames.json", fj.data(), fj.size());
     }
+    // Tele halves of a wide | tele capture as extra sources (opt.stereo_dense): per keyframe its own tele first (the
+    // 11 mm rig baseline), then its sources' teles, synchronous pairs taken while the gyro rate over exposure +
+    // readout stays below the gate, as in the VI-BA.
+    if (opt.stereo_dense && opt.stereo != "off" && opt.stereo_dense_views > 0 && n > 0 && cap.frames[0].tele) {
+        auto rig = std::make_shared<StereoRig>();
+        std::string tele_err;
+        if (stereo_rig_from_profile(opt.profile, rig.get(), &tele_err)) {
+            std::vector<double> span(n);
+            for (int i = 0; i < n; ++i) span[i] = pr.timing.exposure_s[i] + pr.timing.skew_s[i];
+            const std::vector<double> rot =
+                frame_blur_px(pr.gyro, pr.timing.t_sensor_ns, span, 1.0, pr.sfm.t_d, pr.sfm.b_g);
+            int views = 0, maps = 0, skip_rate = 0, skip_sync = 0;
+            for (int r : plan.refs) {
+                const std::vector<int>& src = plan.sources.at(r);
+                std::vector<int> cand{r};
+                cand.insert(cand.end(), src.begin(), src.end());
+                std::vector<int>& pick = plan.tele_frames[r];
+                for (int k : cand) {
+                    if (static_cast<int>(pick.size()) >= opt.stereo_dense_views || src.size() + pick.size() >= 8) break;
+                    if (!cap.frames[k].tele || !cap.frames[k].stereo_pair_ok) {
+                        ++skip_sync;
+                        continue;
+                    }
+                    if (!(span[k] > 0 && rot[k] / span[k] <= opt.stereo_dense_max_rate_rad_s)) {
+                        ++skip_rate;
+                        continue;
+                    }
+                    pick.push_back(k);
+                }
+                views += static_cast<int>(pick.size());
+                maps += !pick.empty();
+            }
+            plan.tele_view_of = [&cap, &pr, rig](int k) { return make_tele_view(cap, pr, *rig, k); };
+            emit(log, fmt("dense: %d tele views in %d of %zu keyframe sweeps (|w| <= %.3f rad/s; skipped %d over the "
+                          "rate, %d not synchronous)",
+                          views, maps, plan.refs.size(), opt.stereo_dense_max_rate_rad_s, skip_rate, skip_sync));
+            plan.tele_json = "{\"views\": " + std::to_string(views) + ", \"keyframes_with_tele\": " +
+                             std::to_string(maps) + ", \"max_views\": " + std::to_string(opt.stereo_dense_views) +
+                             ", \"max_rate_rad_s\": " + json_num(opt.stereo_dense_max_rate_rad_s) +
+                             ", \"skipped_rate\": " + std::to_string(skip_rate) + ", \"skipped_not_synchronous\": " +
+                             std::to_string(skip_sync) + ", \"rig\": " + json_quote(rig->source) + "}";
+        } else {
+            emit(log, "dense: tele views off: " + tele_err);
+            plan.tele_json = "{\"error\": " + json_quote(tele_err) + "}";
+        }
+    }
     if (!pr.blur_px.empty() && !plan.refs.empty()) {
         double ks = 0, km = 0, as = 0;
         int ab = 0;
@@ -1420,6 +1510,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         std::shared_ptr<DenseView> ref;
         std::vector<std::shared_ptr<DenseView>> src;
         std::vector<uint32_t> census;  // census5x5 of the reference, then of each source (full resolution)
+        std::vector<size_t> cen_off;   // where each view's codes start in census (a tele view is smaller)
         ColourSource cs;
     };
     std::vector<Prep> preps(nr);
@@ -1430,6 +1521,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
     std::vector<uint8_t> pts_rgb;
     long long kept_total = 0, removed_fs = 0, speckle_removed = 0;
     long long by_level[4] = {0, 0, 0, 0};
+    std::string dump_err;
     int next_fuse = 0;
     std::vector<std::promise<void>> prepared(nr);
     std::vector<std::future<void>> prepared_f;
@@ -1450,16 +1542,27 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         for (auto it = cache.begin(); it != cache.end() && it->first < first;) it = cache.erase(it);
         P.ref = view(r);
         for (int k : sources) P.src.push_back(view(k));
+        auto tf = plan.tele_frames.find(r);  // tele halves after the wide sources (reconstruct_dense picked them)
+        if (tf != plan.tele_frames.end() && plan.tele_view_of)
+            for (int k : tf->second) P.src.push_back(std::shared_ptr<DenseView>(plan.tele_view_of(k)));
         const RowPoseView& rv = P.ref->v;
-        const size_t px = static_cast<size_t>(rv.width) * rv.height;
-        P.census.resize(px * (1 + P.src.size()));
+        // census codes of each view at its own size (a tele view is smaller), reference first
+        P.cen_off.assign(1 + P.src.size(), 0);
+        size_t words = 0;
         for (size_t v = 0; v <= P.src.size(); ++v) {
             const RowPoseView& cv = v == 0 ? rv : P.src[v - 1]->v;
-            census5x5(cv.image, cv.width, cv.height, cv.stride, P.census.data() + px * v);
+            P.cen_off[v] = words;
+            words += static_cast<size_t>(cv.width) * cv.height;
+        }
+        P.census.resize(words);
+        for (size_t v = 0; v <= P.src.size(); ++v) {
+            const RowPoseView& cv = v == 0 ? rv : P.src[v - 1]->v;
+            census5x5(cv.image, cv.width, cv.height, cv.stride, P.census.data() + P.cen_off[v]);
         }
         if (!dbg.empty()) {
             dump_view(dbg, r, rv);
-            for (size_t k = 0; k < P.src.size(); ++k) dump_view(dbg, sources[k], P.src[k]->v);
+            // the wide sources only: a replay has no tele views (no capture, no rig)
+            for (size_t k = 0; k < sources.size(); ++k) dump_view(dbg, sources[k], P.src[k]->v);
         }
         // Colour sources: the keyframes' raw frames (YCbCr when the capture carries chroma, else luma = grey), through
         // plan.colour_of (reconstruct_dense); a replay without the capture colours grey from the undistorted image.
@@ -1507,6 +1610,16 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         for (size_t p = 0; p < d.size(); ++p)
             if (d[p] > 0 && lv[p] < 4) ++by_level[lv[p]];
         dump_depth(dbg, "consistent", r, d);
+        if (!opt.dump_depth_dir.empty() && dump_err.empty()) {  // the filtered map, as fused below
+            const std::string name = "depth_" + std::to_string(r) + ".f32";
+            FILE* f = std::fopen(join(opt.dump_depth_dir, name.c_str()).c_str(), "wb");
+            if (f) {
+                std::fwrite(d.data(), sizeof(float), d.size(), f);
+                std::fclose(f);
+            } else {
+                dump_err = "cannot write " + join(opt.dump_depth_dir, name.c_str());
+            }
+        }
         tsdf.integrate(v, d.data(), 1, static_cast<float>(3.0 * depth_med), lv.data());
         const ColourSource& cs = preps[i].cs;
         for (int row = 0; row < v.height; row += 2)
@@ -1549,7 +1662,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         std::vector<RowPoseView> srcs;
         for (const auto& s : P.src) {
             srcs.push_back(s->v);
-            srcs.back().census = P.census.data() + npx * srcs.size();
+            srcs.back().census = P.census.data() + P.cen_off[srcs.size()];
         }
         SweepParams spj = sp;
         spj.depth_min = plan.range.at(refs[j]).first;
@@ -1599,6 +1712,29 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
             carved += tsdf.carve(preps[i].ref->v, depths[i].data(), 2, static_cast<float>(3.0 * depth_med),
                                  static_cast<float>(opt.dense_carve_weight));
         emit(log, fmt("dense: free-space carving: %lld voxel updates", carved));
+    }
+    if (!opt.dump_depth_dir.empty()) {  // index of the maps fuse() wrote
+        if (!dump_err.empty()) {
+            *error = dump_err;
+            return false;
+        }
+        std::string idx = "[";
+        for (int j = 0; j < nr; ++j) {
+            const RowPoseView& v = preps[j].ref->v;
+            auto tf = plan.tele_frames.find(refs[j]);
+            const size_t nt = tf == plan.tele_frames.end() ? 0 : tf->second.size();
+            idx += std::string(j ? ", " : "") + "{\"frame\": " + std::to_string(refs[j]) + ", \"width\": " +
+                   std::to_string(v.width) + ", \"height\": " + std::to_string(v.height) + ", \"tele_views\": " +
+                   std::to_string(nt) + ", \"file\": " + json_quote("depth_" + std::to_string(refs[j]) + ".f32") + "}";
+        }
+        idx += "]\n";
+        FILE* f = std::fopen(join(opt.dump_depth_dir, "depth_maps.json").c_str(), "wb");
+        if (!f) {
+            *error = "cannot write depth_maps.json";
+            return false;
+        }
+        std::fwrite(idx.data(), 1, idx.size(), f);
+        std::fclose(f);
     }
     std::map<int, ColourSource> csrc;
     int n_chroma = 0;
@@ -1688,7 +1824,8 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
                   ", \"bbox_m\": " + bbox + ", \"keyframe_blur_px\": " + plan.blur_json + ", \"depth_backend\": " +
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
-                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
+                  json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"tele\": " + plan.tele_json +
+                  ", \"mesh_stl\": true" +
                   ", \"depth_levels\": " +
                   std::to_string(cp.levels) + ", \"swept_depths_by_level\": [" + std::to_string(cstats.px_level[0]) +
                   ", " + std::to_string(cstats.px_level[1]) + ", " + std::to_string(cstats.px_level[2]) + ", " +

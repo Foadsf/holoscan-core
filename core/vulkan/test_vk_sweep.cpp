@@ -68,17 +68,22 @@ int main(int argc, char** argv) {
   }
   struct Case { int w, h, d; };
   const Case cases[] = {{160, 120, 64}, {157, 113, 63}, {320, 240, 96}, {96, 200, 33}, {640, 480, 128}};
-  int failed = 0;
+  int failed = 0, run = 0;
   for (const Case& c : cases) {
-    std::string json;
-    const bool ok = holoscan_core::vk_sweep_selftest(&json, c.w, c.h, c.d, inject, nullptr, true);
-    std::printf("%s %dx%dx%d %s\n", ok ? "ok  " : "FAIL", c.w, c.h, c.d, json.c_str());
-    if (json.find("\"available\":false") != std::string::npos) {
-      std::printf("SKIP: no usable Vulkan device\n");
-      return 77;
+    // all sources, then the narrower source of its own size and focal length alone (a tele view); both also check
+    // that handing in the census codes leaves the depth map unchanged
+    for (const bool narrow : {false, true}) {
+      std::string json;
+      const bool ok = holoscan_core::vk_sweep_selftest(&json, c.w, c.h, c.d, inject, nullptr, true, narrow);
+      std::printf("%s %dx%dx%d%s %s\n", ok ? "ok  " : "FAIL", c.w, c.h, c.d, narrow ? " narrow-only" : "", json.c_str());
+      if (json.find("\"available\":false") != std::string::npos) {
+        std::printf("SKIP: no usable Vulkan device\n");
+        return 77;
+      }
+      failed += !ok;
+      ++run;
     }
-    failed += !ok;
   }
-  std::printf("%s: %d of %zu cases failed\n", failed ? "FAIL" : "PASS", failed, sizeof cases / sizeof cases[0]);
+  std::printf("%s: %d of %d cases failed\n", failed ? "FAIL" : "PASS", failed, run);
   return failed ? 1 : 0;
 }

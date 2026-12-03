@@ -17,6 +17,7 @@
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/dense.hpp"
 #include "holoscan_core/pose.hpp"
+#include "holoscan_core/stereo.hpp"
 
 namespace holoscan_core {
 
@@ -101,6 +102,17 @@ struct ReconOptions {
     int stereo_ba_frames = 60;
     int stereo_ba_points = 300;
     double stereo_ba_max_rate_rad_s = 0.05;
+    // Stereo in the dense stage: each keyframe's plane sweep also matches against the tele halves of itself and of
+    // its source frames (at most stereo_dense_views, at most 8 sources in all), placed by the rig and brought to the
+    // wide's focal length. Only synchronous pairs taken below stereo_dense_max_rate_rad_s are used: the tele's rows
+    // are taken to be read with the wide's row timing, which a fast turn would make wrong.
+    bool stereo_dense = true;
+    int stereo_dense_views = 4;
+    double stereo_dense_max_rate_rad_s = 0.05;
+    // Non-empty: the dense stage also writes each keyframe's filtered depth map (the one fused) to this directory as
+    // depth_<frame>.f32 (width x height float32 z-depths in metres, little-endian, row-major, 0 = none) plus
+    // depth_maps.json (frame, width, height, tele views of each map), for python -m holoscan_core.dense_depth_truth.
+    std::string dump_depth_dir;
 };
 
 // Stages, in order: load, gyro, tracks, init, ba, scale, viba, depth, fusion, mesh, export.
@@ -215,6 +227,12 @@ struct DensePlan {
     // Colour source of a keyframe (reconstruct_dense: its raw frame through K, exposure-normalised); empty (a dump
     // replay): grey from the undistorted image of the view.
     std::function<ColourSource(int frame, const RowPoseView& view)> colour_of;
+    // Wide | tele captures (reconstruct_dense with opt.stereo_dense): per keyframe, the frames whose tele half is an
+    // extra sweep source after the wide sources (gated there), and the view of a frame's tele half
+    // (tele_sweep_view). Empty for mono captures and for a dump replay.
+    std::map<int, std::vector<int>> tele_frames;
+    std::function<std::unique_ptr<DenseView>(int frame)> tele_view_of;
+    std::string tele_json = "null";  // "tele" of the summary
 };
 using DenseViewFn = std::function<std::unique_ptr<DenseView>(int frame)>;
 
@@ -259,6 +277,21 @@ std::vector<uint8_t> texture_mask(const uint8_t* img, int w, int h, int stride, 
                                   int grow = 4);
 // Ideal pinhole image with the same K (bilinear, outside = 0); copies when there is no distortion.
 std::vector<uint8_t> undistort_image(const Intrinsics& K, const uint8_t* img, int w, int h, int stride);
+// The image of camera K (w x h, distorted per K) resampled onto an ideal pinhole (fx, fy, cx, cy) of out_w x out_h:
+// bilinear, outside = 0, low-passed first when the pinhole is coarser than K (the tele of a wide | tele pair brought
+// to the wide's focal length, so a census window covers the same patch of the scene in both).
+std::vector<uint8_t> resample_pinhole(const Intrinsics& K, const uint8_t* img, int w, int h, int stride, double fx,
+                                      double fy, double cx, double cy, int out_w, int out_h);
+
+// A plane-sweep view that owns its image and row poses (v points into them).
+// The tele half of a wide | tele pair (w x h, distorted per rig.tele) as a plane-sweep source for the dense stage:
+// resampled to an ideal pinhole at the wide's focal length wide_fx (same size ratio), so a census window covers the
+// same patch of the scene as in the wide, and placed by the rig (X_tele = R X_wide + t, metric; the dense stage's
+// world is metric). R_wide / C_wide are the wide frame's h row poses (camera-to-world, row-major R). Tele row r is
+// taken to be read when the wide reads row r (both halves span the sensor height from the same start); each output
+// row takes the pose of the tele row it samples on the optical axis.
+void tele_sweep_view(const StereoRig& rig, double wide_fx, const uint8_t* tele, int w, int h, int stride,
+                     const std::vector<double>& R_wide, const std::vector<double>& C_wide, DenseView* out);
 
 // Exports.
 bool write_tum(const std::string& path, const std::vector<int64_t>& t_ns, const std::vector<M3>& R,

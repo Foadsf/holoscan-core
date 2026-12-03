@@ -198,4 +198,44 @@ std::vector<uint8_t> undistort_image(const Intrinsics& K, const uint8_t* img, in
     return out;
 }
 
+std::vector<uint8_t> resample_pinhole(const Intrinsics& K, const uint8_t* img, int w, int h, int stride, double fx,
+                                      double fy, double cx, double cy, int out_w, int out_h) {
+    std::vector<uint8_t> out(static_cast<size_t>(std::max(out_w, 0)) * std::max(out_h, 0), 0);
+    if (w <= 0 || h <= 0 || out.empty()) return out;
+    // low-pass when the output is coarser than the source: a separable [1 2 1] / 4 for a factor up to about 2.5,
+    // applied twice beyond that (bilinear sampling alone would alias the tele's fine texture into the census)
+    const double shrink = std::max(K.fx / fx, K.fy / fy);
+    const int passes = shrink > 2.5 ? 2 : shrink > 1.4 ? 1 : 0;
+    std::vector<float> a(static_cast<size_t>(w) * h), b(a.size());
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) a[static_cast<size_t>(y) * w + x] = img[static_cast<size_t>(y) * stride + x];
+    for (int pass = 0; pass < passes; ++pass) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float* r = &a[static_cast<size_t>(y) * w];
+                b[static_cast<size_t>(y) * w + x] = 0.25f * (r[std::max(x - 1, 0)] + 2 * r[x] + r[std::min(x + 1, w - 1)]);
+            }
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                a[static_cast<size_t>(y) * w + x] = 0.25f * (b[static_cast<size_t>(std::max(y - 1, 0)) * w + x] +
+                                                             2 * b[static_cast<size_t>(y) * w + x] +
+                                                             b[static_cast<size_t>(std::min(y + 1, h - 1)) * w + x]);
+    }
+    auto px = [&](int x, int y) -> double {
+        return (x < 0 || y < 0 || x >= w || y >= h) ? 0.0 : a[static_cast<size_t>(y) * w + x];
+    };
+    for (int v = 0; v < out_h; ++v)
+        for (int u = 0; u < out_w; ++u) {
+            double xd = (u - cx) / fx, yd = (v - cy) / fy;
+            if (K.has_distortion()) K.distort_normalized((u - cx) / fx, (v - cy) / fy, &xd, &yd);
+            const double mx = xd * K.fx + K.cx, my = yd * K.fy + K.cy;
+            const int x0 = static_cast<int>(std::floor(mx)), y0 = static_cast<int>(std::floor(my));
+            const double ax = mx - x0, ay = my - y0;
+            const double val = (1 - ay) * ((1 - ax) * px(x0, y0) + ax * px(x0 + 1, y0)) +
+                               ay * ((1 - ax) * px(x0, y0 + 1) + ax * px(x0 + 1, y0 + 1));
+            out[static_cast<size_t>(v) * out_w + u] = static_cast<uint8_t>(std::min(255.0, std::max(0.0, std::round(val))));
+        }
+    return out;
+}
+
 }  // namespace holoscan_core
