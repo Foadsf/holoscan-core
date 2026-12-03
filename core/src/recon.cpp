@@ -20,6 +20,7 @@
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/marker.hpp"
 #include "holoscan_core/stereo.hpp"
+#include "holoscan_core/track_merge.hpp"
 #include "parallel.hpp"
 
 namespace holoscan_core {
@@ -388,6 +389,28 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
 
     Intrinsics& K = out->K;
     if (!resolve_intrinsics(frames[0].header, cap->device, cam, opt.profile, &K, error)) return false;
+    if (opt.focus_breathing == "thin_lens" && K.source.rfind("profile", 0) == 0) {
+        const Json& pc = profile_camera(opt.profile, cam);
+        std::vector<double> fd;
+        double f_mm = 0;
+        for (const auto& f : frames)
+            if (f.header.focus_distance_diopters > 0) {
+                fd.push_back(f.header.focus_distance_diopters);
+                f_mm = f.header.focal_length_mm;
+            }
+        if (pc.has("focus_diopters") && !fd.empty() && f_mm > 0) {
+            const double d_cal = pc["focus_diopters"].num(), d_scan = median(fd);
+            const double delta = pc.has("focus_offset_diopters") ? pc["focus_offset_diopters"].num() : 0.0;
+            const double f = f_mm * 1e-3, s = (1 - f * (d_cal + delta)) / (1 - f * (d_scan + delta));
+            K.fx *= s;
+            K.fy *= s;
+            K.source += fmt(", focus breathing x%.5f (scan %.3f D, calibration %.3f D, f %.2f mm)", s, d_scan, d_cal,
+                            f_mm);
+        } else {
+            K.source += ", focus breathing not applied (no calibration focus or no reported focus)";
+        }
+        emit(log, "intrinsics: " + K.source);
+    }
     const M3 R_dc = camera_rotation(cap->device, cam, opt.profile);
 
     // IMU in the camera frame: uncalibrated gyro first (BA estimates the bias), calibrated accel first
@@ -460,6 +483,18 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     if (cancelled(cancel)) {
         *error = "cancelled";
         return false;
+    }
+    std::string merge_json;
+    if (opt.long_tracks) {
+        std::vector<M3> R_cw(n);
+        for (int i = 0; i < n; ++i) R_cw[i] = gyro.rotation_s(a0[i]);
+        TrackMergeInfo mi;
+        tr = merge_tracks_long_range(imgs, tr, K, R_cw, opt.track_merge, &mi);
+        merge_json = mi.json();
+        emit(log, fmt("long-range tracks: %d anchors, %d of %d pairs verified (%d inliers of %d matches), %d merges "
+                      "(%d refused: shared frame), tracks %d -> %d (%.0f ms)",
+                      mi.anchors, mi.pairs_verified, mi.pairs_tried, mi.inliers, mi.matches, mi.merges, mi.conflicts,
+                      mi.tracks_before, mi.tracks_after, mi.ms));
     }
     if (K.has_distortion()) {
         for (size_t o = 0; o < tr.size(); ++o) K.undistort_pixel(tr.u[o], tr.v[o], &tr.u[o], &tr.v[o]);
@@ -763,7 +798,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     warn_json += "]";
     out->info_json = "{\"linear_init\": {\"eig_ratio\": " + json_num(li.eig_ratio) + ", \"positive_depth\": " +
                      json_num(li.positive_depth) + ", \"median_err_px\": " + json_num(li.median_err_px) +
-                     ", \"iterations\": " + std::to_string(li.iterations) + "}, \"ba\": " + sfm.info_json +
+                     ", \"iterations\": " + std::to_string(li.iterations) + "}, \"long_tracks\": " +
+                     (merge_json.empty() ? std::string("null") : merge_json) + ", \"ba\": " + sfm.info_json +
                      ", \"n_tracks\": " + std::to_string(sfm.tracks.n_tracks) + ", \"n_obs\": " +
                      std::to_string(sfm.tracks.size()) + ", \"intrinsics_source\": " + json_quote(K.source) +
                      ", \"sigma_vis_m\": " + json_num(sc.sigma_vis_m) + ", \"sigma_acc\": " + json_num(sc.sigma_acc) +
