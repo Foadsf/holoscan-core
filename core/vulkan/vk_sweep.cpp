@@ -45,7 +45,9 @@ struct VkSweep::Impl : VkBase {
   VkShaderModule sh[3]{};
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   VkPipelineLayout pl = VK_NULL_HANDLE;
-  VkPipeline pipe[3]{};
+  VkPipeline pipe[3]{};  // cost, (unused: the paths use path_pipe), select
+  VkPipeline path_pipe[2]{};  // sgm_path for the first direction (writes the sums) and the others (adds)
+  int path_wpt = 0;           // words per thread path_pipe was specialised for
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
   VkCommandPool cpool = VK_NULL_HANDLE;
@@ -105,7 +107,7 @@ struct VkSweep::Impl : VkBase {
     pli.pPushConstantRanges = &pr;
     r = f.vkCreatePipelineLayout(dev, &pli, nullptr, &pl);
     if (r != VK_SUCCESS) return vk_fail(err, "vkCreatePipelineLayout failed", r);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 3; i += 2) {
       VkComputePipelineCreateInfo pi{};
       pi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
       pi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -148,6 +150,31 @@ struct VkSweep::Impl : VkBase {
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     r = f.vkCreateFence(dev, &fi, nullptr, &fence);
     return r == VK_SUCCESS || vk_fail(err, "vkCreateFence failed", r);
+  }
+
+  // sgm_path specialised for wpt cost words per thread (constant_id 0) and FIRST (constant_id 1).
+  bool ensure_path_pipes(int wpt, std::string* err) {
+    if (path_wpt == wpt) return true;
+    for (auto& q : path_pipe)
+      if (q) f.vkDestroyPipeline(dev, q, nullptr), q = VK_NULL_HANDLE;
+    path_wpt = 0;
+    for (int first = 0; first < 2; ++first) {
+      const int32_t vals[2] = {wpt, first};
+      const VkSpecializationMapEntry ent[2] = {{0, 0, 4}, {1, 4, 4}};
+      VkSpecializationInfo spi{2, ent, sizeof vals, vals};
+      VkComputePipelineCreateInfo pi{};
+      pi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+      pi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+      pi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+      pi.stage.module = sh[1];
+      pi.stage.pName = "main";
+      pi.stage.pSpecializationInfo = &spi;
+      pi.layout = pl;
+      const VkResult r = f.vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pi, nullptr, &path_pipe[first]);
+      if (r != VK_SUCCESS) return vk_fail(err, "vkCreateComputePipelines (sgm_path) failed", r);
+    }
+    path_wpt = wpt;
+    return true;
   }
 
   void free_buf(GBuf* g) {
@@ -241,6 +268,8 @@ struct VkSweep::Impl : VkBase {
         !ensure(kSum, vol, false, err) || !ensure(kDepth, px * 4, true, err))
       return -1;
     if (!bound) bind_all();
+    // sgm_path: kThreads = 16 threads per scanline, each holding wpt label pairs
+    if (!ensure_path_pipes((D2 + 15) / 16, err)) return -1;
     // census codes, reference first: copied when the views carry them (computed ahead, while the previous sweep
     // ran on the GPU), else computed here
     uint32_t* cp = static_cast<uint32_t*>(b[kCensus].map);
@@ -286,22 +315,20 @@ struct VkSweep::Impl : VkBase {
     f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);
     barrier(VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT);
-    f.vkCmdFillBuffer(cmd, b[kSum].buf, 0, vol, 0u);
     f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[0]);
     f.vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     f.vkCmdDispatch(cmd, static_cast<uint32_t>((w + 15) / 16), static_cast<uint32_t>((h + 15) / 16),
                     static_cast<uint32_t>(D2));
-    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
-    f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[1]);
     for (const auto& d : dirs) {
+      f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, path_pipe[&d == &dirs[0] ? 1 : 0]);
       pc.dx = d[0];
       pc.dy = d[1];
       f.vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
       const int lines = d[1] == 0 ? h : d[0] == 0 ? w : w + h - 1;
-      f.vkCmdDispatch(cmd, static_cast<uint32_t>(lines), 1, 1);
+      f.vkCmdDispatch(cmd, static_cast<uint32_t>((lines + 3) / 4), 1, 1);  // sgm_path kLines = 4 per workgroup
       barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
@@ -338,6 +365,8 @@ struct VkSweep::Impl : VkBase {
       if (pool) f.vkDestroyDescriptorPool(dev, pool, nullptr);
       for (auto& q : pipe)
         if (q) f.vkDestroyPipeline(dev, q, nullptr);
+      for (auto& q : path_pipe)
+        if (q) f.vkDestroyPipeline(dev, q, nullptr);
       if (pl) f.vkDestroyPipelineLayout(dev, pl, nullptr);
       if (dsl) f.vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
       for (auto& m : sh)
@@ -349,6 +378,8 @@ struct VkSweep::Impl : VkBase {
     pl = VK_NULL_HANDLE;
     dsl = VK_NULL_HANDLE;
     for (auto& q : pipe) q = VK_NULL_HANDLE;
+    for (auto& q : path_pipe) q = VK_NULL_HANDLE;
+    path_wpt = 0;
     for (auto& m : sh) m = VK_NULL_HANDLE;
     destroy_device();
   }

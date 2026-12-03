@@ -63,7 +63,8 @@ final class NativeCapture {
 
     /**
      * Full on-device reconstruction of an MCAP capture into outDir (trajectory.tum, recon.json, mesh.ply,
-     * mesh.glb, mesh.stl, points.ply, points.step). Blocks for the whole run. Returns recon.json, or
+     * mesh.glb, points.ply; mesh.stl and points.step unless "defer_exports", see writeDeferredExport). Blocks for the
+     * whole run. Returns recon.json, or
      * {"error", "cancelled"}.
      */
     static native String reconstruct(String capturePath, String outDir, String profileJson, String optionsJson,
@@ -71,6 +72,13 @@ final class NativeCapture {
 
     /** Asks a running {@link #reconstruct} to stop at its next check. */
     static native void cancelRecon();
+
+    /**
+     * Writes a deferred export of the reconstruction in dir (reconstruct with "defer_exports"): kind "stl" makes
+     * mesh.stl from mesh.ply, "step" makes points.step from points.ply, with the bytes the reconstruction would have
+     * written. Blocks (about a second for a 2 M-face mesh). Returns "" on success, else the error.
+     */
+    static native String writeDeferredExport(String dir, String kind);
 
     /** CPU vs Vulkan plane sweep + SGM on a synthetic scene of this size; JSON with parity and timings. */
     static native String vkSweepSelftest(int width, int height, int depths);

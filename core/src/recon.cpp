@@ -987,6 +987,10 @@ bool prepare_stereo(CaptureFile* cap, ReconOptions* o, std::string* json, std::s
         if (ok) {
             // the header occupies row 0 of the wide half: replace that row by row 1
             uint8_t* px = cap->bytes.data() + (f.pixels - cap->bytes.data());
+            if (!cap->bytes.make_writable(px, h.half_w)) {
+                *error = "stereo: cannot patch the header row (capture mapping not writable)";
+                return false;
+            }
             std::memcpy(px, px + f.header.row_stride, h.half_w);
             offs.push_back(fh.offset_us());
         } else {
@@ -1649,7 +1653,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         return false;
     }
     const bool glb = write_glb(join(out_dir, "mesh.glb"), mesh);
-    if (!write_stl(join(out_dir, "mesh.stl"), mesh)) {
+    if (!opt.defer_exports && !write_stl(join(out_dir, "mesh.stl"), mesh)) {
         *error = "cannot write mesh.stl";
         return false;
     }
@@ -1658,7 +1662,9 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
         *error = "cannot write points.ply";
         return false;
     }
-    const long step_pts = write_step_points(join(out_dir, "points.step"), pts.data(), npts);
+    // deferred: write_deferred_export makes it from points.ply when asked; the count is what it will write
+    const long step_pts = opt.defer_exports ? static_cast<long>(step_point_count(npts))
+                                            : write_step_points(join(out_dir, "points.step"), pts.data(), npts);
     if (step_pts < 0) {
         *error = "cannot write points.step";
         return false;
@@ -1689,6 +1695,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
                   json_quote(backend) + ", \"depth_maps_accel\": " + std::to_string(maps_accel) +
                   ", \"depth_maps_cpu\": " + std::to_string(maps_cpu) + ", \"depth_stage_ms\": " +
                   json_num(depth_ms) + ", \"sweep_ms\": " + json_num(sweep_ms) + ", \"mesh_stl\": true" +
+                  ", \"deferred_exports\": " + (opt.defer_exports ? "[\"mesh.stl\", \"points.step\"]" : "[]") +
                   ", \"depth_levels\": " +
                   std::to_string(cp.levels) + ", \"swept_depths_by_level\": [" + std::to_string(cstats.px_level[0]) +
                   ", " + std::to_string(cstats.px_level[1]) + ", " + std::to_string(cstats.px_level[2]) + ", " +
@@ -1800,6 +1807,40 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
     return !plan->refs.empty();
 }
 
+// ------------------------------------------------------------------------------------------------ profile
+ProcessingProfile processing_profile(double total_ram_mb, double avail_ram_mb) {
+    ProcessingProfile p;
+    p.total_ram_mb = total_ram_mb;
+    p.avail_ram_mb = avail_ram_mb;
+    p.threads = worker_count();
+    if (!(total_ram_mb > 0)) {
+        p.name = "none";
+        return p;
+    }
+    p.name = total_ram_mb >= 4500 ? "full" : total_ram_mb >= 2800 ? "balanced" : "light";
+    p.budget_mb = p.name == "full" ? 2400 : p.name == "balanced" ? 1200 : 512;
+    p.depth_budget_mb = total_ram_mb / 8.0;
+    if (avail_ram_mb > 0 && avail_ram_mb < 2.0 * p.depth_budget_mb) {
+        p.depth_budget_mb = 0.5 * avail_ram_mb;
+        p.memory_limited = true;
+    }
+    return p;
+}
+
+std::string ProcessingProfile::json() const {
+    return "{\"name\": " + json_quote(name) + ", \"total_ram_mb\": " + json_num(total_ram_mb) +
+           ", \"avail_ram_mb\": " + json_num(avail_ram_mb) + ", \"budget_mb\": " + json_num(budget_mb) +
+           ", \"depth_budget_mb\": " + json_num(depth_budget_mb) + ", \"memory_limited\": " + jbool(memory_limited) +
+           ", \"threads\": " + std::to_string(threads) + "}";
+}
+
+ProcessingProfile apply_processing_profile(ReconOptions* opt, double total_ram_mb, double avail_ram_mb) {
+    const ProcessingProfile p = processing_profile(total_ram_mb, avail_ram_mb);
+    if (p.depth_budget_mb > 0 && !(opt->mem_budget_bytes > 0)) opt->mem_budget_bytes = p.depth_budget_mb * 1048576.0;
+    opt->processing_json = p.json();
+    return p;
+}
+
 // ------------------------------------------------------------------------------------------------ run
 bool run_recon(const std::string& capture_path, const std::string& out_dir, const ReconOptions& opt,
                ReconOutput* out, std::string* error, const ReconLog& log, const ReconProgress& progress,
@@ -1870,6 +1911,7 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
     if (!pr.stereo_json.empty()) s += ",\n  \"stereo_scale\": " + pr.stereo_json;
     if (!pr.marker_json.empty()) s += ",\n  \"marker_scale\": " + pr.marker_json;
     s += ",\n  \"scale_source\": " + json_quote(pr.scale_source);
+    if (!o.processing_json.empty()) s += ",\n  \"processing_profile\": " + o.processing_json;
     if (!flash_prep.empty()) s += ",\n  \"flash\": " + flash_prep;
     if (o.dense) {
         std::string dj;

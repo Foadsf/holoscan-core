@@ -695,10 +695,39 @@ public class ScanActivity extends Activity {
             default: toastJs("unknown export " + kind); return;
         }
         File f = output(rel);
+        if (f == null && rd != null && ("stl".equals(kind) || "points_step".equals(kind))) {
+            makeDeferredThenShare(kind, rd, rel);  // reconstructions defer these two (ReconRunner "defer_exports")
+            return;
+        }
         if (f == null) {
             toastJs("nothing to export yet for " + kind);
             return;
         }
+        share(f);
+    }
+
+    /**
+     * Writes mesh.stl (from mesh.ply) or points.step (from points.ply) of reconstruction dir rd off the UI thread,
+     * then opens the share sheet for it. The bytes are those the reconstruction would have written.
+     */
+    private void makeDeferredThenShare(final String kind, final String rd, final String rel) {
+        final File dir = new File(filesDir(), rd);
+        toastJs("preparing " + ("stl".equals(kind) ? "mesh.stl" : "points.step") + "...");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String err = NativeCapture.writeDeferredExport(dir.getAbsolutePath(), "stl".equals(kind) ? "stl" : "step");
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        File f = output(rel);
+                        if (!err.isEmpty() || f == null) toastJs("export failed: " + (err.isEmpty() ? "no file" : err));
+                        else share(f);
+                    }
+                });
+            }
+        }, "deferred-export").start();
+    }
+
+    private void share(File f) {
         try {
             Uri uri = ExportProvider.uriFor(filesDir(), f);
             Intent send = new Intent(Intent.ACTION_SEND).setType(ExportProvider.mimeFor(f.getName()))

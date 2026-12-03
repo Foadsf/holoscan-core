@@ -11,6 +11,10 @@
 // --gpu runs the plane sweep on the Vulkan backend (CPU fallback per keyframe); --gpu-only fails without Vulkan.
 // --dense-debug DIR writes every keyframe's image, row poses and per-stage depth maps to DIR. With --dense-from, the
 // first argument is such a DIR instead of a capture: the dense stage is replayed from it (no pose stage) into out_dir.
+// --defer-exports leaves mesh.stl and points.step out (as the app does); `holoscan_recon --write-deferred <recon_dir>
+// stl|step` writes one of them later from mesh.ply / points.ply (the same bytes).
+// --device-profile applies the processing profile of this machine (CAP-22: MemTotal / MemAvailable from
+// /proc/meminfo), as the app does with the phone's RAM.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
 #include <cstdio>
@@ -31,6 +35,12 @@
 using namespace holoscan_core;
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::strcmp(argv[1], "--write-deferred") == 0) {
+        std::string err;
+        if (write_deferred_export(argv[2], argv[3], &err)) return 0;
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: holoscan_recon <capture.mcap> <out_dir> [--profile rig.json] [--camera ID] [--no-dense] "
@@ -38,11 +48,12 @@ int main(int argc, char** argv) {
                      "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
-                     "[--dense-debug DIR] [--dense-from] [--quiet]\n");
+                     "[--dense-debug DIR] [--dense-from] [--defer-exports] [--device-profile] [--quiet]\n"
+                     "       holoscan_recon --write-deferred <recon_dir> stl|step\n");
         return 2;
     }
     ReconOptions opt;
-    bool quiet = false, dense_from = false;
+    bool quiet = false, dense_from = false, device_profile = false;
     int gpu = 0;  // 1 --gpu, 2 --gpu-only
     double vk_gpu_ms = 0, vk_host_ms = 0;  // summed over the Vulkan sweeps: submit-to-fence, census + packing + readback
     for (int i = 3; i < argc; ++i) {
@@ -127,12 +138,29 @@ int main(int argc, char** argv) {
             opt.dense_trunc_labels = std::atof(argv[++i]);
         } else if (a == "--speckle-px" && i + 1 < argc) {
             opt.dense_speckle_px = std::atoi(argv[++i]);
+        } else if (a == "--device-profile") {
+            device_profile = true;
+        } else if (a == "--defer-exports") {
+            opt.defer_exports = true;
         } else if (a == "--quiet") {
             quiet = true;
         } else {
             std::fprintf(stderr, "unknown argument %s\n", a.c_str());
             return 2;
         }
+    }
+    if (device_profile) {
+        double total_kb = 0, avail_kb = 0;
+        std::ifstream mi("/proc/meminfo");
+        for (std::string key; mi >> key;) {
+            double v = 0;
+            mi >> v;
+            if (key == "MemTotal:") total_kb = v;
+            if (key == "MemAvailable:") avail_kb = v;
+            mi.ignore(256, '\n');
+        }
+        const ProcessingProfile pp = apply_processing_profile(&opt, total_kb / 1024.0, avail_kb / 1024.0);
+        if (!quiet) std::printf("processing profile: %s\n", pp.json().c_str());
     }
 #ifdef HOLOSCAN_CORE_HAS_VK
     std::unique_ptr<VkSweep> vk;

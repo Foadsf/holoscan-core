@@ -278,7 +278,7 @@ namespace {
 // Buffers of the corner detector, kept between frames: allocating and first touching nine image-sized arrays per
 // frame cost more than the arithmetic.
 struct DetectorScratch {
-    std::vector<float> xx, xy, yy, t, sxx, sxy, syy, eig;
+    std::vector<float> xx, xy, yy, sxx, sxy, syy, eig;  // products, their row sums, the score
     std::vector<uint8_t> mask;
     struct C { float e; int x, y; };
     std::vector<std::vector<C>> band;  // candidates per band of rows
@@ -293,11 +293,11 @@ std::vector<std::array<float, 2>> detect(const FImg& I, const std::vector<std::a
     const int w = I.w, h = I.h;
     const size_t n = static_cast<size_t>(w) * h;
     std::vector<float>&xx = sc->xx, &xy = sc->xy, &yy = sc->yy, &eig = sc->eig;
-    for (std::vector<float>* v : {&sc->xx, &sc->xy, &sc->yy, &sc->t, &sc->sxx, &sc->sxy, &sc->syy, &sc->eig}) v->resize(n);
+    for (std::vector<float>* v : {&sc->xx, &sc->xy, &sc->yy, &sc->sxx, &sc->sxy, &sc->syy, &sc->eig}) v->resize(n);
     // Sobel 3x3 derivatives, then box sums of the structure tensor over block x block (reflect-101).
     // As in the pyramid: interior pixels read their neighbours directly, in the reflecting path's order of
     // operations (each box sum starts at 0 and adds its taps from -r to r), so the scores are the same.
-    parallel_for(h, [&](int y) {
+    parallel_for(h, [&](int y) {  // Sobel products
         float* oxx = &xx[static_cast<size_t>(y) * w];
         float* oxy = &xy[static_cast<size_t>(y) * w];
         float* oyy = &yy[static_cast<size_t>(y) * w];
@@ -323,12 +323,18 @@ std::vector<std::array<float, 2>> detect(const FImg& I, const std::vector<std::a
             px(x, r0[x - 1], r0[x], r0[x + 1], r1[x - 1], r1[x + 1], r2[x - 1], r2[x], r2[x + 1]);
         border(w - 1);
     }, 8);
-    auto box = [&](const std::vector<float>& s, std::vector<float>& o) {
-        const int r = block / 2;
-        std::vector<float>& t = sc->t;
-        parallel_for(h, [&](int y) {
-            const float* row = &s[static_cast<size_t>(y) * w];
-            float* po = &t[static_cast<size_t>(y) * w];
+    // Box sums of the three products over block x block (reflect-101), then the score. One pass sums all three
+    // channels along the rows; a second sums them down the columns and turns them into the score at once (the
+    // summed channels are never stored). Every sum starts at 0 and adds its taps from -r to r, the order of the
+    // reflecting path, so the scores are bit for bit those of filtering each channel on its own.
+    const int r = block / 2;
+    std::vector<float>&hxx = sc->sxx, &hxy = sc->sxy, &hyy = sc->syy;  // the row sums
+    parallel_for(h, [&](int y) {
+        const std::vector<float>* src[3] = {&xx, &xy, &yy};
+        std::vector<float>* dst[3] = {&hxx, &hxy, &hyy};
+        for (int ch = 0; ch < 3; ++ch) {
+            const float* row = &(*src[ch])[static_cast<size_t>(y) * w];
+            float* po = &(*dst[ch])[static_cast<size_t>(y) * w];
             auto border = [&](int x) {
                 float a = 0;
                 for (int i = -r; i <= r; ++i) a += row[reflect101(x + i, w)];
@@ -340,32 +346,33 @@ std::vector<std::array<float, 2>> detect(const FImg& I, const std::vector<std::a
             for (int i = -r; i <= r; ++i)
                 for (int x = xa; x < xb; ++x) po[x] += row[x + i];
             for (int x = xb; x < w; ++x) border(x);
-        }, 8);
-        parallel_for(h, [&](int y) {
-            float* po = &o[static_cast<size_t>(y) * w];
+        }
+    }, 8);
+    parallel_for(h, [&](int y) {
+        thread_local std::vector<float> col[3];
+        const std::vector<float>* src[3] = {&hxx, &hxy, &hyy};
+        for (int ch = 0; ch < 3; ++ch) {
+            std::vector<float>& po = col[ch];
+            po.resize(static_cast<size_t>(w));
+            const std::vector<float>& t = *src[ch];
             if (y < r || y >= h - r) {
                 for (int x = 0; x < w; ++x) {
                     float a = 0;
                     for (int i = -r; i <= r; ++i) a += t[static_cast<size_t>(reflect101(y + i, h)) * w + x];
                     po[x] = a;
                 }
-                return;
+                continue;
             }
             for (int x = 0; x < w; ++x) po[x] = 0;
             for (int i = -r; i <= r; ++i) {
                 const float* row = &t[static_cast<size_t>(y + i) * w];
                 for (int x = 0; x < w; ++x) po[x] += row[x];
             }
-        }, 8);
-    };
-    box(xx, sc->sxx);
-    box(xy, sc->sxy);
-    box(yy, sc->syy);
-    const std::vector<float>&sxx = sc->sxx, &sxy = sc->sxy, &syy = sc->syy;
-    parallel_for(h, [&](int y) {
-        for (size_t k = static_cast<size_t>(y) * w; k < static_cast<size_t>(y + 1) * w; ++k) {
-            const float a = sxx[k] * 0.5f, b = sxy[k], c = syy[k] * 0.5f;
-            eig[k] = (a + c) - std::sqrt((a - c) * (a - c) + b * b);
+        }
+        float* oe = &eig[static_cast<size_t>(y) * w];
+        for (int x = 0; x < w; ++x) {
+            const float a = col[0][x] * 0.5f, b = col[1][x], c = col[2][x] * 0.5f;
+            oe[x] = (a + c) - std::sqrt((a - c) * (a - c) + b * b);
         }
     }, 8);
     // mask: 4 px border and discs of radius min_dist around existing points
@@ -424,12 +431,28 @@ std::vector<std::array<float, 2>> detect(const FImg& I, const std::vector<std::a
     std::vector<C>& cand = sc->cand;
     cand.clear();
     for (const auto& cb : sc->band) cand.insert(cand.end(), cb.begin(), cb.end());
-    std::stable_sort(cand.begin(), cand.end(), [](const C& a, const C& b) { return a.e > b.e; });
+    // Strongest first; equal scores keep row-major order (what a stable sort of the row-major list gives). The
+    // greedy pass below reads only a prefix (it stops after max_new corners), so the list is sorted in blocks as
+    // far as it is read: the same order as sorting all of it, without sorting the tens of thousands of weak ones.
+    auto stronger = [](const C& a, const C& b) {
+        return a.e > b.e || (a.e == b.e && (a.y < b.y || (a.y == b.y && a.x < b.x)));
+    };
+    size_t sorted = 0;
+    auto sort_upto = [&](size_t n_want) {
+        const size_t e = std::min(n_want, cand.size());
+        if (e <= sorted) return;
+        std::partial_sort(cand.begin() + static_cast<std::ptrdiff_t>(sorted), cand.begin() + static_cast<std::ptrdiff_t>(e),
+                          cand.end(), stronger);
+        sorted = e;
+    };
+    sort_upto(static_cast<size_t>(max_new) * 8 + 64);
     const int cell = std::max(min_dist, 1);
     const int gw = (w + cell - 1) / cell, gh = (h + cell - 1) / cell;
     std::vector<std::vector<std::array<float, 2>>> grid(static_cast<size_t>(gw) * gh);
     const float md2 = static_cast<float>(min_dist) * min_dist;
-    for (const auto& c : cand) {
+    for (size_t ci = 0; ci < cand.size(); ++ci) {
+        if (ci == sorted) sort_upto(2 * sorted);
+        const C& c = cand[ci];
         const int gx = c.x / cell, gy = c.y / cell;
         bool good = true;
         for (int yy2 = std::max(0, gy - 1); yy2 <= std::min(gh - 1, gy + 1) && good; ++yy2)

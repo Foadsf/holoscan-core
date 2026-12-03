@@ -139,8 +139,8 @@ private:
 // Binary PLY; vertices carry uchar red, green, blue when the mesh has colours (rgb: 3 bytes per point, optional).
 bool write_ply_mesh(const char* path, const Mesh& m);
 bool write_ply_points(const char* path, const float* xyz, size_t n, const uint8_t* rgb = nullptr);
-// Reads a triangle mesh written by write_ply_mesh without colour (binary little-endian, float x y z, uchar-counted
-// int faces); a PLY with vertex colours is refused.
+// Reads a triangle mesh written by write_ply_mesh (binary little-endian, float x y z, optionally uchar red green blue
+// into Mesh::colors, uchar-counted int faces) or a point set written by write_ply_points (no faces).
 bool read_ply_mesh(const char* path, Mesh* m, std::string* error = nullptr);
 
 }  // namespace holoscan_core

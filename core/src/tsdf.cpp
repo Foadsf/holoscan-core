@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "holoscan_core/dense.hpp"
+#include "parallel.hpp"
 
 namespace holoscan_core {
 namespace {
@@ -30,6 +31,13 @@ inline int64_t pack(int x, int y, int z) {
 }
 
 inline int floordiv(int a, int b) { return (a >= 0) ? a / b : -((-a + b - 1) / b); }
+
+// One weighted-mean update of a voxel (integration and carving share it, so both round the same way).
+inline void blend(float* sdf_v, float* w_v, float sdf, float weight) {
+    const float w0 = *w_v;
+    *sdf_v = (*sdf_v * w0 + sdf * weight) / (w0 + weight);
+    *w_v = std::min(w0 + weight, 255.f);
+}
 
 struct EdgeKey {
     int64_t a, b;
@@ -74,9 +82,7 @@ struct TsdfVolume::Impl {
         }
         Block& b = *last;
         const int i = (x - bx * kB) + kB * ((y - by * kB) + kB * (z - bz * kB));
-        const float w0 = b.w[i];
-        b.sdf[i] = (b.sdf[i] * w0 + sdf * weight) / (w0 + weight);
-        b.w[i] = std::min(w0 + weight, 255.f);
+        blend(&b.sdf[i], &b.w[i], sdf, weight);
     }
 };
 
@@ -127,8 +133,22 @@ long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_
     const double vs = impl_->vsize, mu = impl_->trunc;
     const double block = vs * kB;
     pixel_step = std::max(pixel_step, 1);
-    long long updated = 0;
-    for (int y = pixel_step / 2; y < v.height; y += pixel_step) {
+    // Two passes, the same updates as walking the rays one after another and updating as they go:
+    //  1. march every ray (rows in parallel) and list, in ray order, the voxels it would visit: allocated blocks
+    //     only, each voxel once per run of steps, voxels with a sample (w > 0; carving never adds one). Carving
+    //     allocates no block, so the walk does not depend on the updates.
+    //  2. apply them. A voxel's update depends only on that voxel (sdf < 1, then the running mean), so the voxels can
+    //     be split between threads by block as long as each one sees its own visits in ray order.
+    struct Visit {
+        Block* b;
+        uint32_t i;
+    };
+    const int y0 = pixel_step / 2;
+    const int rows = y0 < v.height ? (v.height - 1 - y0) / pixel_step + 1 : 0;
+    std::vector<std::vector<Visit>> visits(static_cast<size_t>(rows));
+    parallel_for(rows, [&](int ri) {
+        const int y = y0 + ri * pixel_step;
+        std::vector<Visit>& out = visits[static_cast<size_t>(ri)];
         const double* R = v.R + 9 * y;
         const double* C = v.C + 3 * y;
         for (int x = pixel_step / 2; x < v.width; x += pixel_step) {
@@ -140,30 +160,53 @@ long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_
             for (int i = 0; i < 3; ++i) dir[i] = (R[3 * i] * xc + R[3 * i + 1] * yc + R[3 * i + 2]) / n;
             const double r = z * n;
             const double t_end = r - 2.0 * mu;  // free space: clearly in front of the measured surface
-            int64_t last_voxel = INT64_MIN;
+            int64_t last_voxel = INT64_MIN, last_block = INT64_MIN;
+            Block* bp = nullptr;
             for (double t = 0.1 * r; t < t_end;) {
                 const double P[3] = {C[0] + t * dir[0], C[1] + t * dir[1], C[2] + t * dir[2]};
                 const int ix = static_cast<int>(std::floor(P[0] / vs + 0.5));
                 const int iy = static_cast<int>(std::floor(P[1] / vs + 0.5));
                 const int iz = static_cast<int>(std::floor(P[2] / vs + 0.5));
-                if (!impl_->find_block(floordiv(ix, kB), floordiv(iy, kB), floordiv(iz, kB))) {
+                const int bx = floordiv(ix, kB), by = floordiv(iy, kB), bz = floordiv(iz, kB);
+                const int64_t bkey = pack(bx, by, bz);
+                if (bkey != last_block) {
+                    last_block = bkey;
+                    auto it = impl_->blocks.find(bkey);
+                    bp = it == impl_->blocks.end() ? nullptr : &it->second;
+                }
+                if (!bp) {
                     t += 0.5 * block;  // no observed voxel here: skip ahead
                     continue;
                 }
                 const int64_t key = pack(ix, iy, iz);
                 if (key != last_voxel) {
                     last_voxel = key;
-                    float s, w;
                     // only voxels something else put a surface sample into; empty space stays unallocated
-                    if (impl_->voxel(ix, iy, iz, &s, &w) && s < 1.f) {
-                        impl_->update(ix, iy, iz, 1.f, weight);
-                        ++updated;
-                    }
+                    const uint32_t i = static_cast<uint32_t>((ix - bx * kB) + kB * ((iy - by * kB) + kB * (iz - bz * kB)));
+                    if (bp->w[i] > 0) out.push_back({bp, i});
                 }
                 t += 0.5 * vs;
             }
         }
-    }
+    }, 4);
+    const int nt = std::max(1, std::min(worker_count(), 64));
+    std::vector<long long> counts(static_cast<size_t>(nt), 0);
+    parallel_for(nt, [&](int k) {
+        long long c = 0;
+        for (const auto& row : visits)
+            for (const Visit& q : row) {
+                // a block's owner: any fixed split works, since blocks do not interact
+                if (static_cast<int>((reinterpret_cast<uintptr_t>(q.b) / sizeof(Block)) % static_cast<uintptr_t>(nt)) != k)
+                    continue;
+                Block& b = *q.b;
+                if (!(b.sdf[q.i] < 1.f)) continue;
+                blend(&b.sdf[q.i], &b.w[q.i], 1.f, weight);
+                ++c;
+            }
+        counts[static_cast<size_t>(k)] = c;
+    });
+    long long updated = 0;
+    for (long long c : counts) updated += c;
     return updated;
 }
 

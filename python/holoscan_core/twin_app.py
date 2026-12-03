@@ -613,13 +613,16 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         err = None
         try:
             if exe:
-                cmd = [exe, str(host_src), str(host_out), "--camera", p["camera"]] + (["--profile", prof] if prof else [])
+                # --defer-exports: the app leaves mesh.stl and points.step for export time (ReconRunner)
+                cmd = [exe, str(host_src), str(host_out), "--camera", p["camera"], "--defer-exports"] + (
+                    ["--profile", prof] if prof else [])
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, check=False)
                 if r.returncode != 0:
                     err = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
             else:
                 from .pipeline import run as py_run
                 py_run(host_src, host_out, prof, camera_id=p["camera"], log=lambda s: None)
+                (host_out / "mesh.stl").unlink(missing_ok=True)  # deferred in the app, as with the native core
         except Exception as e:  # noqa: BLE001 - reported, like the app does
             err = str(e)
         seconds = round(time.time() - t0, 1)

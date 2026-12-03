@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <string>
 
@@ -201,4 +202,38 @@ long write_step_points(const std::string& path, const float* xyz_m, size_t n, si
     return std::fclose(f) == 0 && ok ? count : -1;
 }
 
+size_t step_point_count(size_t n, size_t max_points) {
+    if (n == 0 || max_points == 0) return 0;
+    const size_t stride = (n + max_points - 1) / max_points;
+    return (n + stride - 1) / stride;
+}
+
+bool write_deferred_export(const std::string& dir, const std::string& kind, std::string* error) {
+    auto fail = [&](const std::string& m) {
+        if (error) *error = m;
+        return false;
+    };
+    const std::filesystem::path d(dir);
+    const bool stl = kind == "stl";
+    if (!stl && kind != "step") return fail("unknown deferred export '" + kind + "' (stl or step)");
+    const std::filesystem::path src = d / (stl ? "mesh.ply" : "points.ply"), dst = d / (stl ? "mesh.stl" : "points.step");
+    Mesh m;
+    std::string err;
+    if (!read_ply_mesh(src.string().c_str(), &m, &err)) return fail(src.string() + ": " + err);
+    // a temporary name, then a rename: a reader (the share sheet, adb pull) never sees half a file
+    const std::filesystem::path tmp = d / (dst.filename().string() + ".part");
+    const bool ok = stl ? write_stl(tmp.string(), m)
+                        : write_step_points(tmp.string(), m.vertices.data(), m.vertices.size() / 3) >= 0;
+    std::error_code ec;
+    if (!ok) {
+        std::filesystem::remove(tmp, ec);
+        return fail("cannot write " + tmp.string());
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return fail("cannot rename to " + dst.string() + ": " + ec.message());
+    }
+    return true;
+}
 }  // namespace holoscan_core

@@ -18,8 +18,8 @@ import java.util.Locale;
 /**
  * On-device reconstruction of one capture (NativeCapture.reconstruct → holoscan_core::run_recon): poses, plane
  * sweep, TSDF mesh and exports into recon_<run>/. Reports progress as the JSON the web UI's onReconProgress()
- * consumes, pauses while the phone is thermally SEVERE or worse (API 29+), and caps the depth-sweep memory to a
- * share of the RAM the system reports as available.
+ * consumes, pauses while the phone is thermally SEVERE or worse (API 29+), and hands the core the device RAM for its
+ * processing profile (CAP-22: tier and depth-sweep budget from the total RAM, see holoscan_core::processing_profile).
  */
 final class ReconRunner implements NativeCapture.ReconListener {
     /** UI stage ids (assets/scanner_ui.html STAGES); the core's "scale", "stereo" and "marker" steps fold into "viba". */
@@ -28,7 +28,6 @@ final class ReconRunner implements NativeCapture.ReconListener {
     private static final double[] WEIGHTS = {2, 1, 14, 10, 18, 9, 43, 1, 1, 1};
     private static final long PROGRESS_PERIOD_MS = 250;
     private static final int THERMAL_SEVERE = 3; // PowerManager.THERMAL_STATUS_SEVERE
-    private static final double MEM_SHARE = 0.4;
 
     interface Sink { void progress(JSONObject p); }
 
@@ -137,6 +136,9 @@ final class ReconRunner implements NativeCapture.ReconListener {
         if (camera != null) Report.put(opt, "camera", camera);
         if (accel != null) Report.put(opt, "accel", accel);
         if (depth != null) Report.put(opt, "depth_backend", depth);
+        // mesh.stl and points.step repeat mesh.ply and points.ply (131 of 316 MB on an 825-frame scan): they are
+        // written when exported (ScanActivity.shareOutput -> NativeCapture.writeDeferredExport)
+        Report.put(opt, "defer_exports", true);
         try {
             JSONObject mk = marker != null ? marker : new JSONObject(DEFAULT_MARKER);
             for (java.util.Iterator<String> it = mk.keys(); it.hasNext();) {
@@ -146,8 +148,11 @@ final class ReconRunner implements NativeCapture.ReconListener {
         } catch (org.json.JSONException e) {
             warnings.put("marker options ignored: " + e);
         }
-        double availMb = availMemMb();
-        if (availMb > 0) Report.put(opt, "mem_budget_mb", MEM_SHARE * availMb);
+        ActivityManager.MemoryInfo mi = memInfo();
+        if (mi != null) {
+            Report.put(opt, "total_mem_mb", mi.totalMem / 1048576.0);
+            Report.put(opt, "avail_mem_mb", mi.availMem / 1048576.0);
+        }
         String result;
         if (profile.isEmpty() && profileName != null) {
             result = "{\"error\":" + JSONObject.quote("no bundled rig profile " + profileName) + ",\"cancelled\":false}";
@@ -235,12 +240,17 @@ final class ReconRunner implements NativeCapture.ReconListener {
         return m;
     }
 
-    private double availMemMb() {
+    private ActivityManager.MemoryInfo memInfo() {
         ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null) return 0;
+        if (am == null) return null;
         ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
         am.getMemoryInfo(mi);
-        return mi.availMem / 1048576.0;
+        return mi;
+    }
+
+    private double availMemMb() {
+        ActivityManager.MemoryInfo mi = memInfo();
+        return mi == null ? 0 : mi.availMem / 1048576.0;
     }
 
     private int thermal() {
