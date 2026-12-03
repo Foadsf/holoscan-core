@@ -4,12 +4,16 @@ Same intents, file names and report fields as android/app (ScanActivity):
 
     am start -n io.github.foadsf.holoscan/.ScanActivity --es action scan --es run_id R [--ei duration_ms 6000] \
         [--ei width 320 --ei height 240] [--ei fps 30] [--ei orbit_ms 20000] [--es camera 0] [--ei t_d_us 3000] \
-        [--ei seed 7] [--ei render_workers 0]
+        [--ei seed 7] [--ei render_workers 0] [--es flash off|torch|interleave --ei flash_period 4] \
+        [--es tonemap linear] [--ei exposure_us 0 --ei iso 0]
 
 Defaults match the app except the size: the app records 1280x720, the twin renders 320x240 by default because
 its CPU ray tracer costs ~3 s per frame per core at that size (see docs/SPEC_DEVIATIONS.md). Frames are
 independent, so they render in worker processes (`render_workers`, 0 = all cores but two; output is identical
 to serial rendering because each frame's noise is seeded by its index).
+
+``flash interleave`` lights one frame in ``flash_period`` with sim3d's camera-attached torch, switched mid-readout at
+the time measured on the SM-N950F (``flash_row_weights``), and reports ``controls.flash`` and ``flash`` like the app.
 
 Without ``camera`` the app first tries the wide | tele stereo stream (report field ``capture_mode``); the twin has no
 stereo shim, so it records camera 0 and reports the reason the app would give (``capture_mode()``).
@@ -36,7 +40,8 @@ from typing import Any
 import numpy as np
 
 from . import PACKAGE, __version__
-from .capture import (CHROMA_CBCR8, CHROMA_SUBSAMPLE, ENC_JFIF, FLAG_AE_LOCKED, FLAG_AF_LOCKED, TS_REALTIME, TS_UNKNOWN,
+from .capture import (CHROMA_CBCR8, CHROMA_SUBSAMPLE, ENC_JFIF, FLAG_AE_LOCKED, FLAG_AF_LOCKED, FLAG_FLASH_FIRED,
+                      FLAG_TORCH, TS_REALTIME, TS_UNKNOWN,
                       TYPE_ACCELEROMETER, TYPE_GYROSCOPE_UNCALIBRATED, CaptureWriter, FrameHeader, SensorEvent,
                       rgb_to_y_cbcr)
 from .geom import center_crop
@@ -81,9 +86,100 @@ def scan_params(ex: dict[str, Any]) -> dict[str, Any]:
             # period of one full orbit: a handheld scan circles the object in ~20 s, the scan covers part of it
             "orbit_s": _clamp(ex.get("orbit_ms"), 2000, 120000, 20000) / 1000.0,
             "t_d_s": _clamp(ex.get("t_d_us"), -20000, 20000, 3000) * 1e-6, "seed": _clamp(ex.get("seed"), 0, 2**31, 7),
-            "scene": str(ex.get("scene", "calibration_stage")), "rolling_shutter_s": 0.024, "exposure_s": 0.004,
-            "imu_rate_hz": 400.0, "render_workers": _clamp(ex.get("render_workers"), 0, 64, 0)}
+            "scene": str(ex.get("scene", "calibration_stage")), "rolling_shutter_s": 0.024,
+            "exposure_s": _clamp(ex.get("exposure_us"), 0, 1000000, 0) * 1e-6 or 0.004,
+            "iso": _clamp(ex.get("iso"), 0, 100000, 0) or 100,
+            "imu_rate_hz": 400.0, "render_workers": _clamp(ex.get("render_workers"), 0, 64, 0),
+            **flash_params(ex)}
 
+
+# app: FlashPlan (MIN_PERIOD, MAX_PERIOD, DEFAULT_PERIOD) and ScanParams' flash / flash_period / tonemap extras
+FLASH_MODES = ("off", "torch", "interleave")
+FLASH_MIN_PERIOD, FLASH_MAX_PERIOD, FLASH_DEFAULT_PERIOD = 3, 8, 4
+# Twin flash: sim3d's camera-attached torch (LightSource kind "body_torch": albedo x cos(incidence) x intensity / r^2
+# plus Blinn-Phong specular, ray-traced shadows), rendered without ambient and added to the unlit frame's radiance.
+# Intensity 0.1 at the orbit's 0.44 m gives about half the scene light's diffuse term; sim3d offsets the light from the
+# camera centre in world axes (1 cm along x), not along the phone's body.
+FLASH_TWIN_INTENSITY, FLASH_TWIN_OFFSET_M = 0.1, (0.01, 0.0, 0.0)
+# The SM-N950F's HAL switches the LED on FLASH_ON_DELAY_S after a lit frame's first active-array row starts exposing
+# and off one frame period later (half-on 4.5-4.9 ms at 640x480 and 1280x720 with 1 ms exposures, 0.4 ms RMS jitter;
+# docs/studies/flash.md), so a lit frame's top rows are dark and the next frame's top rows are lit. The twin renders
+# the whole 4:3 array and applies the same timing per row.
+FLASH_ON_DELAY_S = 0.0047
+
+
+def flash_row_weights(p: dict[str, Any], i: int, h: int) -> np.ndarray | None:
+    """Fraction of each row's exposure during which the LED is on in frame i (None: no light at all)."""
+    if p.get("flash") == "torch":
+        return np.ones(h)
+    if p.get("flash") != "interleave":
+        return None
+    period, dt, e = p["flash_period"], 1.0 / p["fps"], p["exposure_s"]
+    t_row = i * dt + np.arange(h) / max(1, h - 1) * p["rolling_shutter_s"]
+    w = np.zeros(h)
+    for j in (i, i - 1):  # the LED of a burst started in this frame or the one before
+        if j >= 0 and j % period == 0:
+            on = j * dt + FLASH_ON_DELAY_S
+            w += np.clip((np.minimum(t_row + e, on + dt) - np.maximum(t_row, on)) / e, 0.0, 1.0)
+    return w if w.any() else None
+
+
+def flash_params(ex: dict[str, Any]) -> dict[str, Any]:
+    """The flash extras as the app parses them (FlashPlan.mode / period, ScanParams tonemap)."""
+    m = str(ex.get("flash", "")).strip().lower()
+    return {"flash": m if m in FLASH_MODES else None,
+            "flash_period": _clamp(ex.get("flash_period"), FLASH_MIN_PERIOD, FLASH_MAX_PERIOD, FLASH_DEFAULT_PERIOD),
+            "tonemap": "linear" if ex.get("tonemap") == "linear" else None}
+
+
+def flash_lit(p: dict[str, Any], i: int) -> bool:
+    """Frame i is lit: interleave lights the first frame of every burst of flash_period (app: FlashPlan)."""
+    if p.get("flash") == "torch":
+        return True
+    return p.get("flash") == "interleave" and i % p["flash_period"] == 0
+
+
+def flash_controls(p: dict[str, Any]) -> dict[str, Any]:
+    """session.json controls.flash (app: ScanRunner.flashControls). The twin has no tone curve to switch."""
+    inter = p.get("flash") == "interleave"
+    out: dict[str, Any] = {"mode": p.get("flash") or "off", "period": p["flash_period"] if inter else 0,
+                           "lit_phase": 0, "tonemap_requested": p.get("tonemap") or "default",
+                           "tonemap_reported": "not_modelled"}
+    if p.get("tonemap"):
+        out["note"] = "twin: frames keep sim3d's tone curve; the linear contrast curve is not modelled"
+    return out
+
+
+def flash_report(p: dict[str, Any], frames: list[Any]) -> dict[str, Any]:
+    """The report's flash block (app: ScanRunner.flashReport) from the rendered frames."""
+    lit = [flash_lit(p, i) for i in range(len(frames))]
+    out = flash_controls(p)
+
+    def thirds(sel: list[int]) -> list[float] | None:
+        if not sel:
+            return None
+        h = frames[0][1].shape[0]
+        return [round(float(np.mean([frames[i][1][b * h // 3:(b + 1) * h // 3].mean() for i in sel])), 2)
+                for b in range(3)]
+
+    n_lit = int(sum(lit))
+    out.update(frames=len(frames), lit_requested=n_lit, lit_reported=n_lit, request_result_mismatch=0,
+               fired_on_lit=n_lit, fired_on_unlit=0,
+               mean_luma_lit_thirds=thirds([i for i, v in enumerate(lit) if v]),
+               mean_luma_unlit_thirds=thirds([i for i, v in enumerate(lit) if not v]))
+    return out
+
+
+def flash_renderer(cfg, mesh, landmarks, traj):
+    """A second sim3d renderer that draws only the flash: no ambient, one body_torch light with shadows."""
+    from dataclasses import replace
+
+    from sim3d.lighting import LightingScenario, LightSource
+    from sim3d.renderers.tier1_cpu_raycaster import Tier1CpuRaycaster
+    torch = LightSource("phone_torch", "body_torch", FLASH_TWIN_OFFSET_M, intensity=FLASH_TWIN_INTENSITY,
+                        cct_kelvin=5600.0, cast_shadows=True)
+    lit = replace(cfg, lighting=LightingScenario(name="twin_flash", ambient_radiance=0.0, lights=(torch,)))
+    return Tier1CpuRaycaster(lit, mesh, landmarks, traj)
 
 STEREO_CHECK_FRAMES = 8  # app: FramePairer.STEREO_CHECK_FRAMES
 PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
@@ -97,7 +193,10 @@ def capture_mode(model: str, camera_ids: list[str], p: dict[str, Any],
     the app would give."""
     m: dict[str, Any] = {"requested": "camera" if p.get("camera_requested") else "auto"}
     reason = f"camera {p['camera']} requested"
-    if not p.get("camera_requested"):
+    if not p.get("camera_requested") and p.get("flash") == "interleave":
+        reason = (f"flash interleave: recorded on camera {p['camera']}, the first back camera (the flash control of the "
+                  "wide | tele stereo bridge is not measured)")
+    elif not p.get("camera_requested"):
         name = re.sub(r"[^a-z0-9._-]", "_", f"{model}-stereo".lower())
         path = profiles / f"{name}.json"
         cams = json.loads(path.read_text(encoding="utf-8")).get("cameras", {}) if path.is_file() else None
@@ -143,7 +242,11 @@ def build_sim(p: dict[str, Any]):
         faults=FaultConfig(rolling_shutter_scale=1.0, cmos_noise_enabled=True, imu_noise_enabled=True))
     traj = build_trajectory(cfg.trajectory, tremor=cfg.tremor, master_seed=cfg.master_seed)
     mesh, landmarks, _rgb = build_scene(cfg.scene, cfg.master_seed)
-    return cfg, cam, traj, mesh, Tier1CpuRaycaster(cfg, mesh, landmarks, traj)
+    renderer = Tier1CpuRaycaster(cfg, mesh, landmarks, traj)
+    # lit frames add a flash-only render (flash_lit); built only for scans that light any frame
+    lights = p.get("flash") in ("interleave", "torch")
+    renderer.flash_renderer = flash_renderer(cfg, mesh, landmarks, traj) if lights else None
+    return cfg, cam, traj, mesh, renderer
 
 
 def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
@@ -228,12 +331,17 @@ def focus_controls(model: str | None, camera: str, diopters: float, calibration:
 _WORKER: dict[str, Any] = {}
 
 
-def _render_one(cfg, cam, renderer, i: int, t: float):
+def _render_one(cfg, cam, renderer, i: int, t: float, lit: np.ndarray | bool | None = None):
     from sim3d.sensors import apply_cmos_and_optics
     from sim3d.trajectory import OisOscillator, OisSpec
     fr = renderer.render_camera_stream(cam, np.array([t]), OisOscillator(OisSpec(enabled=False), dt=0.001))[0]
-    rgb = apply_cmos_and_optics(fr.rgb_linear.reshape(cam.height, cam.width, 3), cam, cfg.faults,
-                                cfg.master_seed, i)
+    lin = fr.rgb_linear.reshape(cam.height, cam.width, 3)
+    w = np.ones(cam.height) if lit is True else lit if isinstance(lit, np.ndarray) else None
+    if w is not None:  # the torch's light, same instant and rows, for the fraction of each row's exposure it is on
+        fl = renderer.flash_renderer.render_camera_stream(cam, np.array([t]), OisOscillator(OisSpec(enabled=False),
+                                                                                           dt=0.001))[0]
+        lin = lin + fl.rgb_linear.reshape(cam.height, cam.width, 3) * w[:, None, None]
+    rgb = apply_cmos_and_optics(lin, cam, cfg.faults, cfg.master_seed, i)
     # like the app: the Y plane plus Cb, Cr at one sample per 4 x 4 pixels (JFIF; the luma is the grey the twin
     # always wrote, 0.299 R + 0.587 G + 0.114 B)
     gray, cbcr = rgb_to_y_cbcr(rgb)
@@ -244,12 +352,13 @@ def _render_one(cfg, cam, renderer, i: int, t: float):
 
 def _worker_init(p: dict[str, Any]) -> None:
     cfg, cam, _traj, _mesh, renderer = build_sim(p)
-    _WORKER.update(cfg=cfg, cam=cam, renderer=renderer)
+    _WORKER.update(cfg=cfg, cam=cam, renderer=renderer, p=p)
 
 
 def _worker_frames(job: tuple[list[int], list[float]]):
     w = _WORKER
-    return [(i, *_render_one(w["cfg"], w["cam"], w["renderer"], i, t)) for i, t in zip(*job)]
+    return [(i, *_render_one(w["cfg"], w["cam"], w["renderer"], i, t, flash_row_weights(w["p"], i, w["cam"].height)))
+            for i, t in zip(*job)]
 
 
 def render_workers(p: dict[str, Any], n_frames: int) -> int:
@@ -279,7 +388,7 @@ def render_scan(p: dict[str, Any], stop=lambda: False):
         for i, t in enumerate(times):
             if stop():
                 return None
-            frames[i] = _render_one(cfg, cam, renderer, i, float(t))
+            frames[i] = _render_one(cfg, cam, renderer, i, float(t), flash_row_weights(p, i, cam.height))
         return cam, frames, imu, traj, mesh
     from concurrent.futures import ProcessPoolExecutor, as_completed
     jobs = [(list(range(k, min(k + 4, n))), [float(t) for t in times[k:k + 4]]) for k in range(0, n, 4)]
@@ -373,11 +482,11 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
         cbcr = fr[3] if len(fr) > 3 else None  # (t_true, gray, depth) frames stay luma-only
         t_sensor = int(t_sens[i])
         hd = FrameHeader(t_sensor_ns=t_sensor, exposure_ns=exp_ns, frame_duration_ns=int(1e9 / p["fps"]),
-                         rolling_shutter_skew_ns=ro_ns, frame_number=i, iso=100,
+                         rolling_shutter_skew_ns=ro_ns, frame_number=i, iso=p.get("iso", 100),
                          focus_distance_diopters=TWIN_FOCUS_DIOPTERS,
                          focal_length_mm=4.3, width=cam.width, height=cam.height, row_stride=cam.width,
                          payload_bytes=cam.width * cam.height + (0 if cbcr is None else cbcr.size),
-                         flags=FLAG_AE_LOCKED | FLAG_AF_LOCKED,
+                         flags=FLAG_AE_LOCKED | FLAG_AF_LOCKED | (FLAG_TORCH | FLAG_FLASH_FIRED if flash_lit(p, i) else 0),
                          gyro_norm_rad_s=float(gnorm[i]), timestamp_source=TS_REALTIME if ts_known else TS_UNKNOWN,
                          t_arrival_ns=t_sensor + exp_ns + ro_ns + 30_000_000)
         if cbcr is not None:
@@ -545,10 +654,11 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                    "height": p["height"], "target_fps": p["fps"], "duration_ms": int(p["duration_s"] * 1000),
                    "controls": {"ae_lock": True, "af_lock": True, "awb_lock": True, "ois": "off",
                                 "noise_reduction": "off", "edge": "off",
-                                "exposure_ns": int(p["exposure_s"] * 1e9), "iso": 100,
+                                "exposure_ns": int(p["exposure_s"] * 1e9), "iso": p.get("iso", 100),
                                 "focus": focus_controls(
                                     dev.get("model"), p["camera"], TWIN_FOCUS_DIOPTERS,
-                                    dev["cameras"][p["camera"]].get("focus_distance_calibration"))},
+                                    dev["cameras"][p["camera"]].get("focus_distance_calibration")),
+                                "flash": flash_controls(p)},
                    "preview": False, "thermal_status": None}
         fcal = session["controls"]["focus"].get("calibration") or {}
         warnings = [fcal["warning"]] if "warning" in fcal else []
@@ -572,6 +682,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
                              "camera_configure": f"{p['width']}x{p['height']} ok",
                              "capture_mode": capture_mode(str(dev.get("model") or ""),
                                                           [str(c) for c in self.device.camera_ids()], p),
+                             "torch": p.get("flash") == "torch", "flash": flash_report(p, frames),
                              "blurry_frames": blurry, "blur_px_limit": BLUR_PX_LIMIT,
                              "camera_clock_offset_ns_final": session.get("camera_clock_offset_ns"),
                              "duration_ms": int(p["duration_s"] * 1000), "warnings": warnings, "errors": [],

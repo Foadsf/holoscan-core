@@ -257,11 +257,57 @@ final class CameraCapture {
             setIfSupported(b, CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES,
                     CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
         }
-        if (torch && hasFlash()) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+        if (torch && hasFlash() && flashPeriod == 0) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+        if (linearTonemap && supportsTonemapCurve()) {
+            float[] lin = {0f, 0f, 1f, 1f};
+            b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+            b.set(CaptureRequest.TONEMAP_CURVE, new android.hardware.camera2.params.TonemapCurve(lin, lin, lin));
+        }
         return b;
     }
 
     private volatile boolean torch;
+    // Flash interleave (FlashPlan): one lit frame in flashPeriod, 0 = off. Set before open().
+    private int flashPeriod;
+    private boolean linearTonemap;
+    // Manual exposure forced by the scan's exposure_us / iso extras (0 = not forced; iso 0 = keep the AE brightness)
+    private long forcedExposureNs;
+    private int forcedIso;
+    /** "interleave" once the lit/unlit burst runs; else "off" (or "torch" via torchOn()). */
+    String flashMode = FlashPlan.OFF;
+    String flashNote;
+    /** What the scan asked for and what the capture results reported after the lock: "linear", "default", ... */
+    String tonemapRequested = "default", tonemapReported = "unknown";
+
+    /** Interleaved flash: a burst of `period` requests, the first lit. Needs a flash unit; call before open(). */
+    boolean setFlashInterleave(int period) {
+        if (!hasFlash()) return false;
+        flashPeriod = FlashPlan.period(period);
+        return true;
+    }
+
+    int flashPeriod() {
+        return flashPeriod;
+    }
+
+    /** Linear contrast curve (TONEMAP_MODE_CONTRAST_CURVE through (0,0) and (1,1)) where offered; call before open(). */
+    void setLinearTonemap(boolean on) {
+        linearTonemap = on;
+        tonemapRequested = on ? "linear" : "default";
+    }
+
+    /** Fixed exposure (µs) and ISO (0 = scale the AE ISO to keep its brightness) after AE converges; 0 µs = AE. */
+    void setManualExposure(int us, int iso) {
+        forcedExposureNs = Math.max(0, us) * 1000L;
+        forcedIso = Math.max(0, iso);
+    }
+
+    boolean supportsTonemapCurve() {
+        int[] modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES);
+        if (modes == null) return false;
+        for (int m : modes) if (m == CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) return true;
+        return false;
+    }
 
     boolean hasFlash() {
         return Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
@@ -276,7 +322,7 @@ final class CameraCapture {
      * time). Applied to the running repeating request, or to the next one. False without a flash unit.
      */
     synchronized boolean setTorch(boolean on) {
-        if (!hasFlash()) return false;
+        if (!hasFlash() || flashPeriod > 0) return false; // the interleaved burst owns the flash
         torch = on;
         CaptureRequest.Builder b = builder;
         CameraCaptureSession s = session;
@@ -329,6 +375,10 @@ final class CameraCapture {
     private boolean applyExposureCap() {
         aeExposureNs = pairer.lastExposureNs;
         aeIso = pairer.lastIso;
+        if (forcedExposureNs > 0) return forceExposure(forcedExposureNs, forcedIso);
+        // interleaved flash: the light must not move the exposure, so AE is switched off at what it converged to
+        // (capped as below) rather than locked
+        if (flashPeriod > 0 && (exposureCapNs <= 0 || aeExposureNs <= exposureCapNs)) return forceExposure(aeExposureNs, aeIso);
         if (exposureCapNs <= 0) return false;
         if (aeExposureNs <= 0 || aeIso <= 0) {
             exposureNote = "no AE exposure/ISO in the capture results";
@@ -355,6 +405,32 @@ final class CameraCapture {
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
         builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp);
         builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+        if (fpsRange != null) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fpsRange.getUpper());
+        return true;
+    }
+
+    /** Manual exposure at exp ns and iso (0 = the AE ISO scaled by AE exposure / exp). False without MANUAL_SENSOR. */
+    private boolean forceExposure(long exp, int iso) {
+        if (!supportsManualSensor()) {
+            exposureNote = "camera lacks MANUAL_SENSOR: AE stays on";
+            return false;
+        }
+        if (exp <= 0 || (iso <= 0 && (aeExposureNs <= 0 || aeIso <= 0))) {
+            exposureNote = "no AE exposure/ISO in the capture results";
+            return false;
+        }
+        Range<Long> expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        Range<Integer> isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        if (expRange != null) exp = Math.max(expRange.getLower(), Math.min(expRange.getUpper(), exp));
+        double want = iso > 0 ? iso : aeIso * (double) aeExposureNs / exp;
+        int is = (int) Math.round(want);
+        if (isoRange != null) is = Math.max(isoRange.getLower(), Math.min(isoRange.getUpper(), is));
+        manualExposureNs = exp;
+        manualIso = is;
+        gainShortfall = want / is;
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp);
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, is);
         if (fpsRange != null) builder.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fpsRange.getUpper());
         return true;
     }
@@ -389,7 +465,8 @@ final class CameraCapture {
         }
         aeLocked = Boolean.TRUE.equals(lockAvail) && aeLockSeen;
         if (manual) {
-            exposureMode = manualSeen() ? "manual_capped" : "manual_requested_not_seen";
+            String kind = forcedExposureNs > 0 ? "manual_forced" : manualExposureNs < aeExposureNs ? "manual_capped" : "manual_ae";
+            exposureMode = manualSeen() ? kind : "manual_requested_not_seen";
             if (!manualSeen()) exposureNote = "HAL still reports " + pairer.lastExposureNs + " ns after 2.5 s";
         } else if (aeLocked) {
             exposureMode = "auto_locked";
@@ -397,6 +474,37 @@ final class CameraCapture {
         afLocked = af && afIsLocked();
         awbLocked = awbLockAvailable && pairer.awbLockSeen;
         if (af) holdFocus();
+        Integer tm = pairer.lastTonemapMode;
+        tonemapReported = tm == null ? "unknown" : tm == CaptureResult.TONEMAP_MODE_CONTRAST_CURVE ? "contrast_curve"
+                : tm == CaptureResult.TONEMAP_MODE_FAST ? "fast" : tm == CaptureResult.TONEMAP_MODE_HIGH_QUALITY
+                ? "high_quality" : "mode_" + tm;
+        if (flashPeriod > 0) startFlashBurst(manual);
+    }
+
+    /**
+     * Replaces the repeating request by a repeating burst of flashPeriod requests, the first with FLASH_MODE TORCH:
+     * on a camera with per-frame control the HAL applies each request's flash to its own frame. Everything else in
+     * the requests is the locked state. Refused (flash stays off) when the exposure could not be made manual, since
+     * an AE that sees the light would change the exposure between lit and unlit frames.
+     */
+    private void startFlashBurst(boolean manual) throws CameraAccessException {
+        if (!manual || !manualSeen()) {
+            flashNote = "interleave refused: no manual exposure (" + exposureNote + ")";
+            flashPeriod = 0;
+            return;
+        }
+        java.util.List<CaptureRequest> burst = new java.util.ArrayList<>();
+        for (int k = 0; k < flashPeriod; k++) {
+            builder.set(CaptureRequest.FLASH_MODE, FlashPlan.requestFlashMode(k));
+            burst.add(builder.build());
+        }
+        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+        session.setRepeatingBurst(burst, callback, handler);
+        flashMode = FlashPlan.INTERLEAVE;
+        Integer sync = chars.get(CameraCharacteristics.SYNC_MAX_LATENCY);
+        if (sync == null || sync != CameraCharacteristics.SYNC_MAX_LATENCY_PER_FRAME_CONTROL) {
+            flashNote = "camera lacks per-frame control (sync.maxLatency " + sync + "): bit 0 follows the results";
+        }
     }
 
     /** Manual focus: MANUAL_SENSOR, a focuser (minimum focus distance > 0) and AF mode OFF. */

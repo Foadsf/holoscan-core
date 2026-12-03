@@ -6,6 +6,8 @@ import java.nio.ByteOrder;
 /** holoscan_core.FrameV1 header (128 bytes, little-endian, python/holoscan_core/capture.py _HDR). */
 final class FrameHeader {
     static final int BYTES = 128;
+    /** The capture result reports FLASH_MODE TORCH: the LED was asked to be on for this frame (docs/FORMAT.md). */
+    static final int FLAG_TORCH = 1;
     static final int FLAG_AE_LOCKED = 1 << 1;
     static final int FLAG_AF_LOCKED = 1 << 2;
     static final int FLAG_OIS_ON = 1 << 3;

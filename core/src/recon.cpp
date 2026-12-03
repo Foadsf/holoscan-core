@@ -1826,6 +1826,8 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
     ReconOptions o = opt;
     std::string stereo_prep;
     if (!prepare_stereo(&cap, &o, &stereo_prep, error, log)) return false;
+    std::string flash_prep;  // an interleaved flash capture: poses and depth from the unlit frames only
+    prepare_flash(&cap, &flash_prep, log);
     PoseEstimate pr;
     if (!estimate_poses(&cap, o, &pr, error, log, progress, cancel)) return false;
     if (!stereo_prep.empty()) {
@@ -1868,6 +1870,7 @@ bool run_recon(const std::string& capture_path, const std::string& out_dir, cons
     if (!pr.stereo_json.empty()) s += ",\n  \"stereo_scale\": " + pr.stereo_json;
     if (!pr.marker_json.empty()) s += ",\n  \"marker_scale\": " + pr.marker_json;
     s += ",\n  \"scale_source\": " + json_quote(pr.scale_source);
+    if (!flash_prep.empty()) s += ",\n  \"flash\": " + flash_prep;
     if (o.dense) {
         std::string dj;
         if (!reconstruct_dense(cap, pr, out_dir, o, &dj, out ? &out->mesh : nullptr, error, log, progress, cancel))
