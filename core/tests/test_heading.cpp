@@ -4,6 +4,7 @@
 //       a field turning about gravity at 2 deg/s asks for the opposite turn of the gyro world;
 //   (2) a field step on 40 % of the samples is rejected by the magnitude / dip gates, and (1) still holds;
 //   (3) VI-BA "auto" with that magnetometer: gated in, scale and b_g within 1e-3 / 1e-4 of "off" (never worse);
+//       A prior dropped after fitting (HeadingGate::max_shift 0) leaves the result bit-identical to "off";
 //   (4) VI-BA "auto" with a field turning about gravity at 5 deg/s (magnitude and dip unchanged, so only the
 //       vision-vs-heading consistency gate can see it): rejected, and the result is bit-identical to "off".
 // Negative control --no-gate: (4) with the consistency gate opened must fail.
@@ -176,12 +177,13 @@ struct Solved {
     ScaleResult sc;
 };
 
-Solved solve(const std::string& mode, const HeadingSamples* hs, double max_consistency = 3.0) {
+Solved solve(const std::string& mode, const HeadingSamples* hs, double max_consistency = 3.0, double max_shift = 3.0) {
     Scene S = make_scene();
     ViBaOptions vo;
     vo.heading_mode = mode;
     vo.heading = hs;
     vo.heading_gate.max_consistency = max_consistency;
+    vo.heading_gate.max_shift = max_shift;
     IntraFrameMotion intra;
     CHECK(vi_bundle_adjust(S.K, S.g, S.tm, S.t_acc, S.acc, &S.sfm, &S.sc, &intra, vo, nullptr));
     const HeadingFit& h = S.sfm.heading;
@@ -216,6 +218,13 @@ int main(int argc, char** argv) {
     CHECK(norm(on.sfm.b_g - off.sfm.b_g) < 1e-4);
     // never worse: the b_g error (truth 0) in the heading's direction does not grow beyond noise
     CHECK(std::fabs(dot(on.sfm.b_g, kUp)) < std::fabs(dot(off.sfm.b_g, kUp)) + 1e-4);
+    // the pass with the prior changes the result (so the identity checks below can fail) ...
+    CHECK(!identical(on, off));
+    // ... and a prior dropped after fitting (post-fit gate at 0 sigma: any shift drops it) leaves "off"'s result
+    const Solved dropped = solve("auto", &good, 3.0, 0.0);
+    CHECK(!dropped.sfm.heading.applied);
+    CHECK(dropped.sfm.heading.gate.rfind("dropped", 0) == 0);
+    CHECK(identical(dropped, off));
     const HeadingSamples turning = magnetometer(S.g, 5.0, 0.0, 0, 0);
     const Solved bad = solve("auto", &turning, no_gate ? 1e6 : 3.0);
     std::printf("turning field: consistency %.2f (gate %.1f), drift vision %.3f deg\n", bad.sfm.heading.consistency,

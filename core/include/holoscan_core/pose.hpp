@@ -177,6 +177,7 @@ struct HeadingGate {
     double min_accepted = 0.5;       // at least half the bins accepted ...
     double min_span_s = 2.0;         // ... spanning at least this long
     double max_consistency = 3.0;    // vision and heading must agree within 3 sigma (chi-square, observable subspace)
+    double max_shift = 3.0;          // after fitting with the prior, b_g within 3 sigma of vision's there, or dropped
 };
 
 // What the heading did (recon.json "heading").
@@ -335,12 +336,13 @@ struct ViBaOptions {
     // When it ends != 1, *intra is left invalid: build it on tm.with_readout(sfm->readout.scale).
     std::string readout = "off";
     double readout_prior_sigma = 0.1;
-    // Heading prior on b_g (see HeadingSamples), evaluated after the first VI pass:
+    // Heading prior on b_g (see HeadingSamples), evaluated on the final VI solution without it:
     //   "off"    not evaluated;
     //   "report" evaluated and reported (drift of the vision solution against the source), never applied;
-    //   "auto"   applied from the next pass when the gates pass and vision and heading agree within
-    //            HeadingGate::max_consistency; the fitted b_g must stay as consistent with vision's, or the prior is
-    //            dropped and one pass is redone without it.
+    //   "auto"   applied in one more pass when the gates pass and vision and heading agree within
+    //            HeadingGate::max_consistency; the fitted b_g must stay within HeadingGate::max_shift of vision's, or
+    //            the prior is dropped and the solution without it is kept. Rejected or dropped, the result is
+    //            bit-identical to "off".
     std::string heading_mode = "off";
     const HeadingSamples* heading = nullptr;  // must outlive the call
     HeadingGate heading_gate;
