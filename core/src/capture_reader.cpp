@@ -121,7 +121,7 @@ bool CaptureBytes::open(const std::string& path, std::string* error) {
     void* m = mmap(nullptr, n, PROT_READ, MAP_PRIVATE, fd, 0);
     if (m != MAP_FAILED) {
         ::close(fd);  // the mapping keeps the file
-        madvise(m, n, MADV_SEQUENTIAL);  // the CRC and the tracker read it front to back
+        madvise(m, n, MADV_SEQUENTIAL);  // the data CRC reads it front to back (end_sequential after the load)
         p_ = static_cast<uint8_t*>(m);
         n_ = n;
         mapped_ = true;
@@ -172,6 +172,12 @@ bool CaptureBytes::make_writable(const uint8_t* p, size_t len) {
     }
 #endif
     return true;
+}
+
+void CaptureBytes::end_sequential() {
+#if defined(HOLOSCAN_CORE_MMAP)
+    if (mapped_ && p_) madvise(p_, n_, MADV_NORMAL);
+#endif
 }
 
 bool load_capture_file(const std::string& path, const std::string& camera_id, CaptureFile* out, std::string* error) {
@@ -271,6 +277,7 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
     for (auto& kv : out->sensors)
         std::stable_sort(kv.second.begin(), kv.second.end(),
                          [](const SensorSample& a, const SensorSample& b2) { return a.t_ns < b2.t_ns; });
+    out->bytes.end_sequential();
     out->device = Json::parse(attachments["device.json"]);
     out->session = Json::parse(attachments["session.json"]);
     out->stats = Json::parse(attachments["stats.json"]);

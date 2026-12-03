@@ -53,6 +53,9 @@ public:
     bool mapped() const { return mapped_; }
     // Makes [p, p + len) (inside data()) writable; false if that failed.
     bool make_writable(const uint8_t* p, size_t len);
+    // The mapping is opened for one front-to-back pass (read-ahead, pages behind may go first); after the load,
+    // later stages read frames out of order, so the kernel's normal policy fits better.
+    void end_sequential();
 
 private:
     void reset();
