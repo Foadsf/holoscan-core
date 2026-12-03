@@ -69,3 +69,15 @@ add_test(NAME test_colour COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --chec
 set_tests_properties(test_colour PROPERTIES FIXTURES_REQUIRED colour_hash)
 add_test(NAME test_colour_negative COMMAND test_colour ${CMAKE_CURRENT_BINARY_DIR} --no-visibility)
 set_tests_properties(test_colour_negative PROPERTIES WILL_FAIL TRUE)
+
+# Burst merge: a 1-thread run writes the output digest, the default run must reproduce it; without the rejection a
+# moving object ghosts, without the tile flow the motion the seed does not know stays uncorrected.
+add_executable(test_burst test_burst.cpp)
+target_link_libraries(test_burst PRIVATE holoscan_core_static)
+add_test(NAME test_burst_1thread COMMAND test_burst ${CMAKE_CURRENT_BINARY_DIR} --write-hash)
+set_tests_properties(test_burst_1thread PROPERTIES ENVIRONMENT HOLOSCAN_CORE_THREADS=1 FIXTURES_SETUP burst_hash)
+add_test(NAME test_burst COMMAND test_burst ${CMAKE_CURRENT_BINARY_DIR} --check-hash)
+set_tests_properties(test_burst PROPERTIES FIXTURES_REQUIRED burst_hash)
+add_test(NAME test_burst_no_reject_negative COMMAND test_burst ${CMAKE_CURRENT_BINARY_DIR} --no-reject)
+add_test(NAME test_burst_no_flow_negative COMMAND test_burst ${CMAKE_CURRENT_BINARY_DIR} --no-flow)
+set_tests_properties(test_burst_no_reject_negative test_burst_no_flow_negative PROPERTIES WILL_FAIL TRUE)

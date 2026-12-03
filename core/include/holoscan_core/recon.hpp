@@ -70,6 +70,16 @@ struct ReconOptions {
     // Non-empty: the dense stage writes each keyframe's image, row poses and depth map after every stage into this
     // directory (index.json describes the files). For measuring coverage; empty in production.
     std::string dense_debug_dir;
+    // Burst merge (burst.hpp, docs/BURST.md), off at 0. burst_dense = r: frames i-r..i+r (those not blurrier than
+    // frame i by more than burst_max_extra_blur_px) are aligned to every dense view, seeded by the poses, and merged
+    // into it (keyframes and sweep sources alike). burst_track = r: the same for every tracked frame, seeded by the
+    // gyro rotation (holds one merged copy of the luma of every frame).
+    int burst_dense = 0;
+    int burst_track = 0;
+    double burst_max_extra_blur_px = 0.5;
+    // Texture mask of the dense stage: a depth is kept where the 5x5 intensity std is at least this many times the
+    // image noise (dense.texture_mask n_sigma).
+    double texture_n_sigma = 3.0;
     // Accelerometer stream: "" = calibrated (1) if recorded, else uncalibrated (35); "uncal" = 35 first, using
     // its raw values (v[0..2]; the driver's bias estimate in v[3..5] is ignored, the scale stage estimates b_a).
     std::string accel;

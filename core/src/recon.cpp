@@ -17,6 +17,7 @@
 
 #include <cstring>
 
+#include "holoscan_core/burst.hpp"
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/marker.hpp"
 #include "holoscan_core/stereo.hpp"
@@ -450,6 +451,67 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     for (int i = 0; i < n; ++i)
         imgs[i] = GrayImage{frames[i].pixels, frames[i].header.width, frames[i].header.height,
                             static_cast<int>(frames[i].header.row_stride)};
+    // Burst merge before tracking (opt.burst_track = r): frames i-r..i+r aligned to frame i, seeded by the gyro
+    // rotation through the lens (the translation is left to the tile flow), merged into a copy of frame i.
+    std::vector<uint8_t> burst_buf;
+    std::string burst_track_json;
+    if (opt.burst_track > 0) {
+        const int w = frames[0].header.width, H = frames[0].header.height;
+        burst_buf.assign(static_cast<size_t>(n) * w * H, 0);
+        std::vector<M3> Rabs(n);  // camera-to-world of frame i relative to frame 0 (gyro)
+        Rabs[0] = eye3();
+        for (int i = 0; i + 1 < n; ++i) Rabs[i + 1] = Rabs[i] * R_rel[i];
+        BurstParams bp;
+        double eff = 0, wsum = 0, sd = 0, flow = 0, bms = 0;
+        int merged = 0, nb = 0;
+        for (int i = 0; i < n; ++i) {
+            if (cancelled(cancel)) break;
+            report(progress, "tracks", 0.5 * i / n);
+            std::vector<BurstSeedMap> seeds;
+            std::vector<const uint8_t*> px;
+            std::vector<int> strides;
+            for (int j = std::max(0, i - opt.burst_track); j <= std::min(n - 1, i + opt.burst_track); ++j) {
+                if (j == i || !frames[j].pixels || frames[j].header.width != w || frames[j].header.height != H) continue;
+                const M3 Rji = transpose(Rabs[j]) * Rabs[i];  // frame i camera -> frame j camera
+                px.push_back(frames[j].pixels);
+                strides.push_back(static_cast<int>(frames[j].header.row_stride));
+                seeds.push_back([Rji, &K](double x, double y, double* u, double* v) {
+                    double xu, yu;
+                    K.undistort_pixel(x, y, &xu, &yu);
+                    const V3 r = Rji * v3((xu - K.cx) / K.fx, (yu - K.cy) / K.fy, 1.0);
+                    if (!(r[2] > 1e-6)) {
+                        *u = *v = -1e9;
+                        return;
+                    }
+                    double xd, yd;
+                    K.distort_normalized(r[0] / r[2], r[1] / r[2], &xd, &yd);
+                    *u = xd * K.fx + K.cx;
+                    *v = yd * K.fy + K.cy;
+                });
+            }
+            uint8_t* dst = &burst_buf[static_cast<size_t>(i) * w * H];
+            BurstStats st;
+            if (frames[i].pixels && frames[i].header.width == w && frames[i].header.height == H &&
+                burst_merge(frames[i].pixels, w, H, static_cast<int>(frames[i].header.row_stride), px.data(),
+                            strides.data(), w, H, seeds.data(), static_cast<int>(seeds.size()), bp, dst, &st)) {
+                imgs[i] = GrayImage{dst, w, H, w};
+                ++merged;
+                nb += static_cast<int>(seeds.size());
+                eff += st.eff_frames;
+                wsum += st.mean_weight;
+                sd += st.sigma_d_dn;
+                flow += st.flow_median_px;
+                bms += st.ms;
+            }
+        }
+        const double m = std::max(merged, 1);
+        burst_track_json = fmt("{\"radius\": %d, \"frames\": %d, \"neighbours\": %d, \"eff_frames_mean\": %.4f, "
+                               "\"mean_weight\": %.4f, \"sigma_d_dn\": %.4f, \"flow_median_px\": %.4f, \"ms\": %.1f}",
+                               opt.burst_track, merged, nb, eff / m, wsum / m, sd / m, flow / m, bms);
+        emit(log, fmt("tracks: burst merge r=%d on %d frames: %.2f effective frames, sigma_D %.2f DN, flow after "
+                      "gyro seed %.2f px, %.0f ms",
+                      opt.burst_track, merged, eff / m, sd / m, flow / m, bms));
+    }
     TrackerParams tp;
     tp.max_features = opt.max_features;
     report(progress, "tracks", 0.0);
@@ -771,7 +833,8 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
                      ", \"camera_clock\": " + clock_json + ", \"rolling_shutter\": " + rs_json +
                      ", \"readout\": " + readout_json(*out, sfm.readout) + ", \"blur\": " + blur_json + ", \"pose_keyframes\": " +
                      kf_json + ", \"pose_check\": " + pc.json() + ", \"warnings\": " + warn_json +
-                     (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) + "}";
+                     (out->stereo_ba_json.empty() ? std::string() : ", \"stereo_ba\": " + out->stereo_ba_json) +
+                     (burst_track_json.empty() ? std::string() : ", \"burst_track\": " + burst_track_json) + "}";
     out->sfm = std::move(sfm);
     out->scale = sc;
     out->scale_loose = sc0.s;
@@ -1145,11 +1208,111 @@ bool stereo_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
 // ------------------------------------------------------------------------------------------------ dense
 namespace {
 
-std::unique_ptr<DenseView> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i) {
+void depth_range(const PoseEstimate& pr, int i, double* lo, double* med, double* hi);
+
+// Burst merge of a dense view (opt.burst_dense), totals for recon.json.
+struct DenseBurst {
+    int radius = 0;
+    BurstParams params;
+    double max_extra_blur_px = 0.5;
+    int views = 0, neighbours = 0, skipped_blur = 0, failed = 0;
+    double eff_frames = 0, mean_weight = 0, sigma_d = 0, flow_median = 0, ms = 0;
+    std::string json() const {
+        const double nv = std::max(views, 1);
+        return fmt("{\"radius\": %d, \"views\": %d, \"neighbours\": %d, \"skipped_blur\": %d, \"failed\": %d, "
+                   "\"eff_frames_mean\": %.4f, \"mean_weight\": %.4f, \"sigma_d_dn\": %.4f, \"flow_median_px\": %.4f, "
+                   "\"ms\": %.1f}",
+                   radius, views, neighbours, skipped_blur, failed, eff_frames / nv, mean_weight / nv, sigma_d / nv,
+                   flow_median / nv, ms);
+    }
+};
+
+// Merges frames i-r..i+r into view i's undistorted image d->img. Seed: the plane at frame i's median scene depth,
+// fronto-parallel to each reference row, carried through both frames' row poses (rolling shutter) and the lens.
+void burst_dense_view(const CaptureFile& cap, const PoseEstimate& pr, int i, DenseView* d, DenseBurst* bb) {
+    const int n = static_cast<int>(cap.frames.size());
+    const FrameHeaderV1& h = cap.frames[i].header;
+    const Intrinsics& K = pr.K;
+    double lo, med, hi;
+    depth_range(pr, i, &lo, &med, &hi);
+    std::vector<int> js;
+    for (int j = std::max(0, i - bb->radius); j <= std::min(n - 1, i + bb->radius); ++j) {
+        if (j == i || cap.frames[j].header.width != h.width || cap.frames[j].header.height != h.height ||
+            !cap.frames[j].pixels)
+            continue;
+        if (!pr.blur_px.empty() && pr.blur_px[j] > pr.blur_px[i] + bb->max_extra_blur_px) {
+            ++bb->skipped_blur;
+            continue;
+        }
+        js.push_back(j);
+    }
+    std::vector<std::vector<double>> Rj(js.size()), Cj(js.size());
+    std::vector<BurstSeedMap> seeds;
+    std::vector<const uint8_t*> px;
+    std::vector<int> strides;
+    const int H = h.height;
+    for (size_t q = 0; q < js.size(); ++q) {
+        pr.pose_at_rows(js[q], &Rj[q], &Cj[q]);
+        px.push_back(cap.frames[js[q]].pixels);
+        strides.push_back(static_cast<int>(cap.frames[js[q]].header.row_stride));
+        const double* Ri = d->R.data();
+        const double* Ci = d->C.data();
+        const double* Rn = Rj[q].data();
+        const double* Cn = Cj[q].data();
+        seeds.push_back([=, &K](double x, double y, double* u, double* v) {
+            const int row = std::min(std::max(static_cast<int>(std::lround(y)), 0), H - 1);
+            const double* R = Ri + 9 * row;
+            const double* C = Ci + 3 * row;
+            const double xc[3] = {(x - K.cx) / K.fx * med, (y - K.cy) / K.fy * med, med};
+            double X[3];
+            for (int a = 0; a < 3; ++a) X[a] = R[3 * a] * xc[0] + R[3 * a + 1] * xc[1] + R[3 * a + 2] * xc[2] + C[a];
+            // the neighbour row that sees X (fixed point over its row poses), no image-bounds test
+            double uu = x, vv = y;
+            int r = row;
+            for (int it = 0; it < 4; ++it) {
+                const double* Rr = Rn + 9 * r;
+                const double* Cr = Cn + 3 * r;
+                const double e[3] = {X[0] - Cr[0], X[1] - Cr[1], X[2] - Cr[2]};
+                const double zc = Rr[2] * e[0] + Rr[5] * e[1] + Rr[8] * e[2];
+                if (!(zc > 1e-6)) {
+                    *u = *v = -1e9;  // behind the camera: no sample
+                    return;
+                }
+                uu = K.fx * (Rr[0] * e[0] + Rr[3] * e[1] + Rr[6] * e[2]) / zc + K.cx;
+                vv = K.fy * (Rr[1] * e[0] + Rr[4] * e[1] + Rr[7] * e[2]) / zc + K.cy;
+                const int nr = std::min(std::max(static_cast<int>(std::lround(vv)), 0), H - 1);
+                if (nr == r) break;
+                r = nr;
+            }
+            double xd, yd;
+            K.distort_normalized((uu - K.cx) / K.fx, (vv - K.cy) / K.fy, &xd, &yd);
+            *u = xd * K.fx + K.cx;
+            *v = yd * K.fy + K.cy;
+        });
+    }
+    std::vector<uint8_t> out(d->img.size());
+    BurstStats st;
+    if (!burst_merge(d->img.data(), h.width, h.height, h.width, px.data(), strides.data(), h.width, h.height,
+                     seeds.data(), static_cast<int>(js.size()), bb->params, out.data(), &st)) {
+        ++bb->failed;
+        return;
+    }
+    d->img.swap(out);
+    ++bb->views;
+    bb->neighbours += static_cast<int>(js.size());
+    bb->eff_frames += st.eff_frames;
+    bb->mean_weight += st.mean_weight;
+    bb->sigma_d += st.sigma_d_dn;
+    bb->flow_median += st.flow_median_px;
+    bb->ms += st.ms;
+}
+
+std::unique_ptr<DenseView> make_view(const CaptureFile& cap, const PoseEstimate& pr, int i, DenseBurst* bb = nullptr) {
     std::unique_ptr<DenseView> d(new DenseView);
     const FrameHeaderV1& h = cap.frames[i].header;
     d->img = undistort_image(pr.K, cap.frames[i].pixels, h.width, h.height, static_cast<int>(h.row_stride));
     pr.pose_at_rows(i, &d->R, &d->C);
+    if (bb && bb->radius > 0) burst_dense_view(cap, pr, i, d.get(), bb);
     RowPoseView& v = d->v;
     v.width = h.width;
     v.height = h.height;
@@ -1351,8 +1514,23 @@ bool reconstruct_dense(const CaptureFile& cap, const PoseEstimate& pr, const std
         s.weight = pr.blur_px.empty() ? 1.0 : 1.0 / (1.0 + pr.blur_px[r] * pr.blur_px[r]);
         return s;
     };
-    return dense_from_plan(plan, [&](int i) { return make_view(cap, pr, i); }, out_dir, opt, dense_json, mesh_out,
-                           error, log, progress, cancel);
+    // Burst merge into every dense view (docs/BURST.md). dense_from_plan makes the views in order on one thread (the
+    // first before its CPU lane starts, the rest on the lane), so the counters need no lock.
+    DenseBurst bb;
+    bb.radius = std::max(0, opt.burst_dense);
+    bb.max_extra_blur_px = opt.burst_max_extra_blur_px;
+    DenseBurst* bp = bb.radius > 0 ? &bb : nullptr;
+    const bool ok = dense_from_plan(plan, [&](int i) { return make_view(cap, pr, i, bp); }, out_dir, opt, dense_json,
+                                    mesh_out, error, log, progress, cancel);
+    if (ok && bp) {
+        emit(log, fmt("dense: burst merge r=%d on %d views (%d neighbours, %d left out as blurrier): %.2f effective "
+                      "frames, %.0f ms",
+                      bb.radius, bb.views, bb.neighbours, bb.skipped_blur,
+                      bb.eff_frames / std::max(bb.views, 1), bb.ms));
+        if (!dense_json->empty() && dense_json->back() == '}')
+            dense_json->insert(dense_json->size() - 1, ", \"burst\": " + bb.json());
+    }
+    return ok;
 }
 
 bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const std::string& out_dir,
@@ -1395,6 +1573,7 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
     };
     CoarseToFineParams cp;
     cp.levels = std::max(1, opt.dense_levels);
+    cp.texture_n_sigma = opt.texture_n_sigma;
     CoarseToFineStats cstats;
     const double vox = opt.voxel_m > 0 ? opt.voxel_m : std::min(0.01, std::max(0.0015, 2.0 * depth_med / plan.fx));
     // Truncation: at least 4 voxels, and at least dense_trunc_labels sweep labels of depth at the median depth (median

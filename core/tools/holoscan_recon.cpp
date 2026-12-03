@@ -38,7 +38,8 @@ int main(int argc, char** argv) {
                      "[--accel uncal] [--gpu | --gpu-only] [--marker 4x4_50|5x5_100] "
                      "[--marker-size-mm 60] [--marker-ids 0,3] [--marker-report-only] [--stereo auto|off] "
                      "[--stereo-report-only] [--no-stereo-ba] [--stereo-ba-rate RAD_S] [--stereo-frames N] "
-                     "[--dense-debug DIR] [--dense-from] [--quiet]\n");
+                     "[--dense-debug DIR] [--dense-from] [--burst-dense R] [--burst-track R] [--texture-sigma X] "
+                     "[--quiet]\n");
         return 2;
     }
     ReconOptions opt;
@@ -127,6 +128,12 @@ int main(int argc, char** argv) {
             opt.dense_trunc_labels = std::atof(argv[++i]);
         } else if (a == "--speckle-px" && i + 1 < argc) {
             opt.dense_speckle_px = std::atoi(argv[++i]);
+        } else if (a == "--burst-dense" && i + 1 < argc) {  // docs/BURST.md: merge frames i-r..i+r into dense views
+            opt.burst_dense = std::atoi(argv[++i]);
+        } else if (a == "--burst-track" && i + 1 < argc) {  // ... into every tracked frame
+            opt.burst_track = std::atoi(argv[++i]);
+        } else if (a == "--texture-sigma" && i + 1 < argc) {  // texture mask threshold, x image noise (default 3)
+            opt.texture_n_sigma = std::atof(argv[++i]);
         } else if (a == "--quiet") {
             quiet = true;
         } else {

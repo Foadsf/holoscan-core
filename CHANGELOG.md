@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Burst merge of neighbouring frames, opt-in and off by default (`holoscan_recon --burst-dense R [--burst-ref-only]`, `--burst-track R`; [docs/BURST.md](docs/BURST.md)). Frames i−R..i+R are aligned to a frame (a seed from the plane at the median depth through the rolling-shutter row poses, or from the gyro before poses exist, then coarse-to-fine tile flow) and merged robustly against a per-intensity noise model, on the frame's own pixel grid. The unit test gives 2.8× noise reduction with < 0.02 px shift and no ghost of a moving object; two negative controls (no rejection, no flow) must fail. It does not help 3D enough to turn on:
+  - Tracking merge: fewer tracks, higher reprojection error, metric scale moved 4–58 % on four scans.
+  - Dense merge: dense coverage rises (175125: 28 → 52 %), but lowering the texture-mask threshold alone gives more (63 %) at no cost; on top of that the merge adds 2.6–4.5 points, no lower mesh noise on flat regions, and +45 s (+48 %) on the SM-N950F for scan 175125.
+- `holoscan_recon --texture-sigma X` (ReconOptions `texture_n_sigma`, default 3, unchanged): the texture-mask threshold of the depth stage, × image noise. Added as the control for the burst merge.
 - Dense coverage on plain and dark surfaces. On hand-held scans most of the surface was lost between the plane sweep and the mesh. On the microscope scan 175125, 85.6 % of keyframe pixels had a swept depth, 32.1 % survived the 5×5 texture mask (none on low-texture pixels), and 3.6 % survived the 1 % consistency filter, whose tolerance is below one sweep label (about 2 % of depth there). The changes:
   - **Coarser sweeps.** The sweep also runs at 1/2 and 1/4 resolution, each gated by texture at its own scale. Coarse depths fill holes only where they agree with the finer depths around them (`depth_coarse_to_fine`).
   - **Visibility filter.** A depth needs 2 of the ±3 neighbouring keyframes to agree within max(1 %, one label), and is dropped when more neighbours see past it than agree with it (`filter_depth_visibility`).
