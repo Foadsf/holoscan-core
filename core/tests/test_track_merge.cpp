@@ -142,6 +142,21 @@ int main(int argc, char** argv) {
     CHECK(long_tracks >= 400);
     CHECK(wrong <= info.merges / 500);
     CHECK(out.size() == tr.size());
+    // guided matching (camera centres and points from an adjustment): the true ones here
+    {
+        std::vector<V3> P(NF), X(tr.n_tracks);
+        for (int f = 0; f < NF; ++f) P[f] = camera_centre(f);
+        for (size_t o = 0; o < tr.size(); ++o) X[tr.track[o]] = pts[truth[o]];
+        TrackMergeInfo gi;
+        const Tracks g = merge_tracks_long_range(imgs, tr, K, R_gyro, prm, &gi, &P, &X);
+        std::map<int, std::set<int>> gp;
+        for (size_t o = 0; o < g.size(); ++o) gp[g.track[o]].insert(truth[o]);
+        int gw = 0;
+        for (const auto& kv : gp) gw += kv.second.size() > 1;
+        std::printf("guided: %s, wrong tracks %d\n", gi.json().c_str(), gw);
+        CHECK(gi.merges >= 1400);
+        CHECK(gw <= gi.merges / 500);
+    }
     // the same input gives the same output
     TrackMergeInfo info2;
     const Tracks out2 = merge_tracks_long_range(imgs, tr, K, R_gyro, prm, &info2);

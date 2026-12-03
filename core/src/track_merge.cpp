@@ -114,12 +114,13 @@ struct MapCtx {
     M3 H;            // a-undistorted-pixel -> b-undistorted-pixel (homogeneous)
     bool identity;
     double u0, v0;   // the feature's own pixel in the sampled image (identity map)
+    double scale;    // offsets in a's view times this (depth in a / depth in b: the patch's size change)
 };
 
 std::array<double, 2> map_offset(const void* c, double du, double dv) {
     const MapCtx& m = *static_cast<const MapCtx*>(c);
     if (m.identity) return {m.u0 + du, m.v0 + dv};
-    const V3 x = m.H * v3(m.ua + du, m.va + dv, 1.0);
+    const V3 x = m.H * v3(m.ua + m.scale * du, m.va + m.scale * dv, 1.0);
     const double xn = (x[0] / x[2] - m.K->cx) / m.K->fx, yn = (x[1] / x[2] - m.K->cy) / m.K->fy;
     double xd = xn, yd = yn;
     if (m.K->has_distortion()) m.K->distort_normalized(xn, yn, &xd, &yd);
@@ -188,7 +189,10 @@ double sampson_sq(const M3& E, const std::array<double, 4>& m) {
 }
 
 Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks& tr, const Intrinsics& K,
-                               const std::vector<M3>& R_cw, const TrackMergeParams& p, TrackMergeInfo* info) {
+                               const std::vector<M3>& R_cw, const TrackMergeParams& p, TrackMergeInfo* info,
+                               const std::vector<V3>* P, const std::vector<V3>* X) {
+    const bool guided = P && X && static_cast<int>(P->size()) == static_cast<int>(imgs.size()) &&
+                        static_cast<int>(X->size()) == tr.n_tracks;
     const auto t0 = std::chrono::steady_clock::now();
     TrackMergeInfo inf;
     inf.tracks_before = tr.n_tracks;
@@ -203,7 +207,7 @@ Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks&
     // undistorted pixel of every observation
     std::vector<double> uu(tr.size()), vv(tr.size());
     for (size_t o = 0; o < tr.size(); ++o) {
-        if (K.has_distortion()) K.undistort_pixel(tr.u[o], tr.v[o], &uu[o], &vv[o]);
+        if (K.has_distortion() && !p.pixels_undistorted) K.undistort_pixel(tr.u[o], tr.v[o], &uu[o], &vv[o]);
         else uu[o] = tr.u[o], vv[o] = tr.v[o];
     }
     // features per anchor: a spread subset of its observations
@@ -224,7 +228,7 @@ Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks&
         dok[a].assign(feats[a].size(), 0);
         for (size_t i = 0; i < feats[a].size(); ++i) {
             const int o = feats[a][i];
-            MapCtx c{&K, uu[o], vv[o], eye3(), false, 0, 0};  // same construction as the mapped view
+            MapCtx c{&K, uu[o], vv[o], eye3(), false, 0, 0, 1.0};  // same construction as the mapped view
             dok[a][i] = brief256(g, &c, map_offset, desc[a][i].data()) ? 1 : 0;
         }
     });
@@ -271,23 +275,80 @@ Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks&
         const M3 H = Kp * transpose(R_cw[fb]) * R_cw[fa] * Ki;
         M3 Hi;
         inv3(H, &Hi);
-        // b's descriptors in a's view: each b feature mapped to a's image first (centre of the pattern there)
-        std::vector<std::array<uint32_t, 8>> db(feats[b].size());
-        std::vector<char> okb(feats[b].size(), 0);
-        for (size_t j = 0; j < feats[b].size(); ++j) {
+        // b's descriptors in a's view: each b feature mapped to a's image first (centre of the pattern there).
+        // Guided (P, X given): the feature's point projects into a at xp, the search stays within guide_px of it,
+        // and the pattern takes the patch's size change (depth in a over depth in b).
+        const size_t na = feats[a].size(), nb = feats[b].size();
+        std::vector<std::array<uint32_t, 8>> db(nb);
+        std::vector<char> okb(nb, 0);
+        std::vector<std::array<double, 2>> xp(nb, {NAN, NAN});
+        for (size_t j = 0; j < nb; ++j) {
             const int o = feats[b][j];
             const V3 xa = Hi * v3(uu[o], vv[o], 1.0);
-            MapCtx c{&K, xa[0] / xa[2], xa[1] / xa[2], H, false, 0, 0};
+            double sc = 1.0;
+            if (guided) {
+                const V3& Xw = (*X)[tr.track[o]];
+                const V3 ca = mtv(R_cw[fa], Xw - (*P)[fa]), cb = mtv(R_cw[fb], Xw - (*P)[fb]);
+                if (!(ca[2] > 0 && cb[2] > 0)) continue;
+                sc = ca[2] / cb[2];
+                xp[j] = {K.fx * ca[0] / ca[2] + K.cx, K.fy * ca[1] / ca[2] + K.cy};
+            }
+            MapCtx c{&K, xa[0] / xa[2], xa[1] / xa[2], H, false, 0, 0, sc};
             okb[j] = brief256(imgs[fb], &c, map_offset, db[j].data()) ? 1 : 0;
         }
-        // mutual nearest neighbours with ratio and distance tests
-        const size_t na = feats[a].size(), nb = feats[b].size();
+        // Guided: the pose error between two parts of a scan far apart in time is close to a uniform image shift
+        // over the field of view. First vote for that shift with every candidate within guide_px whose descriptor
+        // is close (a 2D histogram of offsets, 2 px cells), then match within refine_px of prediction + shift, where
+        // the ratio test can separate a feature from repeated texture (a chessboard's period is ~40 px at 0.6 m).
+        double sx = 0, sy = 0, r_px = p.guide_px;
+        const double gp = p.guide_px;
+        if (guided) {
+            const int nbin = static_cast<int>(std::ceil(gp)) + 1;  // 2 px cells over [-gp, gp]
+            std::vector<int> hist(static_cast<size_t>(nbin) * nbin, 0);
+            for (size_t i = 0; i < na; ++i) {
+                if (!dok[a][i]) continue;
+                const int oa = feats[a][i];
+                for (size_t j = 0; j < nb; ++j) {
+                    if (!okb[j]) continue;
+                    const double dx = uu[oa] - xp[j][0], dy = vv[oa] - xp[j][1];
+                    if (!(dx * dx + dy * dy <= gp * gp)) continue;
+                    if (hamming(desc[a][i].data(), db[j].data()) > p.vote_hamming) continue;
+                    const int bx = static_cast<int>(std::floor((dx + gp) / 2.0)), by = static_cast<int>(std::floor((dy + gp) / 2.0));
+                    if (bx >= 0 && by >= 0 && bx < nbin && by < nbin) ++hist[static_cast<size_t>(by) * nbin + bx];
+                }
+            }
+            int best = -1, bv = 0;
+            for (int by = 0; by < nbin; ++by)
+                for (int bx = 0; bx < nbin; ++bx) {
+                    int v = 0;  // 3x3 cells (6 px box)
+                    for (int ky = std::max(0, by - 1); ky <= std::min(nbin - 1, by + 1); ++ky)
+                        for (int kx = std::max(0, bx - 1); kx <= std::min(nbin - 1, bx + 1); ++kx) v += hist[static_cast<size_t>(ky) * nbin + kx];
+                    if (v > bv) {
+                        bv = v;
+                        best = by * nbin + bx;
+                    }
+                }
+            if (best < 0 || bv < p.min_inliers / 2) {
+                n_matches[pi] = 0;
+                return;
+            }
+            sx = (best % nbin) * 2.0 + 1.0 - gp;
+            sy = (best / nbin) * 2.0 + 1.0 - gp;
+            r_px = p.refine_px;
+        }
+        // nearest neighbours with ratio and distance tests: mutual (global), or within r_px of prediction + shift
         std::vector<int> best_ab(na, -1), best_ba(nb, -1), dist_ab(na, 1 << 20), second_ab(na, 1 << 20);
-        std::vector<int> dist_ba(nb, 1 << 20);
+        std::vector<int> dist_ba(nb, 1 << 20), second_ba(nb, 1 << 20);
+        const double g2 = r_px * r_px;
         for (size_t i = 0; i < na; ++i) {
             if (!dok[a][i]) continue;
+            const int oa = feats[a][i];
             for (size_t j = 0; j < nb; ++j) {
                 if (!okb[j]) continue;
+                if (guided) {
+                    const double dx = uu[oa] - xp[j][0] - sx, dy = vv[oa] - xp[j][1] - sy;
+                    if (!(dx * dx + dy * dy <= g2)) continue;
+                }
                 const int d = hamming(desc[a][i].data(), db[j].data());
                 if (d < dist_ab[i]) {
                     second_ab[i] = dist_ab[i];
@@ -297,23 +358,24 @@ Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks&
                     second_ab[i] = d;
                 }
                 if (d < dist_ba[j]) {
+                    second_ba[j] = dist_ba[j];
                     dist_ba[j] = d;
                     best_ba[j] = static_cast<int>(i);
+                } else if (d < second_ba[j]) {
+                    second_ba[j] = d;
                 }
             }
-        }
-        std::vector<std::array<double, 4>> m;
+        }        std::vector<std::array<double, 4>> m;
         std::vector<std::pair<int, int>> mo;
         for (size_t i = 0; i < na; ++i) {
             const int j = best_ab[i];
             if (j < 0 || best_ba[j] != static_cast<int>(i) || dist_ab[i] > p.max_hamming ||
-                dist_ab[i] >= p.ratio * second_ab[i])
+                dist_ab[i] >= p.ratio * second_ab[i] || dist_ba[j] >= p.ratio * second_ba[j])
                 continue;
             const int oa = feats[a][i], ob = feats[b][j];
             m.push_back({(uu[oa] - K.cx) / K.fx, (vv[oa] - K.cy) / K.fy, (uu[ob] - K.cx) / K.fx, (vv[ob] - K.cy) / K.fy});
             mo.push_back({oa, ob});
-        }
-        n_matches[pi] = static_cast<int>(m.size());
+        }        n_matches[pi] = static_cast<int>(m.size());
         if (static_cast<int>(m.size()) < std::max(p.min_inliers, 8)) return;
         Rng rng(static_cast<uint64_t>(fa) * 1000003ull + static_cast<uint64_t>(fb));
         int best_n = 0;

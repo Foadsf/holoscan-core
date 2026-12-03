@@ -42,6 +42,10 @@ struct TrackMergeParams {
     double min_inlier_ratio = 0.5;    // of the mutual matches
     int local_neighbours = 6;         // local consistency: nearest inlier neighbours in the earlier anchor
     double local_px = 2.0;            // ... whose median displacement (rotation removed) a match must stay within
+    bool pixels_undistorted = false;  // tr.u, tr.v are already undistorted pixels (samples are still taken in imgs)
+    double guide_px = 60.0;           // guided matching: the shift vote looks this far from the predicted position
+    int vote_hamming = 56;            // ... counting candidates this close in descriptor
+    double refine_px = 8.0;           // ... then matches within this of prediction + voted shift
 };
 
 struct TrackMergeInfo {
@@ -52,10 +56,13 @@ struct TrackMergeInfo {
 };
 
 // imgs: the frames the tracks were measured in (raw, distorted pixels); tr: tracks in those pixels; R_cw: per frame
-// the camera-to-world rotation from the gyro (any fixed world). Returns tr with merged track ids, renumbered densely
-// in order of first observation.
+// the camera-to-world rotation from the gyro (any fixed world). With P (camera centre per frame) and X (point per
+// track of tr) from an adjustment, matching is guided: a feature of the later anchor is searched within guide_px of
+// its point's projection into the earlier one, with the pattern scaled by the depth ratio (the scan's distance to
+// the scene changes). Returns tr with merged track ids, renumbered densely in order of first observation.
 Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks& tr, const Intrinsics& K,
-                               const std::vector<M3>& R_cw, const TrackMergeParams& p, TrackMergeInfo* info);
+                               const std::vector<M3>& R_cw, const TrackMergeParams& p, TrackMergeInfo* info,
+                               const std::vector<V3>* P = nullptr, const std::vector<V3>* X = nullptr);
 
 // Building blocks (exposed for tests).
 // 256-bit descriptor of image g at pixel (u, v): pairs of samples of a 3x3 mean at pattern offsets mapped by map

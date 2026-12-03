@@ -57,6 +57,7 @@ def _score(scene, path_scale=1.0):
     ids, X, rms, nobs, nb = pb.board_corners(cap, rec, pb.Trajectory(t), board, make_detector(board))
     assert nb >= 20 and len(ids) >= 40
     m, (R, tt) = pb.board_metrics(ids, X, 10, 0.020, 0.020)
+    m["segments"] = pb.segment_scales(pb.board_corners.last_obs, 10, 0.020, 0.020, seg=12)
     return m, R, tt, X
 
 
@@ -65,6 +66,7 @@ def test_true_geometry_recovered(scene):
     assert abs(m["edge_scale_error_pct"]) < 0.15
     assert m["corner_rms_se3_mm"] < 0.3
     assert m["corner_flatness_rms_mm"] < 0.1
+    assert abs(m["segments"]["median_pct"]) < 0.3 and len(m["segments"]["segments"]) == 2
     # a mesh lying on the triangulated board scores near zero against the board plane; a 3 mm offset shows as 3 mm
     g = np.stack(np.meshgrid(np.linspace(0.03, 0.17, 40), np.linspace(0.03, 0.13, 30)), -1).reshape(-1, 2)
     V_board = np.c_[g, np.zeros(len(g))]
@@ -81,6 +83,7 @@ def test_wrong_scale_shows(scene):
     assert 1.7 < m["edge_scale_error_pct"] < 2.3
     assert m["corner_rms_se3_mm"] > 0.5
     assert abs(m["sim3_scale_error_pct"] - 2.0) < 0.4
+    assert 1.6 < m["segments"]["median_pct"] < 2.4
 
 
 def test_table_runs(tmp_path, capsys):

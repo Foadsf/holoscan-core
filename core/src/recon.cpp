@@ -484,18 +484,6 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
         *error = "cancelled";
         return false;
     }
-    std::string merge_json;
-    if (opt.long_tracks) {
-        std::vector<M3> R_cw(n);
-        for (int i = 0; i < n; ++i) R_cw[i] = gyro.rotation_s(a0[i]);
-        TrackMergeInfo mi;
-        tr = merge_tracks_long_range(imgs, tr, K, R_cw, opt.track_merge, &mi);
-        merge_json = mi.json();
-        emit(log, fmt("long-range tracks: %d anchors, %d of %d pairs verified (%d inliers of %d matches), %d merges "
-                      "(%d refused: shared frame), tracks %d -> %d (%.0f ms)",
-                      mi.anchors, mi.pairs_verified, mi.pairs_tried, mi.inliers, mi.matches, mi.merges, mi.conflicts,
-                      mi.tracks_before, mi.tracks_after, mi.ms));
-    }
     if (K.has_distortion()) {
         for (size_t o = 0; o < tr.size(); ++o) K.undistort_pixel(tr.u[o], tr.v[o], &tr.u[o], &tr.v[o]);
         emit(log, fmt("lens distortion [%.4f, %.4f, %.4f, %.4f, %.4f] (%s): observations undistorted", K.dist[0],
@@ -541,6 +529,63 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     }
     emit(log, fmt("BA: rms %.3f px, inliers %.3f, t_d %.3f ms, b_g [%.5f, %.5f, %.5f]", sfm.rms_px, sfm.inlier_ratio,
                   sfm.t_d * 1e3, sfm.b_g[0], sfm.b_g[1], sfm.b_g[2]));
+    // Long-range tracks (track_merge.hpp): with the gyro bias and t_d of this adjustment the gyro rotations hold over
+    // the whole scan, so features are re-identified between frames far apart in time; the adjustment then runs again
+    // from its own solution with the merged tracks (merges it cannot reconcile are dropped by its outlier rounds).
+    std::string merge_json;
+    if (opt.long_tracks) {
+        const std::vector<double> an = tm.anchors(gyro, sfm.t_d);
+        std::vector<M3> R_cw(n);
+        for (int i = 0; i < n; ++i) R_cw[i] = gyro.rotation_s(an[i], &sfm.b_g);
+        TrackMergeParams mp = opt.track_merge;
+        mp.pixels_undistorted = true;  // the adjustment's tracks are undistorted pixels
+        TrackMergeInfo mi;
+        const Tracks merged = merge_tracks_long_range(imgs, sfm.tracks, K, R_cw, mp, &mi, &sfm.positions, &sfm.points);
+        emit(log, fmt("long-range tracks: %d anchors, %d of %d pairs verified (%d inliers of %d matches), %d merges "
+                      "(%d refused: shared frame), tracks %d -> %d (%.0f ms)",
+                      mi.anchors, mi.pairs_verified, mi.pairs_tried, mi.inliers, mi.matches, mi.merges, mi.conflicts,
+                      mi.tracks_before, mi.tracks_after, mi.ms));
+        std::string ba2 = "null";
+        if (mi.merges > 0) {
+            std::vector<V3> X1(merged.n_tracks);
+            std::vector<char> set(merged.n_tracks, 0);
+            for (size_t o = 0; o < merged.size(); ++o) {
+                const int t = merged.track[o];
+                if (!set[t]) X1[t] = sfm.points[sfm.tracks.track[o]];
+                set[t] = 1;
+            }
+            BaOptions bo2 = bo;
+            bo2.b_g0 = sfm.b_g;
+            // the first adjustment already cleaned the tracks: one wide round only drops merges it cannot reconcile
+            // (rerunning its relative 3-sigma rounds would thin out good tracks a second time)
+            bo2.reject_k = {8.0};
+            SfmResult s2 = bundle_adjust(K, gyro, tm, merged, sfm.positions, X1, sfm.t_d, bo2, cancel);
+            if (cancelled(cancel)) {
+                *error = "cancelled";
+                return false;
+            }
+            // tracks that still span the gap after the outlier rounds
+            int spanning = 0;
+            {
+                std::vector<int> lo(s2.tracks.n_tracks, n), hi(s2.tracks.n_tracks, -1);
+                for (size_t o = 0; o < s2.tracks.size(); ++o) {
+                    lo[s2.tracks.track[o]] = std::min(lo[s2.tracks.track[o]], s2.tracks.frame[o]);
+                    hi[s2.tracks.track[o]] = std::max(hi[s2.tracks.track[o]], s2.tracks.frame[o]);
+                }
+                for (int t = 0; t < s2.tracks.n_tracks; ++t) spanning += hi[t] - lo[t] >= mp.min_gap_frames * 2;
+            }
+            emit(log, fmt("BA with long-range tracks: rms %.3f px (was %.3f), inliers %.3f, t_d %.3f ms, %d tracks "
+                          "span >= %d frames", s2.rms_px, sfm.rms_px, s2.inlier_ratio, s2.t_d * 1e3, spanning,
+                          mp.min_gap_frames * 2));
+            ba2 = "{\"rms_px\": " + json_num(s2.rms_px) + ", \"rms_px_before\": " + json_num(sfm.rms_px) +
+                  ", \"inlier_ratio\": " + json_num(s2.inlier_ratio) + ", \"long_tracks_kept\": " +
+                  std::to_string(spanning) + "}";
+            sfm = std::move(s2);
+        }
+        merge_json = mi.json();
+        merge_json.back() = ',';
+        merge_json += " \"ba\": " + ba2 + "}";
+    }
 
     // loosely coupled scale, then the tightly coupled VI-BA
     report(progress, "scale", 0.0);

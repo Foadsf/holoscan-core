@@ -795,7 +795,7 @@ SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const Fram
     std::vector<double> x;
     for (int f = 1; f < n; ++f) x.insert(x.end(), P0[f].begin(), P0[f].end());
     for (const auto& p : X0) x.insert(x.end(), p.begin(), p.end());
-    x.insert(x.end(), {0.0, 0.0, 0.0, t_d0});
+    x.insert(x.end(), {opt.b_g0[0], opt.b_g0[1], opt.b_g0[2], t_d0});
     const double scale_ref = norm(P0[n - 1]);
     std::string info = "{";
     std::vector<double> err, z;

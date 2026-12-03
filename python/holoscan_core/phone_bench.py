@@ -140,7 +140,8 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
         rays = np.einsum("nij,nj->ni", R, np.c_[xn, np.ones(len(xn))])
         rays /= np.linalg.norm(rays, axis=1, keepdims=True)
         for k, i in enumerate(ids):
-            obs.setdefault(int(i), []).append((p[k], rays[k], R[k], pts[k]))
+            obs.setdefault(int(i), []).append((p[k], rays[k], R[k], pts[k], fi))
+    board_corners.last_obs = obs   # per corner: (centre, ray, R, pixel), for segment_scales
     out_ids, out_X, out_rms, out_n = [], [], [], []
     for i, o in sorted(obs.items()):
         if len(o) < min_obs:
@@ -171,6 +172,35 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
         out_rms.append(float(np.sqrt(np.mean(e[w > 0] ** 2))))
         out_n.append(int(w.sum()))
     return np.array(out_ids, int), np.array(out_X).reshape(-1, 3), np.array(out_rms), np.array(out_n), n_board
+
+
+def segment_scales(obs: dict, nx: int, sq_x: float, sq_y: float, seg: int = 100) -> dict:
+    """Board edge scale from corners triangulated within each segment of `seg` frames alone: the local metric scale
+    of the path, and its spread over the scan (a drifting path gives each segment its own size)."""
+    cols = nx - 1
+    last = max((x[4] for o in obs.values() for x in o), default=-1)
+    rows = []
+    for s0 in range(0, last + 1, seg):
+        Xs = {}
+        for i, o in obs.items():
+            oo = [x for x in o if s0 <= x[4] < s0 + seg]
+            if len(oo) < 6:
+                continue
+            b = np.array([x[1] for x in oo])
+            m = b.mean(0) / np.linalg.norm(b.mean(0))
+            if np.degrees(np.arccos(np.clip(np.min(b @ m), -1, 1))) < 0.5:
+                continue
+            Xs[i] = triangulate(np.array([x[0] for x in oo]), b)
+        r = [np.linalg.norm(Xs[i + 1] - Xs[i]) / sq_x for i in Xs if i % cols != cols - 1 and i + 1 in Xs]
+        r += [np.linalg.norm(Xs[i + cols] - Xs[i]) / sq_y for i in Xs if i + cols in Xs]
+        if len(r) >= 10:
+            rows.append((s0, len(Xs), 100 * (float(np.median(r)) - 1)))
+    if not rows:
+        return {}
+    e = np.array([r[2] for r in rows])
+    return {"segment_frames": seg, "segments": [{"first_frame": a, "corners": b, "edge_scale_error_pct": c} for a, b, c in rows],
+            "median_pct": float(np.median(e)), "sd_pct": float(np.std(e, ddof=1)) if len(e) > 1 else 0.0,
+            "range_pct": float(e.max() - e.min())}
 
 
 def board_metrics(ids, X, nx: int, sq_x: float, sq_y: float) -> dict:
@@ -351,6 +381,7 @@ def run(a) -> int:
                 out["dense_" + name.split(".")[0]] = dense_metrics(read_ply_vertices(p), R, t, nx, ny, sq_x, sq_y)
     else:
         out["board"]["error"] = f"only {len(ids)} corners triangulated"
+    out["board_segments"] = segment_scales(board_corners.last_obs, nx, sq_x, sq_y)
     profile = json.loads(a.profile.read_text()) if a.profile else {}
     pc = profile_camera(profile, rec, stereo, W, H) if profile else None
     if a.selfcal:
@@ -385,7 +416,8 @@ METRICS = [("board", "edge_scale_error_pct", "edge scale %"), ("board", "edge_er
            ("board", "corner_flatness_rms_mm", "corner flat mm"), ("dense_mesh", "to_board_rms_mm", "mesh-board RMS mm"),
            ("dense_mesh", "to_board_median_abs_mm", "mesh-board med mm"), ("dense_mesh", "flatness_rms_mm", "mesh flat mm"),
            ("dense_mesh", "board_area_coverage_pct", "coverage %"), ("path_scale", "scale_error_pct", "path scale %"),
-           ("path_scale_selfcal", "scale_error_pct", "path scale (selfcal lens) %")]
+           ("path_scale_selfcal", "scale_error_pct", "path scale (selfcal lens) %"),
+           ("board_segments", "median_pct", "segment scale median %"), ("board_segments", "sd_pct", "segment scale SD %")]
 
 
 def table(a) -> int:
