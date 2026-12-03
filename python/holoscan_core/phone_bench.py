@@ -298,6 +298,19 @@ def focus_summary(cap) -> dict:
             "p95_diopters": float(np.percentile(fd, 95))}
 
 
+def path_scale(a, rec: dict, profile_path: Path) -> dict:
+    """charuco_truth (PnP camera centres with profile_path's lens against the trajectory), as a dict."""
+    import contextlib
+    import io
+    from . import charuco_truth
+    buf = io.StringIO()
+    args = [a.mcap, str(a.recon_dir), "--profile", str(profile_path), "--camera", str(rec.get("camera_id", a.camera)),
+            "--squares", a.squares, "--square-mm", str(a.square_mm), "--marker-mm", str(a.marker_mm), "--json"]
+    with contextlib.redirect_stdout(buf):
+        rc = charuco_truth.main(args)
+    return json.loads(buf.getvalue().strip().splitlines()[-1]) if rc == 0 else {"error": rc}
+
+
 # ---------------------------------------------------------------------------------------------- commands
 
 def run(a) -> int:
@@ -343,15 +356,19 @@ def run(a) -> int:
     if a.selfcal:
         out["selfcal"] = selfcal(cap, board, det, pc)
     if a.profile:
-        from . import charuco_truth
-        import contextlib
-        import io
-        buf = io.StringIO()
-        args = [a.mcap, str(a.recon_dir), "--profile", str(a.profile), "--camera", str(rec.get("camera_id", a.camera)),
-                "--squares", a.squares, "--square-mm", str(a.square_mm), "--marker-mm", str(a.marker_mm), "--json"]
-        with contextlib.redirect_stdout(buf):
-            rc = charuco_truth.main(args)
-        out["path_scale"] = json.loads(buf.getvalue().strip().splitlines()[-1]) if rc == 0 else {"error": rc}
+        out["path_scale"] = path_scale(a, rec, a.profile)
+        sc = (out.get("selfcal") or {}).get("dist_fixed") or {}
+        if "fx" in sc and pc is not None:
+            # the same check with this scan's own lens (selfcal), so a profile focal length off at the scan's focus
+            # does not move the truth: a profile for exactly this image, distortion kept
+            import tempfile
+            key = "2.wide" if stereo else str(rec.get("camera_id", a.camera))
+            cam = {"width": W, "height": H, "fx": sc["fx"], "fy": sc["fy"], "cx": sc["cx"], "cy": sc["cy"],
+                   "dist": pc["dist"], **{k: v for k, v in profile["cameras"][key].items() if k == "rolling_shutter_ms"}}
+            with tempfile.TemporaryDirectory() as td:
+                p = Path(td) / "selfcal.json"
+                p.write_text(json.dumps({"name": "selfcal", "cameras": {key: cam}}))
+                out["path_scale_selfcal"] = path_scale(a, rec, p)
     out["bench_s"] = round(time.time() - t0, 1)
     text = json.dumps(out, indent=1, default=float)
     if a.out:
@@ -367,7 +384,8 @@ METRICS = [("board", "edge_scale_error_pct", "edge scale %"), ("board", "edge_er
            ("board", "corner_rms_se3_mm", "corners SE3 mm"), ("board", "corner_rms_sim3_mm", "corners Sim3 mm"),
            ("board", "corner_flatness_rms_mm", "corner flat mm"), ("dense_mesh", "to_board_rms_mm", "mesh-board RMS mm"),
            ("dense_mesh", "to_board_median_abs_mm", "mesh-board med mm"), ("dense_mesh", "flatness_rms_mm", "mesh flat mm"),
-           ("dense_mesh", "board_area_coverage_pct", "coverage %"), ("path_scale", "scale_error_pct", "path scale %")]
+           ("dense_mesh", "board_area_coverage_pct", "coverage %"), ("path_scale", "scale_error_pct", "path scale %"),
+           ("path_scale_selfcal", "scale_error_pct", "path scale (selfcal lens) %")]
 
 
 def table(a) -> int:
