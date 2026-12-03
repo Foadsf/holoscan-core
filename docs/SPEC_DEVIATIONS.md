@@ -51,7 +51,7 @@ HoloScan Core started from three inputs: a design conversation ("Android Smartph
 
 | Source | Here |
 |---|---|
-| "Verified" C++ invariants compiled in the sandbox | Core unit tests in CI on Linux x86_64 and arm64, Windows and macOS |
+| "Verified" C++ invariants compiled in the sandbox | Core unit tests in CI on Linux x86_64; the NDK build, JVM unit tests and on-device tests on emulators API 21–35 (android.yml); Vulkan parity on lavapipe. Desktop targets (macOS, Linux arm64, Windows core tests) were dropped on 2026-12-03 by user decision: the product is the Android app, and Windows stays only for the twin and host tools |
 | Lean 4 skeleton (never run by its author, imported Mathlib) | Core Lean only, no Mathlib; every theorem builds, a grep gate rejects `sorry`/`admit`/`axiom`/`native_decide`, and an axiom audit allows only `propext`, `Quot.sound`, `Classical.choice` ([lean/README.md](../lean/README.md)) |
 | Vulkan probe on a Mali-G76 | Vulkan 1.0 compute loaded at run time; bit-exact parity of the GPU and CPU Census 5×5 on Mesa lavapipe in CI, with a negative control that must fail. The plane sweep + SGM runs on the GPU in the app (Mali-G71 on the SM-N950F, parity self-test on the phone) and on host GPUs; fp32 on the GPU, so parity is ≥ 97 % of pixels within 1 % depth rather than bit-exact |
 | Tests on the phone | The sim3d SM-N950F digital twin over real adb (install, intents, files, pull), plus Android emulators API 21–35 in CI. **Open**: no physical-phone validation yet |

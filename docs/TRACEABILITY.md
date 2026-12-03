@@ -160,7 +160,7 @@ All three pass all six gates. The audit originally found two stale failing `e2e.
 | CMP-04 | DOC:1403-1475 | AHardwareBuffer / dma-buf import into Vulkan | missing | none | none | |
 | CMP-05 | DOC:1479-1496 | NPU via cooperative matrix / IREE | missing | none | none | Android-hpc lesson: NNAPI deprecated since Android 15 and mobile GPUs lack fp64. Treat as aspirational. |
 | CMP-06 | DOC:1479-1496 | Heterogeneous scheduler across CPU, GPU, NPU | partial | depth on Vulkan when the on-phone parity self-test passes on a real GPU, not a software Vulkan device (`depth_backend`, `vk_sweep_auto_ok`); pose stages on the big CPU cores (`parallel.hpp`), parallel and deterministic (Schur elimination, skyline Cholesky, Jacobian, tracker image passes) | `core/tests/test_parallel.cpp` (blocked Cholesky equals the row loop bit for bit; negative control `--reorder` must fail) | No GPU pose stages, no NPU path (the SM-N950F has none). |
-| CMP-07 | DOC:88-130 | Portable CPU core building on several OS and arches | done | `core/` CMake; `.github/workflows/ci.yml:16` (Linux x86_64 and arm64, Windows, macOS) | ci.yml ctest | Python lint plus pytest run on 3 OSes (ci.yml:33). |
+| CMP-07 | DOC:88-130 | Portable CPU core building on several OS and arches | partial | `core/` CMake (no dependencies); NDK for 4 Android ABIs (android.yml); Linux x86_64 host (ci.yml `core`); Windows (ci.yml `python`) | ci.yml ctest, android.yml | Desktop targets dropped from CI on 2026-12-03 by user decision (the product is the Android app): no macOS or Linux arm64 build, no ctest on Windows. Python lint and pytest run on Windows only, where the twin runs. |
 
 ## 7. Hardware access rings (HAA)
 
