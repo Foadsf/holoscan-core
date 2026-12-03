@@ -39,6 +39,10 @@ struct CaptureFile {
     std::string profile, library;
     Json device, session, stats;
     std::vector<CaptureFrame> frames;                     // sorted by t_sensor_ns
+    // Lit frames of a flash-interleaved capture, set aside by recon's prepare_flash (empty otherwise)
+    std::vector<CaptureFrame> lit_frames;
+    // ... and the frame after each lit one, whose top rows the LED still lights (the HAL switches mid-readout)
+    std::vector<CaptureFrame> spill_frames;
     std::map<int32_t, std::vector<SensorSample>> sensors;  // sorted by t_ns (stable)
     int data_crc_ok = -1;                                  // -1 unknown, 0 mismatch, 1 ok
     std::vector<std::string> camera_ids() const;

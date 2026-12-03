@@ -1,0 +1,350 @@
+{
+ "source": "phone",
+ "device": "SM-N950F camera 0",
+ "date": "2026-12-03",
+ "scene": "whatever the still phone faced on the desk (distance not measured)",
+ "alternation": {
+  "alt2_linear": {
+   "frames": 119,
+   "lit_flag": 59,
+   "fired_flag": 59,
+   "bright": 59,
+   "threshold_luma": 89.01,
+   "flag_vs_bright_disagree": 0,
+   "fired_vs_flag_disagree": 0,
+   "lit_mean_luma_thirds": [
+    118.93,
+    172.09,
+    67.14
+   ],
+   "unlit_mean_luma_thirds": [
+    134.95,
+    32.49,
+    14.31
+   ],
+   "period_session": 2,
+   "lit_gaps": [
+    2
+   ],
+   "first_frames": "uLuLuLuLuLuLuLuLuLuLuLuL",
+   "exposure_ns": [
+    4000000
+   ],
+   "iso": [
+    1250
+   ]
+  },
+  "alt3_default": {
+   "frames": 119,
+   "lit_flag": 39,
+   "fired_flag": 39,
+   "bright": 39,
+   "threshold_luma": 136.65,
+   "flag_vs_bright_disagree": 0,
+   "fired_vs_flag_disagree": 0,
+   "lit_mean_luma_thirds": [
+    178.52,
+    209.79,
+    117.36
+   ],
+   "unlit_mean_luma_thirds": [
+    143.6,
+    93.93,
+    40.43
+   ],
+   "period_session": 3,
+   "lit_gaps": [
+    3
+   ],
+   "first_frames": "uuLuuLuuLuuLuuLuuLuuLuuL",
+   "exposure_ns": [
+    4000000
+   ],
+   "iso": [
+    1250
+   ]
+  }
+ },
+ "switch": {
+  "alt3_default": {
+   "lit_frames": 39,
+   "rows": 480,
+   "row_time_us": 66.803,
+   "first_stream_row_ms": 0.0,
+   "exposure_ms": 4.0,
+   "half_on_row_median": 59.0,
+   "half_off_row_next_frame_median": 97.0,
+   "led_half_on_ms_after_frame_start": {
+    "median": 5.941,
+    "std": 0.078
+   },
+   "led_half_off_ms_after_next_frame_start": {
+    "median": 8.48,
+    "std": 0.134
+   },
+   "spill_rows_next_frame_frac": 0.202
+  },
+  "sw480": {
+   "lit_frames": 30,
+   "rows": 480,
+   "row_time_us": 66.803,
+   "first_stream_row_ms": 0.0,
+   "exposure_ms": 1.0,
+   "half_on_row_median": 60.5,
+   "half_off_row_next_frame_median": 64.5,
+   "led_half_on_ms_after_frame_start": {
+    "median": 4.542,
+    "std": 0.404
+   },
+   "led_half_off_ms_after_next_frame_start": {
+    "median": 4.809,
+    "std": 0.375
+   },
+   "spill_rows_next_frame_frac": 0.134
+  },
+  "sw720": {
+   "lit_frames": 25,
+   "rows": 720,
+   "row_time_us": 33.378,
+   "first_stream_row_ms": 4.0,
+   "exposure_ms": 1.0,
+   "half_on_row_median": 13.0,
+   "half_off_row_next_frame_median": 14.0,
+   "led_half_on_ms_after_frame_start": {
+    "median": 4.934,
+    "std": 0.415
+   },
+   "led_half_off_ms_after_next_frame_start": {
+    "median": 4.967,
+    "std": 0.68
+   },
+   "spill_rows_next_frame_frac": 0.019
+  }
+ },
+ "linearity_linear_tonemap": {
+  "points": [
+   {
+    "exposure_ms_x_iso_100": 5.0,
+    "flash_luma": 18.368,
+    "ambient_luma": 3.123,
+    "saturated": false,
+    "capture": "scan_flp0_lin_linear_e2500.mcap"
+   },
+   {
+    "exposure_ms_x_iso_100": 10.0,
+    "flash_luma": 36.587,
+    "ambient_luma": 6.294,
+    "saturated": false,
+    "capture": "scan_flp0_lin_linear_e5000.mcap"
+   },
+   {
+    "exposure_ms_x_iso_100": 20.0,
+    "flash_luma": 72.685,
+    "ambient_luma": 12.633,
+    "saturated": false,
+    "capture": "scan_flp0_lin_linear_e10000.mcap"
+   }
+  ],
+  "excluded_above_max_exposure": [
+   "scan_flp0_lin_linear_e20000.mcap"
+  ],
+  "k_luma_per_ms_iso100": 3.6408,
+  "rel_residual_max": 0.0089,
+  "free_line_slope": 3.6195,
+  "free_line_intercept_luma": 0.319
+ },
+ "linearity_default_tonemap": {
+  "points": [
+   {
+    "exposure_ms_x_iso_100": 5.0,
+    "flash_luma": 57.871,
+    "ambient_luma": 8.811,
+    "saturated": false,
+    "capture": "scan_flp0_lin_default_e2500.mcap"
+   },
+   {
+    "exposure_ms_x_iso_100": 10.0,
+    "flash_luma": 88.058,
+    "ambient_luma": 20.53,
+    "saturated": false,
+    "capture": "scan_flp0_lin_default_e5000.mcap"
+   },
+   {
+    "exposure_ms_x_iso_100": 20.0,
+    "flash_luma": 113.03,
+    "ambient_luma": 41.519,
+    "saturated": false,
+    "capture": "scan_flp0_lin_default_e10000.mcap"
+   }
+  ],
+  "excluded_above_max_exposure": [
+   "scan_flp0_lin_default_e20000.mcap"
+  ],
+  "k_luma_per_ms_iso100": 6.5344,
+  "rel_residual_max": 0.4354,
+  "free_line_slope": 3.5087,
+  "free_line_intercept_luma": 45.385
+ },
+ "snr_linear_10ms_iso200": {
+  "pairs": 29,
+  "roi_frac": 0.2,
+  "flash_signal_luma": 72.685,
+  "ambient_luma": 12.633,
+  "sigma_unlit_px": 1.647,
+  "sigma_flash_only_px_measured": 3.699,
+  "snr_px_measured": 19.65,
+  "snr_px_from_unlit_noise": 36.03,
+  "lit_max_luma": 176.0,
+  "saturated": false,
+  "exposure_ns": 10000000,
+  "iso": 200
+ },
+ "flicker": {
+  "flk_e4000": {
+   "flicker_hz": 100.0,
+   "row_time_us": 66.803,
+   "exposure_ms": 4.0,
+   "exposure_in_flicker_periods": 0.4,
+   "unlit_frames": 89,
+   "diff_amplitude_luma_median": 0.0094,
+   "diff_amplitude_rel_to_ambient": 0.0021,
+   "ambient_luma": 4.46
+  },
+  "flk_e10000": {
+   "flicker_hz": 100.0,
+   "row_time_us": 66.803,
+   "exposure_ms": 10.0,
+   "exposure_in_flicker_periods": 1.0,
+   "unlit_frames": 89,
+   "diff_amplitude_luma_median": 0.0047,
+   "diff_amplitude_rel_to_ambient": 0.0004,
+   "ambient_luma": 11.65
+  },
+  "flk_e20000": {
+   "flicker_hz": 100.0,
+   "row_time_us": 66.803,
+   "exposure_ms": 20.0,
+   "exposure_in_flicker_periods": 2.0,
+   "unlit_frames": 89,
+   "diff_amplitude_luma_median": 0.0044,
+   "diff_amplitude_rel_to_ambient": 0.00019,
+   "ambient_luma": 23.56
+  }
+ },
+ "rolling_shutter_pulses": {
+  "node": "/sys/class/camera/flash/rear_flash",
+  "fits": [
+   {
+    "freq_hz": 200,
+    "duty": 0.5,
+    "row_time_us_fitted": 33.297,
+    "latency_us": 3946.7,
+    "rise_tau_us": 763.6240019655579,
+    "fall_tau_us": 0.0738231619074897,
+    "fit_rms_fraction": 0.16,
+    "profile_rms_fraction": 0.474,
+    "rows_fully_on_frac": 0.191,
+    "rows_fully_off_frac": 0.457,
+    "write_duration_us": {
+     "median": 697.08,
+     "p99": 959.47,
+     "max": 1331.19
+    },
+    "write_late_us": {
+     "median": 0.5,
+     "p99": 0.69,
+     "max": 0.81
+    }
+   },
+   {
+    "freq_hz": 500,
+    "duty": 0.5,
+    "row_time_us_fitted": 33.224,
+    "latency_us": -80.0,
+    "rise_tau_us": 53645.98265403721,
+    "fall_tau_us": 0.027018874122968474,
+    "fit_rms_fraction": 0.234,
+    "profile_rms_fraction": 0.437,
+    "rows_fully_on_frac": 0.0,
+    "rows_fully_off_frac": 1.0,
+    "write_duration_us": {
+     "median": 713.33,
+     "p99": 1069.53,
+     "max": 1576.31
+    },
+    "write_late_us": {
+     "median": 0.54,
+     "p99": 72.75,
+     "max": 577.69
+    }
+   },
+   {
+    "freq_hz": 1000,
+    "duty": 0.5,
+    "row_time_us_fitted": 33.623,
+    "latency_us": 664.9,
+    "rise_tau_us": 104.72490631364155,
+    "fall_tau_us": 0.019641881715366374,
+    "fit_rms_fraction": 0.379,
+    "profile_rms_fraction": 0.396,
+    "rows_fully_on_frac": 0.372,
+    "rows_fully_off_frac": 0.37,
+    "write_duration_us": {
+     "median": 697.71,
+     "p99": 1029.62,
+     "max": 1472.69
+    },
+    "write_late_us": {
+     "median": 170423.81,
+     "p99": 343221.77,
+     "max": 347095.61
+    }
+   },
+   {
+    "freq_hz": 2000,
+    "duty": 0.5,
+    "row_time_us_fitted": 33.783,
+    "latency_us": 737.8,
+    "rise_tau_us": 61.90702770594855,
+    "fall_tau_us": 0.061162054532239,
+    "fit_rms_fraction": 0.322,
+    "profile_rms_fraction": 0.336,
+    "rows_fully_on_frac": 0.446,
+    "rows_fully_off_frac": 0.366,
+    "write_duration_us": {
+     "median": 696.5,
+     "p99": 1017.29,
+     "max": 1438.15
+    },
+    "write_late_us": {
+     "median": 928176.65,
+     "p99": 1860553.6,
+     "max": 1879905.0
+    }
+   },
+   {
+    "freq_hz": 500,
+    "duty": 0.25,
+    "row_time_us_fitted": 33.283,
+    "latency_us": 6.1,
+    "rise_tau_us": 362128.600250492,
+    "fall_tau_us": 8.60891944496245e-08,
+    "fit_rms_fraction": 0.356,
+    "profile_rms_fraction": 0.469,
+    "rows_fully_on_frac": 0.0,
+    "rows_fully_off_frac": 1.0,
+    "write_duration_us": {
+     "median": 685.81,
+     "p99": 927.06,
+     "max": 1395.85
+    },
+    "write_late_us": {
+     "median": 0.54,
+     "p99": 68.19,
+     "max": 562.77
+    }
+   }
+  ],
+  "torch_sec1_while_camera_open": "no light (frames unchanged); /sys/class/camera/flash/rear_flash and rear_torch_flash light the LED"
+ }
+}

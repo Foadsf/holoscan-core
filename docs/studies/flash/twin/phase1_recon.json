@@ -1,0 +1,177 @@
+{
+ "sim3d_twin": true,
+ "gates": "docs/UNITS.md via evaluate.py, unchanged",
+ "plain": {
+  "extras": {},
+  "render_s": 0.0,
+  "recon_s": 22.8,
+  "recon_rc": 0,
+  "frames": 180,
+  "flash": null,
+  "evaluation": {
+   "metrics": {
+    "ate_sim3_mm": 1.474659281638045,
+    "ate_se3_mm": 11.244862866537085,
+    "scale_error_pct": 6.776932728882246,
+    "sim3_scale": 1.0726958780402827,
+    "rot_err_deg": 2.303494787100686,
+    "rot_err_max_deg": 3.93829284071583,
+    "n_poses": 180,
+    "t_d_err_ms": 0.18379812000497622,
+    "n_est": 84796,
+    "n_gt_visible": 397591,
+    "accuracy_mm": 4.32338995906816,
+    "accuracy_median_mm": 3.4004731220835454,
+    "completeness_mm": 7.105698407262064,
+    "precision_2mm": 0.3143662436907401,
+    "recall_2mm": 0.30323875540442313,
+    "fscore_2mm": 0.3087022566773462,
+    "precision_5mm": 0.6636633803481297,
+    "recall_5mm": 0.5466773644272632,
+    "fscore_5mm": 0.5995167050299239,
+    "precision_10mm": 0.9303858672578895,
+    "recall_10mm": 0.78321943907181,
+    "fscore_10mm": 0.8504832406650609,
+    "colour_n": 44343,
+    "colour_chroma_err_median_levels": 9.0,
+    "colour_chroma_err_p90_levels": 31.0,
+    "colour_rgb_err_median_levels": 14.0,
+    "colour_gt_chroma_spread_levels": 34.399318945493086,
+    "colour_source": "chroma"
+   },
+   "gate": {
+    "checks": {
+     "ate_sim3_mm": {
+      "value": 1.474659281638045,
+      "limit": 15.0,
+      "pass": true
+     },
+     "scale_error_pct": {
+      "value": 6.776932728882246,
+      "limit": 5.0,
+      "pass": false
+     },
+     "rot_err_deg": {
+      "value": 2.303494787100686,
+      "limit": 1.0,
+      "pass": false
+     },
+     "t_d_err_ms": {
+      "value": 0.18379812000497622,
+      "limit": 0.5,
+      "pass": true
+     },
+     "accuracy_mm": {
+      "value": 4.32338995906816,
+      "limit": 12.0,
+      "pass": true
+     },
+     "fscore_10mm": {
+      "value": 0.8504832406650609,
+      "limit": 0.65,
+      "pass": true
+     },
+     "colour_chroma_err_median_levels": {
+      "value": 9.0,
+      "limit": 12.0,
+      "pass": true
+     }
+    },
+    "pass": false,
+    "inconclusive": false
+   }
+  }
+ },
+ "interleave": {
+  "extras": {
+   "flash": "interleave",
+   "flash_period": 4
+  },
+  "render_s": 234.4,
+  "recon_s": 26.9,
+  "recon_rc": 0,
+  "frames": 90,
+  "flash": {
+   "lit_frames": 45,
+   "spill_frames": 45,
+   "unlit_frames": 90,
+   "period_median": 4,
+   "irregular_gaps": 0,
+   "fired_on_unlit": 0,
+   "pose_and_dense": "clean unlit frames only"
+  },
+  "evaluation": {
+   "metrics": {
+    "ate_sim3_mm": 1.5007448942899835,
+    "ate_se3_mm": 8.042709527943577,
+    "scale_error_pct": 4.805446746342623,
+    "sim3_scale": 1.0504802699534492,
+    "rot_err_deg": 1.4354696327996632,
+    "rot_err_max_deg": 2.4378957762574647,
+    "n_poses": 90,
+    "t_d_err_ms": 0.08368958241988714,
+    "n_est": 63622,
+    "n_gt_visible": 397591,
+    "accuracy_mm": 4.036133168765516,
+    "accuracy_median_mm": 3.183502953467359,
+    "completeness_mm": 10.210889062078973,
+    "precision_2mm": 0.32949294269277923,
+    "recall_2mm": 0.24777975356585033,
+    "fscore_2mm": 0.28285308025559763,
+    "precision_5mm": 0.6969916066769356,
+    "recall_5mm": 0.39154558327527533,
+    "fscore_5mm": 0.5014141688374893,
+    "precision_10mm": 0.946575084090409,
+    "recall_10mm": 0.6145611947956569,
+    "fscore_10mm": 0.7452626942440771,
+    "colour_n": 36632,
+    "colour_chroma_err_median_levels": 10.0,
+    "colour_chroma_err_p90_levels": 36.0,
+    "colour_rgb_err_median_levels": 17.0,
+    "colour_gt_chroma_spread_levels": 38.7169960690107,
+    "colour_source": "chroma"
+   },
+   "gate": {
+    "checks": {
+     "ate_sim3_mm": {
+      "value": 1.5007448942899835,
+      "limit": 15.0,
+      "pass": true
+     },
+     "scale_error_pct": {
+      "value": 4.805446746342623,
+      "limit": 5.0,
+      "pass": true
+     },
+     "rot_err_deg": {
+      "value": 1.4354696327996632,
+      "limit": 1.0,
+      "pass": false
+     },
+     "t_d_err_ms": {
+      "value": 0.08368958241988714,
+      "limit": 0.5,
+      "pass": true
+     },
+     "accuracy_mm": {
+      "value": 4.036133168765516,
+      "limit": 12.0,
+      "pass": true
+     },
+     "fscore_10mm": {
+      "value": 0.7452626942440771,
+      "limit": 0.65,
+      "pass": true
+     },
+     "colour_chroma_err_median_levels": {
+      "value": 10.0,
+      "limit": 12.0,
+      "pass": true
+     }
+    },
+    "pass": false,
+    "inconclusive": false
+   }
+  }
+ }
+}

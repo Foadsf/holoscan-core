@@ -29,7 +29,7 @@ HoloScan Core started from three inputs: a design conversation ("Android Smartph
 | Lens distortion | `LENS_DISTORTION` (API 28+, else `LENS_RADIAL_DISTORTION`) is recorded and the host undistorts tracks and keyframes (Brown–Conrady, Android coefficient order) | Wide phone lenses distort by several pixels at the edges |
 | Camera clock | The timestamp source is recorded; for an `UNKNOWN` source the app estimates the camera-to-boottime offset as the minimum of arrival minus stamp and reports it | Many devices stamp frames on a clock other than the sensor clock |
 | Front cameras | `R_dc` derived for `LENS_FACING_FRONT` | **Open**: not verified on hardware |
-| Magnetometer, barometer, flash photometric stereo, on-device reconstruction | Not implemented | **Open**: the design proposes them as extras; none is needed for the metric mesh |
+| Magnetometer, barometer, flash photometric stereo, on-device reconstruction | Flash: the interleaved lit/unlit capture exists (opt-in, `docs/studies/flash.md`); photometric normals are a host study only. Others not implemented | **Open**: the design proposes them as extras; none is needed for the metric mesh |
 
 ## Reconstruction
 

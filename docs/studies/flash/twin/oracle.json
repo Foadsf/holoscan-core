@@ -1,0 +1,96 @@
+{
+ "sim3d_twin": true,
+ "params": {
+  "width": 320,
+  "height": 240,
+  "fps": 30,
+  "duration_s": 6.0,
+  "seed": 7,
+  "flash_period": 2,
+  "exposure_s": 0.004
+ },
+ "render_s": 239.1,
+ "lit_views": 89,
+ "geometry": "oracle (true poses and surface)",
+ "flash_normals": {
+  "max_cond_10.0": {
+   "points": 20000,
+   "solved": 0,
+   "max_cond": 10.0,
+   "views_median": null
+  },
+  "max_cond_50.0": {
+   "points": 20000,
+   "solved": 0,
+   "max_cond": 50.0,
+   "views_median": null
+  },
+  "max_cond_1000000000.0": {
+   "points": 20000,
+   "solved": 9997,
+   "max_cond": 1000000000.0,
+   "views_median": 44.0,
+   "flash_normal_err_deg": {
+    "median": 28.2,
+    "p90": 75.97
+   }
+  }
+ },
+ "no_ambient_negative": {
+  "max_cond_10.0": {
+   "points": 20000,
+   "solved": 0,
+   "max_cond": 10.0,
+   "views_median": null
+  },
+  "max_cond_50.0": {
+   "points": 20000,
+   "solved": 0,
+   "max_cond": 50.0,
+   "views_median": null
+  },
+  "max_cond_1000000000.0": {
+   "points": 20000,
+   "solved": 10016,
+   "max_cond": 1000000000.0,
+   "views_median": 44.0,
+   "flash_normal_err_deg": {
+    "median": 36.53,
+    "p90": 76.7
+   }
+  }
+ },
+ "shuffled_lights_negative": {
+  "max_cond_50.0": {
+   "points": 20000,
+   "solved": 0,
+   "max_cond": 50.0,
+   "views_median": null
+  }
+ },
+ "flash_timing": "ideal: the lit frames lit on every row (run before the twin modelled the phone mid-readout switch); an optimistic bound",
+ "diagnostics": {
+  "corr_signal_vs_true_ndotl_median": 0.227,
+  "true_ndotl_spread_across_views_median": 0.159
+ },
+ "error_by_condition": [
+  {
+   "cond_lo": 0,
+   "cond_hi": 1000.0,
+   "points": 3406,
+   "err_median_deg": 19.12
+  },
+  {
+   "cond_lo": 1000.0,
+   "cond_hi": 10000.0,
+   "points": 3234,
+   "err_median_deg": 26.19
+  },
+  {
+   "cond_lo": 10000.0,
+   "cond_hi": 1000000000000.0,
+   "points": 3362,
+   "err_median_deg": 38.87
+  }
+ ]
+}

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Flash interleave (opt-in) and the phase-0 measurements of the rear LED as a sensor (`docs/studies/flash.md`):
+  - **Mode.** `--es flash interleave [--ei flash_period 3..8]` (default 4) repeats a burst of Camera2 requests, the first with `FLASH_MODE` TORCH, at a manual exposure (AE off at what it converged to). Header bit 0 now marks every frame whose capture result reports torch, for continuous torch too. `tonemap=linear` (linear contrast curve), `exposure_us` and `iso` fix the radiometry for measurements. `session.json` `controls.flash` and the report's `flash` (request/result agreement, `FLASH_STATE`, mean luma lit and unlit by row third) are in `docs/FORMAT.md`. Interleave records on camera 0, never the stereo stream; the UI keeps torch on/off only.
+  - **Reconstruction.** `prepare_flash` (`core/src/flash.cpp`) sets aside each lit frame and the frame after it, because the SM-N950F's HAL switches the LED about 4.7 ms into the readout, so that frame's top rows are lit. Poses and depth come from the clean unlit frames; `recon.json` gains `flash`.
+  - **Twin.** Same extras and report fields. Lit frames add sim3d's camera-attached torch (with shadows), switched per row at the measured time.
+  - **On the SM-N950F:**
+    - bit 0 matched the image on 98 of 98 lit frames, with 0 disagreements, and `FLASH_STATE` agreed;
+    - with the linear curve the flash signal is proportional to exposure within 0.9 % from 2.5 to 10 ms (the default curve misses by 44 %);
+    - flicker is under 0.2 % of the ambient;
+    - from root, `/sys/class/camera/flash/rear_flash` (not `torch-sec1`) switches the LED while the camera is open, with about 0.7 ms per write, a ceiling of about 500 Hz, a slow turn-on and a fast turn-off.
+  - **Photometric normals from the moving LED** (`python/holoscan_core/flash_ps.py`) are off by 28° median on the twin even with true geometry: the light rides on the lens, so the shading barely changes between views. Nothing consumes the flash by default. The beam, falloff and SNR against distance, and the flash-against-no-flash truth scans, wait for a capture by the user.
+
 - Scans library. The app kept only the scan of the current session in memory, so after a restart earlier scans could only be reached with `adb pull`. A third tab, Scans, now lists every `scan_<run>.mcap` in the app's files dir, newest first:
   - **Each row** shows the date and time (the capture file's), the run id, the recorded length, frames, one camera or wide + tele stereo (from `report_<run>.json`), the file size, and the reconstruction state from `recon_<run>/status.json`: no 3D model, queued, building, failed (cancelled, or unfinished when the folder has no `status.json`), or 3D model with its scale source (IMU or printed marker).
   - **Tapping a row** makes it the current scan: the 3D Model tab loads its `mesh.glb`, Export (GLB, STL, PLY, STEP, MCAP, report) shares that scan's files, and Reconstruct runs on it when it has no model or its run failed, through the same queue as UI scans. While another scan reconstructs, the 3D Model tab shows the opened scan, and a Reconstruct asked for it waits in the queue. A run of another scan that finishes no longer takes over the 3D Model tab or the exports.

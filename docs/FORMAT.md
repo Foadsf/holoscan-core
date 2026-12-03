@@ -11,7 +11,7 @@ A scan is one [MCAP](https://mcap.dev) file written on the phone by the C++ core
 | Channel | `/camera/<id>/image` per camera, `/sensor/<name>` per Android sensor type (`/sensor/gyroscope_uncalibrated`, `/sensor/accelerometer`, unknown types as `/sensor/type_<n>`), message encoding `holoscan-core-le` |
 | Message | log time = frame `t_sensor_ns` or `SensorEvent.timestamp`; publish time = arrival time |
 | Attachment `device.json` | phone model, Android version, every camera's characteristics (sizes, orientation, facing, timestamp source, intrinsics if published), sensor list |
-| Attachment `session.json` | the scan parameters and the controls actually applied (AE/AF lock outcome, exposure, ISO, and `controls.focus`: see below) |
+| Attachment `session.json` | the scan parameters and the controls actually applied (AE/AF lock outcome, exposure, ISO, `controls.focus` and `controls.flash`: see below) |
 | Attachment `stats.json` | frames, sensor events, drops, queue overflows, write errors |
 | Metadata `holoscan_core` | `run_id` |
 
@@ -37,7 +37,7 @@ All integers and floats are little-endian. Timestamps are signed 64-bit nanoseco
 | 84 | u16 ×2 | width, height | payload size |
 | 88 | u32 | row_stride | bytes per payload row (the app writes compact rows: stride = width) |
 | 92 | u32 | pixel_format | 1 = Y8 (luma plane of YUV_420_888) at the start of the payload |
-| 96 | u32 | flags | bit 0 torch, 1 AE locked, 2 focus held (AF locked, or AF off with the lens stationary; always clear on a wide | tele stereo stream, whose bridge echoes the requested AF mode), 3 OIS on, 4 flash fired, 5 intrinsics from `LENS_INTRINSIC_CALIBRATION` |
+| 96 | u32 | flags | bit 0 torch (the capture result reports `FLASH_MODE` TORCH: every frame of a continuous-torch scan, the lit frames of a flash-interleaved one), 1 AE locked, 2 focus held (AF locked, or AF off with the lens stationary; always clear on a wide | tele stereo stream, whose bridge echoes the requested AF mode), 3 OIS on, 4 flash fired, 5 intrinsics from `LENS_INTRINSIC_CALIBRATION` |
 | 100 | u32 | payload_bytes | Y plane (`row_stride × height`) plus the chroma plane when present |
 | 104 | f32 | gyro_norm_rad_s | NaN when unknown |
 | 108 | u32 | timestamp_source | 0 unknown, 1 realtime |
@@ -56,6 +56,10 @@ The payload is the Y plane followed by `2 × ceil(width / s) × ceil(height / s)
 ### Held focus (`session.json` `controls.focus`)
 
 Before recording, the app runs AF once, reads where it settled (`LENS_FOCUS_DISTANCE`), and requests that distance with AF off for the whole scan, so the focal length cannot move with refocusing. `mode` is `manual` when three consecutive capture results pass the hold rule recorded in `hold_rule`: `distance` (the camera's `LENS_INFO_FOCUS_DISTANCE_CALIBRATION` is APPROXIMATE or CALIBRATED, so the reported distance is in diopters) needs AF off, the lens not moving and the requested distance within 0.05 D; `lens_state` (UNCALIBRATED or not reported, where the reported distance need not echo the request) needs AF off and a reported lens state that is not MOVING; `manual_requested_not_seen` when they do not within 1.5 s; `af_locked` / `af_unlocked` on cameras without manual focus (no `MANUAL_SENSOR`, no AF mode OFF, or a minimum focus distance of 0), which keep the AF lock; `fixed` without a focuser; `unverified` on a wide | tele stereo stream (`capture_mode.mode` `stereo`), whose bridge reports the requested focus and AF off back without applying them, with `held` false and, in `reported_mode`, the mode its capture results would otherwise give. `held`, `af_diopters` (where AF settled) and `diopters` (the distance requested) go with it, and `note` explains anything short of `manual`. Every frame's `focus_distance_diopters` then reports the held distance. When the phone's bundled profile gives the focus its intrinsics were measured at (`cameras.<id>.focus_diopters`), `calibration` holds `profile`, `focus_diopters` and `delta_diopters`, plus a `warning` (also in the scan report's `warnings`) when the gap exceeds 1 D. The twin holds 2.3 D.
+
+### Flash (`session.json` `controls.flash`, report `flash`)
+
+The scan intent's `flash` extra is `off`, `torch` (continuous) or `interleave`; without it the UI's torch choice holds. `interleave` (opt-in, intent only; `flash_period` 2–8, default 3) records on the first back camera, never the wide | tele stereo stream, switches AE off at the exposure and ISO it converged to (capped by `exposure_cap_us` as usual), and repeats a burst of `flash_period` requests whose first has `FLASH_MODE` TORCH, so one frame in `flash_period` is lit. It is refused, with the reason in `note`, without `MANUAL_SENSOR` or a flash unit. `controls.flash` holds `mode` (what ran: `off`, `torch` or `interleave`), `period` (0 unless interleaved), `lit_phase` (0: the first frame of each burst), `tonemap_requested` and `tonemap_reported`. The `tonemap` extra `linear` asks for a linear contrast curve (`TONEMAP_MODE_CONTRAST_CURVE` through (0, 0) and (1, 1)); `exposure_us` and `iso` fix the exposure for measurements (`controls.exposure.mode` `manual_forced`). The report's `flash` adds per recorded frame what was requested and reported: `frames`, `lit_requested`, `lit_reported`, `request_result_mismatch`, `fired_on_lit` and `fired_on_unlit` (`FLASH_STATE` FIRED), and the mean luma of the lit and unlit frames by row third (`mean_luma_lit_thirds`, `mean_luma_unlit_thirds`, top first), where a lit frame lit for part of its readout shows. Reconstruction sets the lit frames aside (`recon.json` `flash`): poses and depth come from the unlit frames. The twin lights the same frames with sim3d's camera-attached torch and reports `tonemap_reported` `not_modelled`.
 
 ## `holoscan_core.SensorEventV1` (40 bytes)
 
