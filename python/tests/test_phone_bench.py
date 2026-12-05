@@ -94,3 +94,38 @@ def test_table_runs(tmp_path, capsys):
     assert pb.main(["table", *map(str, sorted(tmp_path.glob("*.json")))]) == 0
     out = capsys.readouterr().out
     assert "0.25 / 1.06 / 2" in out
+
+
+def test_board_corners_skips_point_behind_all_cameras(monkeypatch):
+    # The first synthetic corner's rays intersect behind the cameras. The
+    # other five are visible, keeping the detector's six-corner minimum.
+    centres = np.c_[np.linspace(0.0, 0.15, 4), np.zeros((4, 2))]
+    corners = np.array([
+        [0.0, 0.0, -1.0], [0.02, 0.01, 2.0], [0.04, 0.01, 2.0],
+        [0.06, 0.01, 2.0], [0.02, 0.03, 2.0], [0.04, 0.03, 2.0],
+    ])
+    corner_ids = np.array([3, 5, 7, 9, 11, 13])
+    principal = np.array([(W - 1) / 2, (H - 1) / 2])
+    frames = []
+    detections = {}
+    for centre in centres:
+        image = np.zeros((H, W), dtype=np.uint8)
+        frames.append(SimpleNamespace(image=image))
+        relative = corners - centre
+        pixels = F * relative[:, :2] / relative[:, 2:] + principal
+        detections[id(image)] = corner_ids, pixels
+
+    from holoscan_core import stereo
+    monkeypatch.setattr(stereo, "detect", lambda _det, _board, image, **_: detections[id(image)])
+    tum = np.c_[np.arange(4), centres, np.tile([0, 0, 0, 1], (4, 1))]
+    rec = {"intrinsics": {"fx": F, "fy": F, "cx": principal[0], "cy": principal[1]}}
+
+    ids, points, rms, counts, n_board = pb.board_corners(
+        SimpleNamespace(frames=frames), rec, pb.Trajectory(tum), board=None, det=None,
+    )
+
+    assert n_board == 4
+    np.testing.assert_array_equal(ids, corner_ids[1:])
+    np.testing.assert_array_equal(counts, np.full(5, 4))
+    np.testing.assert_allclose(points, corners[1:], atol=1e-8)
+    np.testing.assert_allclose(rms, np.zeros(5), atol=1e-8)
