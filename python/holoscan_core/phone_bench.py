@@ -155,9 +155,10 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
             X = triangulate(C, b, w)
             Xc = np.einsum("nji,nj->ni", Rs, X - C)          # world -> camera
             ok = Xc[:, 2] > 0
-            proj = cv2.projectPoints(Xc[ok].reshape(-1, 1, 3), np.zeros(3), np.zeros(3), Km, dist)[0].reshape(-1, 2)
             e = np.full(len(o), np.inf)
-            e[ok] = np.linalg.norm(proj - uv[ok], axis=1)
+            if ok.any():
+                proj, _ = cv2.projectPoints(Xc[ok].reshape(-1, 1, 3), np.zeros(3), np.zeros(3), Km, dist)
+                e[ok] = np.linalg.norm(proj.reshape(-1, 2) - uv[ok], axis=1)
             w = (e < 2.0).astype(float)
             if w.sum() < min_obs:
                 break
