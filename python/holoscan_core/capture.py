@@ -198,9 +198,10 @@ class Capture:
     stats: dict
     metadata: dict[str, dict[str, str]]
     frames: list[Frame]
-    sensors: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N, 8): t_ns, accuracy, v0..v5
+    sensors: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N, 8) float64: t_ns, accuracy, v0..v5
     data_crc_ok: bool | None = None
     summary_crc_ok: bool | None = None
+    sensor_t_ns: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N,) int64 exact ns timestamps
 
     def sensor(self, *types: int) -> tuple[int, np.ndarray] | None:
         """First available sensor stream among types (preference order)."""
@@ -208,6 +209,12 @@ class Capture:
             if t in self.sensors and len(self.sensors[t]):
                 return t, self.sensors[t]
         return None
+
+    def sensor_times(self, typ: int) -> np.ndarray:
+        """Exact int64 nanosecond timestamps for sensor stream `typ`."""
+        if typ in self.sensor_t_ns:
+            return self.sensor_t_ns[typ]
+        return self.sensors[typ][:, 0].astype(np.int64)
 
 
 def _json_attachment(f, name: str) -> dict:
@@ -273,20 +280,18 @@ def load_capture(path: str | Path, camera_id: str | None = None, load_images: bo
             events.setdefault(typ, []).append((t, acc, *v))
     frames.sort(key=lambda fr: fr.header.t_sensor_ns)
     sensors = {}
+    sensor_t_ns = {}
     for typ, rows in events.items():
         rows.sort(key=lambda r: r[0])
         ts = np.array([r[0] for r in rows], dtype=np.int64)
-        # A zero-length interval is unusable downstream (gyro integration and blur divide by dt), and duplicate
-        # timestamps are manufactured by float64 truncation upstream: keep the first sample of each timestamp.
+        # A zero-length interval is unusable downstream (gyro integration and blur divide by dt): keep the first
+        # sample of each distinct nanosecond timestamp.
         keep = np.ones(len(ts), bool)
         keep[1:] = ts[1:] != ts[:-1]
-        # (N, 8): t_ns, accuracy, v0..v5. The time column is long double, not float64: float64 cannot hold ns
-        # above 2**53, so distinct timestamps collapsed and the old "exact ns" repair (assigning int64 into a
-        # float64 column) was a no-op. Long double has a 64-bit significand on Linux, so int64 ns stay exact.
-        a = np.array([r for r, k in zip(rows, keep) if k], dtype=np.longdouble)
-        if not np.array_equal(a[:, 0].astype(np.int64), ts[keep]):
-            raise ValueError(f"sensor type {typ}: this platform cannot represent ns timestamps exactly")
-        sensors[typ] = a
+        # Keep exact 64-bit ns timestamps in sensor_t_ns (int64 works identically on Windows, macOS ARM64, and Linux;
+        # np.longdouble is only float64 on Windows/ARM64), while keeping sensors[typ] as float64 for scipy/cv2/JSON.
+        sensor_t_ns[typ] = ts[keep]
+        sensors[typ] = np.array([r for r, k in zip(rows, keep) if k], dtype=np.float64)
     return Capture(Path(path), f.library, _json_attachment(f, "device.json"), _json_attachment(f, "session.json"),
                    _json_attachment(f, "stats.json"), f.metadata, frames, sensors, f.data_crc_ok,
-                   f.summary_crc_ok)
+                   f.summary_crc_ok, sensor_t_ns)

@@ -124,7 +124,7 @@ std::string ImuReader::describe() const {
     char buf[256];
     std::snprintf(buf, sizeof buf,
                   "{\"gyro_type\":%d,\"accel_type\":%d,\"gyro_period_us\":%d,\"accel_period_us\":%d,\"queue\":%s,\"extras\":[",
-                  gyro_type_, accel_type_, gyro_rate_us_, accel_rate_us_, failed_ ? "false" : "true");
+                  gyro_type_, accel_type_, gyro_rate_us_, accel_rate_us_, (ready_ && !failed_) ? "true" : "false");
     std::string out = buf;
     for (int i = 0; i < n_extras_; ++i) {
         std::snprintf(buf, sizeof buf, "%s[%d,%d]", i ? "," : "", extras_[i].type, extras_[i].rate_us);

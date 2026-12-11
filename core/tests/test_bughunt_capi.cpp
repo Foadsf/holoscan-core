@@ -13,13 +13,16 @@ int main() {
                                 nullptr) == -1);
     CHECK(hsc_filter_speckles(nullptr, 10, 10, 0.01f, 4, 0.0) == 0);
     CHECK(hsc_tsdf_carve(nullptr, nullptr, nullptr, 1, 1, 1) == -1);
-    CHECK(hsc_tsdf_create(0, 0.1) == nullptr);   // CO-13: voxel_size <= 0 refused
+    CHECK(hsc_tsdf_create(0, 0.1) == nullptr);   // CO-13: voxel_size <= 0 / truncation <= 0 refused
     CHECK(hsc_tsdf_create(-1, 0.1) == nullptr);
     CHECK(hsc_tsdf_create(0.01, -1) == nullptr);
+    CHECK(hsc_tsdf_create(0.01, 0.0) == nullptr);
     CHECK(hsc_tsdf_extract(nullptr, 0, nullptr) == -1);
     long long nv = -1;
     CHECK(hsc_tsdf_extract(nullptr, 0, &nv) == -1);
     CHECK(hsc_tsdf_block_count(nullptr) == -1);
+    hsc_tsdf_integrate(nullptr, nullptr, nullptr, 1, 2.0f);
+    hsc_tsdf_integrate_levels(nullptr, nullptr, nullptr, 1, 2.0f, nullptr);
     hsc_tsdf_destroy(nullptr);  // must not crash
     hsc_tsdf_copy_mesh(nullptr, nullptr, nullptr);
     hsc_census5x5(nullptr, 10, 10, 10, nullptr);  // must not crash

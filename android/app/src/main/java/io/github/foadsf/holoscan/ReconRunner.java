@@ -53,6 +53,11 @@ final class ReconRunner implements NativeCapture.ReconListener {
         NativeCapture.cancelRecon();
     }
 
+    /** Marks a queued run cancelled before native reconstruct() starts, without touching the global native flag. */
+    void markCancelled() {
+        cancelled = true;
+    }
+
     /**
      * The bundled profile name for this phone: <model>-measured (intrinsics and lens distortion measured on a unit of
      * this model) when one ships, else <model>. The plain <model> profile stays the twin's rendering model: on scan
@@ -141,9 +146,14 @@ final class ReconRunner implements NativeCapture.ReconListener {
         Report.put(opt, "defer_exports", true);
         try {
             JSONObject mk = marker != null ? marker : new JSONObject(DEFAULT_MARKER);
-            for (java.util.Iterator<String> it = mk.keys(); it.hasNext();) {
-                String k = it.next();
-                Report.put(opt, k, mk.opt(k));
+            if (mk.has("marker_error")) {
+                warnings.put(mk.optString("marker_error"));
+                Report.put(opt, "marker", "off");
+            } else {
+                for (java.util.Iterator<String> it = mk.keys(); it.hasNext();) {
+                    String k = it.next();
+                    Report.put(opt, k, mk.opt(k));
+                }
             }
         } catch (org.json.JSONException e) {
             warnings.put("marker options ignored: " + e);

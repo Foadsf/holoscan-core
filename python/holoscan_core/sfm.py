@@ -319,9 +319,13 @@ class _Schur:
 
     def reduced(self, lam: float):
         Ad = self.A + lam * np.diag(np.maximum(np.diag(self.A), 1e-9))
+        if len(self.blk) == 0:
+            Cinv = sp.csr_matrix((0, 0))
+            BC = self.B @ Cinv
+            return Ad, BC, Cinv
         dc = np.maximum(np.einsum("nii->ni", self.blk), 1e-9)
         Ci = np.linalg.inv(self.blk + (lam * dc + 1e-12 * dc.max())[:, :, None] * np.eye(3)[None])
-        Cinv = sp.block_diag(list(Ci), format="csr") if len(Ci) else sp.csr_matrix((0, 0))
+        Cinv = sp.block_diag(list(Ci), format="csr")
         BC = self.B @ Cinv
         return Ad - (BC @ self.B.T).toarray(), BC, Cinv
 
@@ -401,6 +405,8 @@ def bundle_adjust(K, gyro, timing, tr: Tracks, P0, X0, t_d0=0.0, max_nfev=60, hu
         info[f"round{rnd}"].update(sigma_px=sigma, threshold_px=reject_k[rnd] * sigma,
                                    tracks_dropped=int(tr.n_tracks - keep.sum()))
         tr = tr_in.keep(keep)
+        if tr.n_tracks == 0 or len(tr.frame) == 0:
+            raise ValueError("bundle_adjust: no inlier observations survive (all tracks rejected)")
         x = np.r_[P[1:].ravel(), X[keep].ravel(), bg, td]
     P, X, bg, td = prob.unpack(x)
     info["intra_frame"] = "imu" if offset_fn is not None else f"lagrange{INTERP_ORDER}"

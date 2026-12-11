@@ -5,6 +5,7 @@ The library is looked up in $HOLOSCAN_CORE_LIB, next to this package, then in ..
 from __future__ import annotations
 
 import ctypes as C
+import math
 import os
 import struct
 import sys
@@ -124,8 +125,8 @@ def _check_sweep_args(ref: View, num_depths: int, depth_min: float, depth_max: f
         raise ValueError(f"sweep needs a non-empty reference view, got {ref.width}x{ref.height}")
     if num_depths < 1:
         raise ValueError(f"sweep needs num_depths >= 1, got {num_depths}")
-    if not (0 < depth_min < depth_max):
-        raise ValueError(f"sweep needs 0 < depth_min ({depth_min}) < depth_max ({depth_max})")
+    if not (math.isfinite(depth_min) and math.isfinite(depth_max) and 0 < depth_min < depth_max):
+        raise ValueError(f"sweep needs finite 0 < depth_min ({depth_min}) < depth_max ({depth_max})")
 
 
 def plane_sweep(ref: View, sources: list[View], num_depths=64, depth_min=0.1, depth_max=1.0, p1=10, p2=120,
@@ -135,8 +136,9 @@ def plane_sweep(ref: View, sources: list[View], num_depths=64, depth_min=0.1, de
     params = S3dSweepParams(num_depths, depth_min, depth_max, p1, p2, uniqueness, min_valid_sources)
     depth = np.zeros((ref.height, ref.width), np.float32)
     r = ref.struct()
+    # C ABI returns -1 on error, valid pixel count (>= 0) on success (core/include/holoscan_core/c_api.h).
     rc = lib().hsc_plane_sweep(C.byref(r), srcs, len(sources), C.byref(params), depth.ctypes.data)
-    if rc != 0:
+    if rc < 0:
         raise RuntimeError(f"hsc_plane_sweep failed (return code {rc}; depth {depth_min}..{depth_max} m, "
                            f"{num_depths} depths, {len(sources)} sources)")
     return depth
@@ -166,9 +168,10 @@ def depth_coarse_to_fine(ref: View, sources: list[View], num_depths=64, depth_mi
     level = np.zeros((ref.height, ref.width), np.uint8)
     px = (C.c_longlong * 4)()
     r = ref.struct()
+    # C ABI returns -1 on error, valid pixel count (>= 0) on success.
     rc = lib().hsc_depth_coarse_to_fine(C.byref(r), srcs, len(sources), C.byref(params), levels, level_tol,
                                         depth.ctypes.data, level.ctypes.data, px)
-    if rc != 0:
+    if rc < 0:
         raise RuntimeError(f"hsc_depth_coarse_to_fine failed (return code {rc}; depth {depth_min}..{depth_max} m, "
                            f"{num_depths} depths, {levels} levels, {len(sources)} sources)")
     return depth, level, [int(v) for v in px]
@@ -201,10 +204,10 @@ def filter_speckles(depth: np.ndarray, rel_tol=0.02, min_px=92, inv_tol=0.0) -> 
 
 class Tsdf:
     def __init__(self, voxel: float, truncation: float):
-        if not voxel > 0:
-            raise ValueError(f"Tsdf voxel size must be positive, got {voxel}")
-        if not truncation > 0:
-            raise ValueError(f"Tsdf truncation must be positive, got {truncation}")
+        if not (math.isfinite(voxel) and voxel > 0):
+            raise ValueError(f"Tsdf voxel size must be finite and positive, got {voxel}")
+        if not (math.isfinite(truncation) and truncation > 0):
+            raise ValueError(f"Tsdf truncation must be finite and positive, got {truncation}")
         self._h = lib().hsc_tsdf_create(voxel, truncation)
         if not self._h:
             raise OSError(f"hsc_tsdf_create failed (voxel={voxel}, truncation={truncation})")

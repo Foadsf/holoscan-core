@@ -49,7 +49,8 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
     // dereferences it), and a v vector sized differently from n.
     if (!sfm || !sc || opt.outer <= 0) return false;
     if (static_cast<int>(sfm->positions.size()) != tm.n() || tm.n() < 2 ||
-        static_cast<int>(sc->v.size()) != static_cast<int>(sfm->positions.size()))
+        static_cast<int>(sc->v.size()) != static_cast<int>(sfm->positions.size()) ||
+        static_cast<int>(sfm->points.size()) != sfm->tracks.n_tracks)
         return false;
     if (!tracks_valid(sfm->tracks, tm.n())) return false;
     double sig_acc = accel_noise_density(t_acc, acc);

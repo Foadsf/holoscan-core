@@ -83,7 +83,7 @@ public:
     // writer checks it and fails the record instead of writing a corrupt one.
     bool failed = false;
     void str(const std::string& s) {
-        if (s.size() > UINT32_MAX) {  // CO-22: the length would truncate past 4 GiB
+        if (static_cast<uint64_t>(s.size()) > UINT32_MAX) {  // CO-22: the length would truncate past 4 GiB
             failed = true;
             u32(0);
             return;

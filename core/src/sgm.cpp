@@ -135,15 +135,19 @@ int plane_sweep_sgm(const RowPoseView& ref, const RowPoseView* sources, int num_
     // CO-6/CO-21: validate first, touch memory second. The Vulkan backend caps D
     // at 256; the CPU path now does too, and rejects non-finite or unordered depth
     // ranges, negative SGM penalties (CO-L1) and null views (CO-4/CO-21 class).
-    if (!depth_out || !sources || num_sources <= 0 || num_sources > 8 || D < 3 || D > 256 || w < 5 || h < 5 ||
+    if (!depth_out || w <= 0 || h <= 0 || static_cast<int64_t>(w) * h > 268435456LL) return 0;
+    if (!sources || num_sources <= 0 || num_sources > 8 || D < 3 || D > 256 || w < 5 || h < 5 ||
         !std::isfinite(p.depth_min) || !std::isfinite(p.depth_max) || !(0 < p.depth_min && p.depth_min < p.depth_max) ||
-        p.p1 < 0 || p.p2 < 0 || !ref.image || !ref.R || !ref.C || ref.stride < w ||
-        static_cast<int64_t>(w) * h > 268435456LL)
+        p.p1 < 0 || p.p2 < 0 || !ref.image || !ref.R || !ref.C || ref.stride < w) {
+        std::memset(depth_out, 0, sizeof(float) * static_cast<size_t>(w) * h);
         return 0;
+    }
     for (int s = 0; s < num_sources; ++s)
         if (!sources[s].image || !sources[s].R || !sources[s].C || sources[s].stride < sources[s].width ||
-            sources[s].width <= 0 || sources[s].height <= 0)
+            sources[s].width <= 0 || sources[s].height <= 0) {
+            std::memset(depth_out, 0, sizeof(float) * static_cast<size_t>(w) * h);
             return 0;
+        }
     std::memset(depth_out, 0, sizeof(float) * static_cast<size_t>(w) * h);
     std::vector<uint16_t> C;
     std::vector<uint8_t> valid;

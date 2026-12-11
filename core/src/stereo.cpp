@@ -103,7 +103,10 @@ std::vector<StereoPointScale> stereo_point_scales(const GrayImage& wide, const I
                                                   double s_hi, int half, double min_ncc) {
     // CO-17: s_lo <= 0 or s_hi <= s_lo made q_hi = 1/s_lo inf/negative -> a
     // degenerate search; return no scales instead of meaningless ones.
-    if (!(s_lo > 0) || !(s_hi > s_lo) || !std::isfinite(s_lo) || !std::isfinite(s_hi)) return {};
+    if (!(s_lo > 0) || !(s_hi > s_lo) || !std::isfinite(s_lo) || !std::isfinite(s_hi) || half < 0 || !wide.data ||
+        !tele.data || wide.width <= 0 || wide.height <= 0 || tele.width <= 0 || tele.height <= 0 || !(Kw.fx > 0) ||
+        !(Kw.fy > 0))
+        return {};
     std::vector<StereoPointScale> out(X_c.size());
     const int side = 2 * half + 1, ns = side * side;
     parallel_for(static_cast<int>(X_c.size()), [&](int i) {
@@ -141,7 +144,8 @@ std::vector<StereoPointScale> stereo_point_scales(const GrayImage& wide, const I
         };
         double ua, va_, ub, vb;
         if (!tele_centre(s_lo, &ua, &va_) || !tele_centre(s_hi, &ub, &vb)) return;
-        const int nc = std::min(800, std::max(8, static_cast<int>(std::ceil(std::hypot(ub - ua, vb - va_) / 0.5))));
+        const double steps_d = std::ceil(std::hypot(ub - ua, vb - va_) / 0.5);
+        const int nc = std::isfinite(steps_d) ? static_cast<int>(std::min(800.0, std::max(8.0, steps_d))) : 800;
         const double q_lo = 1.0 / s_hi, q_hi = 1.0 / s_lo;
         std::vector<double> score(nc + 1, -2.0);
         std::vector<double> b(ns);

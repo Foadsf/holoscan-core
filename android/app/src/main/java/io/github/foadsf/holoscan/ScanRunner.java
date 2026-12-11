@@ -234,7 +234,7 @@ final class ScanRunner {
         try {
             JSONObject imu = new JSONObject(NativeCapture.startImu(ctx.getPackageName()));
             Report.put(report, "imu", imu);
-            checkImu(report, imu);
+            if (!checkImu(report, imu)) return;
             phase = "logging IMU";
             long t0 = System.nanoTime();
             recordStartNs = t0;
@@ -302,11 +302,12 @@ final class ScanRunner {
             Report.put(report, "camera_configure", cam.configureLog());
             phase = "converging AE/AF/AWB";
             cam.convergeAndLock();
-            // Publish the live camera only now (AN-3): setTorch from the UI must not race convergeAndLock
-            // on the unsynchronised CaptureRequest.Builder. A torch toggle that arrived while live was null
-            // is recorded in torchWanted; apply it now that the request is settled.
-            live = cam;
-            if (torchWanted != cam.torchOn()) cam.setTorch(torchWanted);
+            // Publish the live camera under torchLock (AN-3): setTorch from the UI cannot race the initial
+            // torchWanted handoff or leave the torch stuck in the wrong state.
+            synchronized (torchLock) {
+                if (torchWanted != cam.torchOn()) cam.setTorch(torchWanted);
+                live = cam;
+            }
             // what the stream is, whatever was asked for: frames carrying the wide | tele pair header are stereo
             FramePairer fp0 = cam.pairer();
             Report.put(mode, "mode", fp0.stereoStream() ? "stereo" : "mono");
@@ -561,10 +562,15 @@ final class ScanRunner {
         paused = false;
     }
 
+    private final Object torchLock = new Object();
+
     /** Torch for this scan; applied at once if the camera is already open. False without a flash unit. */
     boolean setTorch(boolean on) {
-        torchWanted = on;
-        CameraCapture c = live;
+        CameraCapture c;
+        synchronized (torchLock) {
+            torchWanted = on;
+            c = live;
+        }
         return c == null || c.setTorch(on);
     }
 
@@ -633,17 +639,21 @@ final class ScanRunner {
      * queue or a missing gyro must not stay buried inside the "imu" blob (AN-10): it is a report error, loud
      * in report.errors and the status, before any frame is recorded.
      */
-    private static void checkImu(JSONObject report, JSONObject imu) {
-        if (!imu.optBoolean("queue", true)) {
+    static boolean checkImu(JSONObject report, JSONObject imu) {
+        if (imu.has("error") || !imu.optBoolean("queue", true)) {
             Report.error(report, "IMU sensor queue failed (" + imu.optString("error", "no sensor queue")
                     + "): the capture has no gyro/accel and cannot be reconstructed metrically");
+            return false;
         } else if (imu.optInt("gyro_type", 0) == 0) {
             Report.error(report, "no gyroscope on this device (gyro_type 0): the capture has no gyro and "
                     + "cannot be reconstructed metrically");
+            return false;
         } else if (imu.optInt("accel_type", 0) == 0) {
             Report.error(report, "no accelerometer on this device (accel_type 0): the capture has no accel "
                     + "and cannot be reconstructed metrically");
+            return false;
         }
+        return true;
     }
 
     private void finish(JSONObject report, CameraCapture cam, ScanParams p) throws org.json.JSONException {

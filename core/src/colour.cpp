@@ -84,7 +84,8 @@ bool project(const RowPoseView& v, const float* X, double* u, double* row, doubl
     if (v.height <= 0 || v.width <= 0 || !v.R || !v.C || !X) return false;  // CO-19
     double r = 0.5 * (v.height - 1), uu = 0, vv = 0, zc = 0;
     for (int it = 0; it < 3; ++it) {
-        const int ri = std::min(std::max(static_cast<int>(std::lround(r)), 0), v.height - 1);
+        const double rc = std::min(std::max(r, 0.0), static_cast<double>(v.height - 1));
+        const int ri = std::min(std::max(static_cast<int>(std::lround(rc)), 0), v.height - 1);
         const double* R = v.R + 9 * ri;
         const double* C = v.C + 3 * ri;
         const double d0 = X[0] - C[0], d1 = X[1] - C[1], d2 = X[2] - C[2];

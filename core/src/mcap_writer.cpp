@@ -36,7 +36,11 @@ void ByteBuilder::str_map(const std::map<std::string, std::string>& m) {
         inner.str(kv.first);
         inner.str(kv.second);
     }
-    if (inner.failed) failed = true;
+    if (inner.failed || static_cast<uint64_t>(inner.buf.size()) > UINT32_MAX) {
+        failed = true;
+        u32(0);
+        return;
+    }
     u32(static_cast<uint32_t>(inner.buf.size()));
     bytes(inner.buf.data(), inner.buf.size());
 }
@@ -62,12 +66,13 @@ void McapWriter::record(uint8_t opcode, const std::vector<uint8_t>& content, boo
 
 bool McapWriter::open(const std::string& path, const std::string& profile, const std::string& library) {
     if (!host_is_little_endian()) return false;
-    f_ = std::fopen(path.c_str(), "wb");
-    if (!f_) return false;
-    raw(kMagic, sizeof kMagic, true);
     ByteBuilder b;
     b.str(profile);
     b.str(library);
+    if (b.failed) return false;
+    f_ = std::fopen(path.c_str(), "wb");
+    if (!f_) return false;
+    raw(kMagic, sizeof kMagic, true);
     record(kHeader, b.buf, true);
     return !failed_;
 }
@@ -75,13 +80,13 @@ bool McapWriter::open(const std::string& path, const std::string& profile, const
 uint16_t McapWriter::add_schema(const std::string& name, const std::string& encoding, const std::string& data) {
     if (!f_ || schemas_.size() >= 65535) return 0;  // CO-22: ids wrap past 65535
     const auto id = static_cast<uint16_t>(schemas_.size() + 1);
-    schemas_.push_back({id, name, encoding, data});
     ByteBuilder b;
     b.u16(id);
     b.str(name);
     b.str(encoding);
     b.str(data);  // u32 length + bytes, the same wire form as a string
-    if (b.failed) return 0;  // CO-22
+    if (b.failed) return 0;  // CO-22: fail before mutating schemas_ so close() does not write corrupt summary
+    schemas_.push_back({id, name, encoding, data});
     record(kSchema, b.buf, true);
     return failed_ ? 0 : id;
 }
@@ -90,15 +95,15 @@ uint16_t McapWriter::add_channel(uint16_t schema_id, const std::string& topic, c
                                  const std::map<std::string, std::string>& metadata) {
     if (!f_ || channels_.size() >= 65535) return 0;  // CO-22
     const auto id = static_cast<uint16_t>(channels_.size() + 1);
-    channels_.push_back({id, schema_id, topic, message_encoding, metadata});
-    channel_counts_[id] = 0;
     ByteBuilder b;
     b.u16(id);
     b.u16(schema_id);
     b.str(topic);
     b.str(message_encoding);
     b.str_map(metadata);
-    if (b.failed) return 0;  // CO-22
+    if (b.failed) return 0;  // CO-22: fail before mutating channels_
+    channels_.push_back({id, schema_id, topic, message_encoding, metadata});
+    channel_counts_[id] = 0;
     record(kChannel, b.buf, true);
     return failed_ ? 0 : id;
 }
@@ -126,16 +131,16 @@ bool McapWriter::write_message(uint16_t channel_id, uint64_t log_time, uint64_t 
 bool McapWriter::add_attachment(const std::string& name, const std::string& media_type, uint64_t log_time,
                                 uint64_t create_time, const std::string& data) {
     if (!f_) return false;
+    if (static_cast<uint64_t>(data.size()) > UINT32_MAX) return false;  // CO-22
     ByteBuilder b;
     b.u64(log_time);
     b.u64(create_time);
     b.str(name);
     b.str(media_type);
-    if (data.size() > UINT32_MAX) return false;  // CO-22: attachment length is a u64, but str() caps at u32 elsewhere
+    if (b.failed) return false;  // CO-22: fail before copying data / computing CRC
     b.u64(static_cast<uint64_t>(data.size()));
     b.bytes(data.data(), data.size());
     b.u32(crc32_update(0, b.buf.data(), b.buf.size()));
-    if (b.failed) return false;  // CO-22
     const uint64_t offset = pos_;
     record(kAttachment, b.buf, true);
     attachments_.push_back({offset, pos_ - offset, log_time, create_time, data.size(), name, media_type});
@@ -147,6 +152,7 @@ bool McapWriter::add_metadata(const std::string& name, const std::map<std::strin
     ByteBuilder b;
     b.str(name);
     b.str_map(metadata);
+    if (b.failed) return false;  // CO-22
     const uint64_t offset = pos_;
     record(kMetadata, b.buf, true);
     metadata_.push_back({offset, pos_ - offset, name});
@@ -265,9 +271,10 @@ bool McapWriter::close() {
     foot.u32(summary_crc);
     raw(foot.buf.data(), foot.buf.size(), false);
     raw(kMagic, sizeof kMagic, false);
-    const bool ok = !failed_ && std::fclose(f_) == 0;
+    // Issue #24: always fclose(f_) even when failed_ is already true (&& would short-circuit and leak the FD).
+    const bool closed = std::fclose(f_) == 0;
     f_ = nullptr;
-    return ok;
+    return !failed_ && closed;
 }
 
 }  // namespace holoscan_core

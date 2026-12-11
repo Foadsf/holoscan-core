@@ -106,23 +106,34 @@ bool decode_frame_header(const uint8_t* in, size_t n, FrameHeaderV1* h) {
 
 size_t frame_payload_size(const FrameHeaderV1& h) {
     if (h.pixel_format != kPixY8 || h.width == 0 || h.height == 0 || h.row_stride < h.width) return 0;
-    size_t y = static_cast<size_t>(h.row_stride) * h.height;
-    if (h.chroma_format == kChromaCbCr8) y += chroma_bytes(h.width, h.height, h.chroma_subsample);
-    return y;
+    const uint64_t y64 = static_cast<uint64_t>(h.row_stride) * h.height;
+    if (y64 > SIZE_MAX) return 0;
+    uint64_t total = y64;
+    if (h.chroma_format == kChromaCbCr8) {
+        if (h.chroma_subsample == 0) return 0;
+        const size_t cb = chroma_bytes(h.width, h.height, h.chroma_subsample);
+        if (cb == 0 || cb > SIZE_MAX - total) return 0;
+        total += cb;
+    }
+    return static_cast<size_t>(total);
 }
 
 size_t chroma_bytes(int width, int height, int s) {
     if (s <= 0 || width <= 0 || height <= 0) return 0;
-    return 2 * static_cast<size_t>((width + s - 1) / s) * static_cast<size_t>((height + s - 1) / s);
+    const uint64_t cw = (static_cast<uint64_t>(width) + s - 1) / s;
+    const uint64_t ch = (static_cast<uint64_t>(height) + s - 1) / s;
+    if (cw > SIZE_MAX / 2 || ch > (SIZE_MAX / 2) / cw) return 0;
+    return static_cast<size_t>(2 * cw * ch);
 }
 
 ChromaPlane chroma_plane(const FrameHeaderV1& h, const uint8_t* payload) {
     ChromaPlane c;
     if (!payload || h.pixel_format != kPixY8 || h.chroma_format != kChromaCbCr8 || h.chroma_subsample == 0) return c;
-    const size_t y_bytes = static_cast<size_t>(h.row_stride) * h.height;
+    const uint64_t y_bytes = static_cast<uint64_t>(h.row_stride) * h.height;
     const int s = h.chroma_subsample;
-    if (y_bytes + chroma_bytes(h.width, h.height, s) > h.payload_bytes) return c;
-    c.cbcr = payload + y_bytes;
+    const size_t cb = chroma_bytes(h.width, h.height, s);
+    if (cb == 0 || y_bytes > SIZE_MAX || y_bytes + cb > static_cast<uint64_t>(h.payload_bytes)) return c;
+    c.cbcr = payload + static_cast<size_t>(y_bytes);
     c.w = (h.width + s - 1) / s;
     c.h = (h.height + s - 1) / s;
     c.sub = s;

@@ -61,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print one JSON object instead of text")
     a = ap.parse_args(argv)
 
-    rec = json.loads((a.recon_dir / "recon.json").read_text())
-    tum = np.loadtxt(a.recon_dir / "trajectory.tum")
+    rec = json.loads((a.recon_dir / "recon.json").read_text(encoding="utf-8"))
+    tum = np.loadtxt(a.recon_dir / "trajectory.tum", ndmin=2)
     cap = load_capture(a.mcap, camera_id=a.camera)
     if not cap.frames:
         print(f"{a.mcap}: no frames from camera {a.camera}", file=sys.stderr)
@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(tum) != len(cap.frames):
         print(f"trajectory has {len(tum)} rows for {len(cap.frames)} frames: rows must be one per frame", file=sys.stderr)
         return 2
-    prof = json.loads(a.profile.read_text())["cameras"]
+    prof = json.loads(a.profile.read_text(encoding="utf-8"))["cameras"]
     key = a.camera
     from .stereo import decode_pair_header, split_halves
     if decode_pair_header(cap.frames[0].image[0]) is not None:

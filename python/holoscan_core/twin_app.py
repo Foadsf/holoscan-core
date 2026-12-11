@@ -272,8 +272,11 @@ def device_json(app: Any, p: dict[str, Any]) -> dict[str, Any]:
                 "focal_lengths_mm": chars.get("android.lens.info.availableFocalLengths"),
                 "intrinsic_calibration": chars.get("android.lens.intrinsicCalibration"),
                 "pose_translation": chars.get("android.lens.poseTranslation"),
-                # LENS_DISTORTION, Android order [k1, k2, k3, p1, p2]; the SM-N950F publishes none
-                "lens_distortion": chars.get("android.lens.distortion"),
+                # LENS_DISTORTION, Android order [k1, k2, k3, p1, p2] (5 floats only; API 23-27 6-float radial is separate)
+                "lens_distortion": (chars.get("android.lens.distortion")
+                                    if isinstance(chars.get("android.lens.distortion"), list)
+                                    and len(chars.get("android.lens.distortion")) == 5 else None),
+                "lens_radial_distortion": chars.get("android.lens.radialDistortion"),
                 "focus_distance_calibration": chars.get("android.lens.info.focusDistanceCalibration"),
                 "capabilities": [CAPABILITY_NAMES.get(c, str(c))
                                  for c in chars.get("android.request.availableCapabilities", [])],
@@ -493,7 +496,7 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
             hd.chroma_format, hd.chroma_subsample, hd.colour_encoding = CHROMA_CBCR8, CHROMA_SUBSAMPLE, ENC_JFIF
         msgs.append((hd.t_arrival_ns, 0, (hd, gray.tobytes() + (b"" if cbcr is None else cbcr.tobytes()))))
     for k in range(len(t_ns)):
-        msgs.append((int(t_ns[k]) + 2_000_000, 1, SensorEvent(int(t_ns[k]), TYPE_GYROSCOPE_UNCALIBRATED, 3,
+        msgs.append((int(t_ns[k]) + 2_000_000, 1, SensorEvent(int(t_ns[k]), TYPE_GYROSCOPE_UNCALIBRATED, 0,
                                                               (*gyro_d[k], 0.0, 0.0, 0.0))))
         msgs.append((int(t_ns[k]) + 2_000_000, 2, SensorEvent(int(t_ns[k]), TYPE_ACCELEROMETER, 3, tuple(acc_d[k]))))
     msgs.sort(key=lambda m: (m[0], m[1]))
@@ -513,15 +516,15 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
 
 RECON_STAGES = ("load", "gyro", "tracks", "init", "ba", "viba", "depth", "fusion", "mesh", "export")
 
-_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def validate_run_id(run_id: str) -> str:
-    """A run_id becomes part of file names (report_<run_id>.json, scan_<run_id>.mcap): only [A-Za-z0-9_-],
-    starting alphanumeric, at most 64 chars, so it cannot escape the app's files directory."""
+    """A run_id becomes part of file names (report_<run_id>.json, scan_<run_id>.mcap): only [A-Za-z0-9._-],
+    starting alphanumeric, no '..', at most 64 chars (matches Android ScanParams.sanitize)."""
     run_id = str(run_id)
-    if not _RUN_ID_RE.fullmatch(run_id):
-        raise ValueError(f"run_id {run_id!r} is not safe for a file name (want [A-Za-z0-9][A-Za-z0-9_-]{{0,63}})")
+    if not _RUN_ID_RE.fullmatch(run_id) or ".." in run_id:
+        raise ValueError(f"run_id {run_id!r} is not safe for a file name (want [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}, no '..')")
     return run_id
 
 
@@ -652,7 +655,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         summary = {}
         if err is None:
             try:
-                summary = json.loads((host_out / "recon.json").read_text())
+                summary = json.loads((host_out / "recon.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as e:
                 err = f"no recon.json: {e}"
         done = recon_done(summary, f"recon_{source}", seconds, err, warnings)

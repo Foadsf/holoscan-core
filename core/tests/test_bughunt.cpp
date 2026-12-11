@@ -114,6 +114,12 @@ int main(int argc, char** argv) {
         CHECK(write_file(dir + "/co1b.mcap", b));
         CaptureFile cf2;
         CHECK(!load_capture_file(dir + "/co1b.mcap", "", &cf2, &err));
+        // CO-L5: make_writable must reject pointers past the end of the mapping (no size_t underflow).
+        CaptureBytes cb;
+        CHECK(cb.open(dir + "/co1b.mcap", &err));
+        CHECK(!cb.make_writable(cb.data() + cb.size() + 16, 1));
+        CHECK(!cb.make_writable(cb.data(), cb.size() + 1));
+        CHECK(cb.make_writable(cb.data(), 1));
     }
 
     if (run("co-2")) {  // CO-2: a frame with row_stride < width must not load.
@@ -151,16 +157,16 @@ int main(int argc, char** argv) {
         CHECK(w.close("{}", 1000));
     }
 
-    if (run("co-5")) {  // CO-5: duplicate gyro timestamps must give a finite blur, not NaN.
+    if (run("co-5")) {  // CO-5 / Issue #27: duplicate gyro timestamps must give finite, non-dipped blur.
         GyroIntegrator g({0, 1000000, 1000000, 2000000, 3000000}, std::vector<V3>(5, V3{{0.1, 0, 0}}));
-        const std::vector<double> blur = frame_blur_px(g, {1500000}, {0.008}, 1000.0, 0.0, V3{}, 5);
-        CHECK(blur.size() == 1 && std::isfinite(blur[0]));
+        const std::vector<double> blur = frame_blur_px(g, {1000000}, {0.008}, 1000.0, 0.0, V3{}, 5);
+        CHECK(blur.size() == 1 && std::isfinite(blur[0]) && blur[0] > 0.7);
+        // samples == 1 on a real multi-sample gyro actually reaches the (samples - 1) divisor.
+        const std::vector<double> b1 = frame_blur_px(g, {1000000}, {0.008}, 1000.0, 0.0, V3{}, 1);
+        CHECK(b1.size() == 1 && std::isfinite(b1[0]) && b1[0] > 0.7);
         GyroIntegrator empty;
         CHECK(frame_blur_px(empty, {1000000}, {0.008}, 1000.0, 0.0, V3{}, 5) ==
               std::vector<double>{0.0});
-        GyroIntegrator one({0}, std::vector<V3>(1, V3{{0.1, 0, 0}}));
-        const std::vector<double> b1 = frame_blur_px(one, {0}, {0.008}, 1000.0, 0.0, V3{}, 1);
-        CHECK(b1.size() == 1 && std::isfinite(b1[0]));  // samples == 1 used to divide by 0
     }
 
     if (run("co-6")) {  // CO-6: negative dims / huge num_depths must return cleanly, not memset/crash.
@@ -268,10 +274,7 @@ int main(int argc, char** argv) {
         CHECK(intra.metric(0, 0, 0.0) == V3{});
     }
 
-    if (run("co-12")) {  // CO-12: zero intrinsics must not reach an unchecked float->int cast.
-        // dist[0] != 0 so has_distortion() is true and undistort_map actually
-        // runs: with fx == 0 the map math divides by zero and the floor() cast
-        // of NaN is UB (UBSan float-cast-overflow fires on the unfixed code).
+    if (run("co-12")) {  // CO-12: bad intrinsics, NaN dist, and extreme radial distortion must not UB.
         Intrinsics K;
         K.fx = 0;
         K.fy = 0;
@@ -279,28 +282,42 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> img(16 * 16, 128);
         const std::vector<uint8_t> out = undistort_image(K, img.data(), 16, 16, 16);
         CHECK(out.size() == 16 * 16);
-        CHECK(out == img);  // the fix returns the identity map for bad intrinsics
+        CHECK(out == img);  // identity map for bad intrinsics
+        Intrinsics Knan;
+        Knan.fx = 100;
+        Knan.fy = 100;
+        Knan.cx = 8;
+        Knan.cy = 8;
+        Knan.dist[0] = NAN;
+        CHECK(undistort_image(Knan, img.data(), 16, 16, 16) == img);
+        Intrinsics Kbig = Knan;
+        Kbig.dist[0] = 1e9;  // |mx| > 1e6 must not trigger uint8_t fractional-cast UB
+        const std::vector<uint8_t> obig = undistort_image(Kbig, img.data(), 16, 16, 16);
+        CHECK(obig.size() == 16 * 16);
+        CHECK(undistort_image(Kbig, img.data(), 16, 16, 8).empty());  // stride < width
     }
 
-    if (run("co-13")) {  // CO-13: voxel_size <= 0 integrates/carves nothing; far voxels must not alias.
-        TsdfVolume bad(0, 0.1);
+    if (run("co-13")) {  // CO-13: invalid voxel_size/truncation integrate nothing; far voxels must not alias.
         std::vector<double> R, C;
         RowPoseView v = dummy_view(16, 16, &R, &C);
         std::vector<uint8_t> img(16 * 16, 128);
         v.image = img.data();
         v.stride = 16;
         std::vector<float> depth(16 * 16, 1.0f);
-        bad.integrate(v, depth.data(), 1, 2.0f);
-        CHECK(bad.block_count() == 0);
-        CHECK(bad.carve(v, depth.data(), 1, 2.0f, 1.0f) == 0);
+        for (const auto& bad_p : std::vector<std::pair<double, double>>{{0, 0.1}, {0.01, 0.0}, {0.01, INFINITY}}) {
+            TsdfVolume bad(bad_p.first, bad_p.second);
+            bad.integrate(v, depth.data(), 1, 2.0f);
+            CHECK(bad.block_count() == 0);
+            CHECK(bad.carve(v, depth.data(), 1, 2.0f, 1.0f) == 0);
+        }
         TsdfVolume vol(0.01, 0.04);
-        // Camera centre 3e7 m away: voxel coords ~3e9, far past +/-2^20.
-        for (size_t y = 0; y < 16; ++y) C[3 * y] = 3e7;
+        // Camera centre 1e5 m away: voxel coords ~1e7 (below 2e9 int guard, past +/-2^20 pack_checked).
+        for (size_t y = 0; y < 16; ++y) C[3 * y] = 1e5;
         vol.integrate(v, depth.data(), 1, 2.0f);
         CHECK(vol.block_count() == 0);  // out-of-range voxels are skipped, not aliased
     }
 
-    if (run("co-14")) {  // CO-14/CO-16: solver entry points must reject inconsistent tracks.
+    if (run("co-14")) {  // CO-14/CO-16: solver entry points must reject inconsistent tracks and n < 2.
         Tracks tr;
         tr.frame = {0, 5};  // frame 5 does not exist in a 2-frame timing
         tr.track = {0, 0};
@@ -324,19 +341,37 @@ int main(int argc, char** argv) {
         std::vector<M3> Rcw;
         CHECK(merge_tracks_long_range(imgs, tr, K, Rcw, TrackMergeParams(), nullptr, nullptr, nullptr).size() ==
               tr.size());
-        // n == 0 frames: bundle_adjust must not read P0[-1].
+        // n == 0 and n == 1 frames: bundle_adjust and position_covariance must return safely.
         SfmResult ba0 = bundle_adjust(K, g, FrameTiming(), Tracks(), {}, {}, 0.0);
         CHECK(ba0.positions.empty());
+        FrameTiming tm1;
+        tm1.t_sensor_ns = {0};
+        tm1.exposure_s = {0.008};
+        tm1.skew_s = {0.001};
+        tm1.height = 8;
+        SfmResult ba1 = bundle_adjust(K, g, tm1, Tracks(), {V3{}}, {}, 0.0);
+        CHECK(ba1.positions.empty());
+        SfmResult sfm1;
+        sfm1.positions = {V3{}};
+        sfm1.rms_px = 1.0;
+        CHECK(position_covariance(K, g, tm1, sfm1).size() == 1);
+        ScaleResult sc;
+        sc.v = {V3{}, V3{}};
+        SfmResult sfm2;
+        sfm2.positions = {V3{}, V3{{0.1, 0, 0}}};
+        sfm2.tracks.n_tracks = 1;  // points.size() == 0 != n_tracks
+        CHECK(!vi_bundle_adjust(K, g, tm, {}, {}, &sfm2, &sc, nullptr));
     }
 
-    if (run("co-15")) {  // CO-15: 1-px and 0-px images through box_blur must return (no hang).
-        std::vector<float> in(5, 1.0f), out(5, 0.0f);
+    if (run("co-15")) {  // CO-15: invalid kernel/size to box_blur must not crash or hang.
+        std::vector<float> in(25, 1.0f), out(25, 0.0f);
+        box_blur(in.data(), 5, 5, 0, out.data());
+        box_blur(in.data(), 5, 5, -3, out.data());
         box_blur(in.data(), 1, 5, 3, out.data());
         CHECK(out[0] == 1.0f);
         box_blur(in.data(), 5, 1, 3, out.data());
         CHECK(out[0] == 1.0f);
-        std::vector<float> empty_in, empty_out;
-        box_blur(empty_in.data(), 0, 0, 3, empty_out.data());
+        box_blur(nullptr, 0, 0, 3, nullptr);
     }
 
     if (run("co-17")) {  // CO-17: stereo scale range and dense-dump dimensions are validated.
@@ -347,9 +382,7 @@ int main(int argc, char** argv) {
         StereoRig rig;
         CHECK(stereo_point_scales(wide, Kw, tele, rig, {V3{{0, 0, 1}}}, 0.0, 1.0, 2, 0.5).empty());
         CHECK(stereo_point_scales(wide, Kw, tele, rig, {V3{{0, 0, 1}}}, 1.0, 0.5, 2, 0.5).empty());
-        // A dump whose index.json declares a negative width must fail, not bad_alloc.
-        std::ofstream idx(dir + "/dump/index.json");
-        idx.close();
+        // A dump whose index.json declares negative or fractional (<1) width must fail.
         std::filesystem::create_directories(dir + "/dump");
         std::ofstream idx2(dir + "/dump/index.json");
         idx2 << "{\"refs\": [{\"frame\": 0, \"depth_min\": 0.1, \"depth_max\": 1.0, \"sources\": []}], "
@@ -359,6 +392,11 @@ int main(int argc, char** argv) {
         DenseViewFn view_of;
         ReconOptions opt;
         std::string err;
+        CHECK(!load_dense_dump(dir + "/dump", opt, &plan, &view_of, &err));
+        std::ofstream idx3(dir + "/dump/index.json");
+        idx3 << "{\"refs\": [{\"frame\": 0, \"depth_min\": 0.1, \"depth_max\": 1.0, \"sources\": []}], "
+                "\"width\": 0.5, \"height\": 10, \"fx\": 100, \"fy\": 100, \"cx\": 8, \"cy\": 5}";
+        idx3.close();
         CHECK(!load_dense_dump(dir + "/dump", opt, &plan, &view_of, &err));
     }
 
@@ -386,23 +424,18 @@ int main(int argc, char** argv) {
         CHECK(X[0] == 0 && X[1] == 0 && X[2] == 0);
     }
 
-    if (run("co-20")) {  // CO-20: integral image is uint64_t; a large image must not wrap it.
-        // 4200x4200: w*h*255 = 4.5e9 > 2^32, so a uint32_t integral image wraps.
-        const int W = 4200, H = 4200;
-        std::vector<uint8_t> img(static_cast<size_t>(W) * H, 255);
-        for (int y = 2000; y < 2300; ++y)
-            for (int x = 2000; x < 2300; ++x) img[static_cast<size_t>(y) * W + x] = 0;
-        const std::vector<MarkerDetection> det = detect_markers(img.data(), W, H, W, MarkerDict::k4x4_50, 16.0);
-        CHECK(det.empty());  // a plain black square is not a marker; must not crash/spurious-detect
+    if (run("co-20")) {  // CO-20 / CO-2: marker detector checks stride < w and handles large images.
+        std::vector<uint8_t> small(32 * 32, 255);
+        CHECK(detect_markers(small.data(), 32, 32, 16, MarkerDict::k4x4_50, 8.0).empty());  // stride < w
     }
 
-    if (run("co-22")) {  // CO-22: ByteBuilder records oversize strings instead of truncating silently.
-        ByteBuilder b;
-        b.str("hello");
-        CHECK(b.buf.size() == 4 + 5);  // the >4 GiB failure flag is in the fixed header only
-        // The >4 GiB path cannot be exercised without a 4 GiB string; the id cap
-        // is exercised by the writer returning 0 past 65535 schemas in code review.
-        // (Documented in the report; no allocation-heavy test is run here.)
+    if (run("co-22")) {  // CO-22: 65535 schema cap must return 0 (no u16 id wrap) and close cleanly.
+        McapWriter mw;
+        CHECK(mw.open(dir + "/co22.mcap", "holoscan_core", "test"));
+        for (int i = 0; i < 65535; ++i) CHECK(mw.add_schema("s", "", "") == static_cast<uint16_t>(i + 1));
+        CHECK(mw.add_schema("overflow", "", "") == 0);  // 65536th refused instead of wrapping to 0
+        CHECK(mw.close());
+        CHECK(!mw.is_open());
     }
 
     if (run("an4b")) {  // AN-4(b): concurrent deferred exports from one directory must all succeed

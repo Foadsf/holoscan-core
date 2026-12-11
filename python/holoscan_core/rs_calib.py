@@ -247,15 +247,19 @@ def save_frames_cache(path: Path, frames: list[BoardFrame]) -> None:
 def load_frames_cache(path: Path) -> list[BoardFrame]:
     """Read a cache written by save_frames_cache. Anything that is not an .npz file — including the old pickle
     caches — is refused, never unpickled."""
+    import zipfile
     with open(path, "rb") as f:
         if f.read(4) != b"PK\x03\x04":
             raise ValueError(f"{path}: not an .npz frames cache (old pickle caches are refused: re-run detection)")
     try:
-        z = np.load(path)
-        n = int(z["n_frames"][0])
-        return [BoardFrame(int(z[f"{i}_t_ns"][0]), float(z[f"{i}_exposure_s"][0]), z[f"{i}_ids"], z[f"{i}_xy"],
-                           z[f"{i}_rows"], z[f"{i}_R_cb"], z[f"{i}_C_b"]) for i in range(n)]
-    except (KeyError, IndexError, ValueError) as e:
+        with np.load(path, allow_pickle=False) as z:
+            n = int(z["n_frames"][0])
+            if n < 0:
+                raise ValueError(f"negative n_frames {n}")
+            return [BoardFrame(int(z[f"{i}_t_ns"][0]), float(z[f"{i}_exposure_s"][0]), z[f"{i}_ids"].copy(),
+                               z[f"{i}_xy"].copy(), z[f"{i}_rows"].copy(), z[f"{i}_R_cb"].copy(), z[f"{i}_C_b"].copy())
+                    for i in range(n)]
+    except (KeyError, IndexError, ValueError, zipfile.BadZipFile, EOFError, OSError) as e:
         raise ValueError(f"{path}: malformed frames cache ({e})") from e
 
 
@@ -307,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
-    profile = json.loads(a.profile.read_text())
+    profile = json.loads(a.profile.read_text(encoding="utf-8"))
     cap = load_capture(a.mcap, camera_id=a.camera)
     if not cap.frames:
         print(f"{a.mcap}: no frames from camera {a.camera}", file=sys.stderr)

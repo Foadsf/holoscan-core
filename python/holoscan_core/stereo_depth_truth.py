@@ -15,6 +15,8 @@ import argparse
 import json
 import sys
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -49,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     if bad:
         print(f"CSV frame indices out of range for {len(cap.frames)} frames: {bad}", file=sys.stderr)
         return 2
-    cam = json.loads(open(a.profile, encoding="utf-8").read())["cameras"]["2.wide"]
+    cam = json.loads(Path(a.profile).read_text(encoding="utf-8"))["cameras"]["2.wide"]
     board, det = make_board(), None
     det = make_detector(board)
     obj_all = board.getChessboardCorners()
@@ -92,6 +94,10 @@ def main(argv: list[str] | None = None) -> int:
             if not len(sel):
                 continue
         z_plane = c / dn             # depth (z) of the plane along each ray
+        pos = z_plane > 0
+        if not np.any(pos):
+            continue
+        sel, z_plane = sel[pos], z_plane[pos]
         q = sel[:, 3] / z_plane
         ratios.extend(q.tolist())
         per_frame.append((fi, len(q), float(np.median(q)), float(np.median(z_plane))))

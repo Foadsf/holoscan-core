@@ -194,12 +194,10 @@ ScaleResult estimate_scale(const std::vector<V3>& P, const std::vector<int64_t>&
     const double sig_acc0 = 0.05;
     const int n = static_cast<int>(P.size());
     if (n < 2 || static_cast<int>(anchor_ns.size()) != n) return ScaleResult{};  // CO-11: n == 0 -> pre(-1) huge alloc
-    // CO-11: anchors must be strictly increasing and finite, else preintegrate
-    // intervals have dt <= 0 and the scale solve is NaN.
-    for (int i = 0; i < n; ++i)
-        if (!std::isfinite(static_cast<double>(anchor_ns[i]))) return ScaleResult{};
+    // CO-11: anchors must be strictly increasing, else preintegrate intervals have dt <= 0 and scale solve is NaN.
     for (int i = 1; i < n; ++i)
         if (anchor_ns[i] <= anchor_ns[i - 1]) return ScaleResult{};
+    if (cov_p && static_cast<int>(cov_p->size()) != n) return ScaleResult{};
     std::vector<Preint> pre(n - 1);
     for (int i = 0; i + 1 < n; ++i) pre[i] = preintegrate(g, t_acc, acc, anchor_ns[i], anchor_ns[i + 1], b_g);
     const std::vector<double> y = ev_solve(P, pre, sig_acc0, sigma_ba);
@@ -332,7 +330,7 @@ IntraFrameMotion::IntraFrameMotion(double s_, const std::vector<V3>& v_, const V
     std::vector<V3> a(N);
     for (size_t i = 0; i < N; ++i) {
         const M3 R = g.rotation_s(tg_[i], &b_g);
-        const double tn = static_cast<double>(g.t0_ns + llround_clamped(tg_[i] * 1e9));  // CO-12
+        const double tn = static_cast<double>(g.t0_ns) + tg_[i] * 1e9;
         a[i] = R * (interp3(t_acc, acc, tn) - b_a) + g_w;
     }
     V_.assign(N, V3{});
@@ -346,7 +344,7 @@ IntraFrameMotion::IntraFrameMotion(double s_, const std::vector<V3>& v_, const V
 
 V3 IntraFrameMotion::interp(const std::vector<V3>& Y, double t) const {
     const size_t n = tg_.size();
-    if (n == 0 || Y.empty()) return V3{};  // CO-11: invalid (empty-grid) object
+    if (n == 0 || Y.size() < n || !std::isfinite(t)) return V3{};  // CO-11: invalid/NaN
     if (t <= tg_[0]) return Y[0];
     if (t >= tg_[n - 1]) return Y[n - 1];
     const size_t i = static_cast<size_t>(std::upper_bound(tg_.begin(), tg_.end(), t) - tg_.begin()) - 1;
@@ -363,6 +361,7 @@ V3 IntraFrameMotion::metric(int frame, double row, double t_d) const {
     const double t = tm_->row_time(*g_, frame, row, t_d);
     const double tf = tm_->anchor(*g_, frame, t_d);
     const int k = t >= tf ? frame : std::max(frame - 1, 0);
+    if (k < 0 || static_cast<size_t>(k) >= v.size()) return V3{};
     const double tk = tm_->anchor(*g_, k, t_d);
     return D(v[k], tk, t) - D(v[k], tk, tf);
 }

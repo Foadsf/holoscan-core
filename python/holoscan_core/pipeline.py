@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 
 from .blur import BLUR_THRESHOLD_PX, blur_from_header, blur_stats, frame_blur_px
-from .capture import (FLAG_TORCH, TS_REALTIME, TYPE_ACCELEROMETER, TYPE_ACCELEROMETER_UNCALIBRATED, TYPE_GYROSCOPE,
-                      TYPE_GYROSCOPE_UNCALIBRATED, Capture, load_capture)
+from .capture import (FLAG_FLASH_FIRED, FLAG_TORCH, TS_REALTIME, TYPE_ACCELEROMETER,
+                      TYPE_ACCELEROMETER_UNCALIBRATED, TYPE_GYROSCOPE, TYPE_GYROSCOPE_UNCALIBRATED, Capture,
+                      load_capture)
 from .geom import Intrinsics, camera_rotation, center_crop, load_profile, resolve_intrinsics
 from .imu import GyroIntegrator
 from .scale import IntraFrameMotion, ScaleResult, estimate_scale, gravity_alignment
@@ -52,36 +53,87 @@ class PoseResult:
         return R, p
 
 
-def flash_exclusion(cap: Capture) -> dict:
-    """Set the lit frames aside for an interleave capture (docs/FORMAT.md): every lit frame and the frame after
-    each — the LED switches mid-readout, so the next frame's top rows are lit too. Only applies when
-    controls.flash.mode is 'interleave' (a torch toggled from the HUD mid-scan keeps all frames). Mutates
-    cap.frames; returns the record that goes into recon.json so the exclusion is auditable."""
+def flash_exclusion(cap: Capture) -> dict | None:
+    """Set the lit frames aside for an interleave capture (docs/FORMAT.md, matching core/src/flash.cpp):
+    every lit frame and the frame after each (spill). Only applies when controls.flash.mode is 'interleave'
+    and 0 < n_lit < len(frames). Mutates cap.frames; returns the recon.json 'flash' dict or None."""
     flash = (cap.session.get("controls") or {}).get("flash", {}) or {}
-    mode, period = flash.get("mode"), flash.get("period")
-    nums = [int(f.header.frame_number) for f in cap.frames]
-    lit = [i for i, f in enumerate(cap.frames) if f.header.flags & FLAG_TORCH]
-    if mode != "interleave" or not lit:
-        return {"mode": mode or "off", "period": period, "lit_frames": [nums[i] for i in lit],
-                "excluded_frames": [], "frames_kept": len(cap.frames)}
-    ex = sorted(set(lit) | {i + 1 for i in lit if i + 1 < len(cap.frames)})
-    out = {"mode": "interleave", "period": period, "lit_frames": [nums[i] for i in lit],
-           "excluded_frames": [nums[i] for i in ex], "frames_kept": len(cap.frames) - len(ex)}
-    cap.frames = [f for i, f in enumerate(cap.frames) if i not in set(ex)]
-    return out
+    if not isinstance(flash, dict) or flash.get("mode") != "interleave":
+        return None
+    n_lit = sum(1 for f in cap.frames if f.header.flags & FLAG_TORCH)
+    if n_lit == 0 or n_lit == len(cap.frames):
+        return None
+    try:
+        period_recorded = int(flash.get("period") or 0)
+    except (TypeError, ValueError):
+        period_recorded = 0
+    unlit, spill, gaps = [], [], []
+    fired_unlit = 0
+    last = -1
+    after_lit = False
+    for k, f in enumerate(cap.frames):
+        is_lit = bool(f.header.flags & FLAG_TORCH)
+        if is_lit:
+            if last >= 0:
+                gaps.append(k - last)
+            last = k
+        elif after_lit:
+            spill.append(f)
+        else:
+            if f.header.flags & FLAG_FLASH_FIRED:
+                fired_unlit += 1
+            unlit.append(f)
+        after_lit = is_lit
+    cap.frames = unlit
+    gaps.sort()
+    period_median = gaps[len(gaps) // 2] if gaps else 0
+    irregular_gaps = sum(1 for g in gaps if g != period_recorded)
+    return {
+        "lit_frames": int(n_lit),
+        "spill_frames": int(len(spill)),
+        "unlit_frames": int(len(unlit)),
+        "period_recorded": int(period_recorded),
+        "period_median": int(period_median),
+        "irregular_gaps": int(irregular_gaps),
+        "period_matches": bool(period_median == period_recorded),
+        "fired_on_unlit": int(fired_unlit),
+        "pose_and_dense": "clean unlit frames only",
+    }
 
 
 def pose_check(pr: PoseResult) -> dict:
-    """The docs/UNITS.md pose gates on the finished estimate: reproj_rms_px <= 1.5, inlier_ratio >= 0.5, and a
-    finite positive scale. recon.json records the measures and limits under 'pose_check'."""
-    checks = {
-        "reproj_rms_px": {"value": float(pr.sfm.rms_px), "limit": 1.5,
-                          "pass": bool(np.isfinite(pr.sfm.rms_px) and pr.sfm.rms_px <= 1.5)},
-        "inlier_ratio": {"value": float(pr.sfm.inlier_ratio), "limit": 0.5,
-                         "pass": bool(np.isfinite(pr.sfm.inlier_ratio) and pr.sfm.inlier_ratio >= 0.5)},
-        "scale": {"value": float(pr.scale.s), "limit": "finite and > 0",
-                  "pass": bool(np.isfinite(pr.scale.s) and pr.scale.s > 0)}}
-    return {"checks": checks, "pass": all(c["pass"] for c in checks.values())}
+    """The docs/UNITS.md pose gates (matching core/src/recon.cpp PoseCheck::json())."""
+    max_rms_px, min_inlier_ratio, max_scale_rel_sigma = 1.5, 0.5, 0.05
+    rms = float(pr.sfm.rms_px)
+    inlier = float(pr.sfm.inlier_ratio)
+    scale = float(pr.scale.s)
+    sigma = float(pr.scale.sigma_s)
+    scale_rel_sigma = sigma / scale if (np.isfinite(scale) and scale > 0 and np.isfinite(sigma)) else None
+    path_length_m = float(np.sum(np.linalg.norm(np.diff(pr.p_wc, axis=0), axis=1))) if len(pr.p_wc) >= 2 else 0.0
+    failures: list[str] = []
+    warnings: list[str] = []
+    if not (np.isfinite(scale) and scale > 0):
+        failures.append(f"scale {scale:g} is not a positive number")
+    if not (np.isfinite(rms) and rms <= max_rms_px):
+        failures.append(f"reprojection RMS {rms:.2f} px is above {max_rms_px:.1f} px")
+    if not (np.isfinite(inlier) and inlier >= min_inlier_ratio):
+        failures.append(f"only {100.0 * inlier:.0f} % of tracked observations fit (at least {100.0 * min_inlier_ratio:.0f} % needed)")
+    if not np.isfinite(path_length_m):
+        failures.append("the camera path is not finite")
+    if scale_rel_sigma is not None and scale_rel_sigma > max_scale_rel_sigma:
+        warnings.append(f"metric scale is uncertain: +- {100.0 * scale_rel_sigma:.1f} % (gate {100.0 * max_scale_rel_sigma:.0f} %)")
+    return {
+        "ok": len(failures) == 0,
+        "reproj_rms_px": rms if np.isfinite(rms) else None,
+        "max_rms_px": max_rms_px,
+        "inlier_ratio": inlier if np.isfinite(inlier) else None,
+        "min_inlier_ratio": min_inlier_ratio,
+        "scale_rel_sigma": scale_rel_sigma,
+        "max_scale_rel_sigma": max_scale_rel_sigma,
+        "path_length_m": path_length_m if np.isfinite(path_length_m) else None,
+        "failures": failures,
+        "warnings": warnings,
+    }
 
 
 def imu_in_camera(cap: Capture, R_dc: np.ndarray):
@@ -92,7 +144,7 @@ def imu_in_camera(cap: Capture, R_dc: np.ndarray):
         raise ValueError("capture has too few gyroscope/accelerometer events for visual-inertial recon")
     g, a = gs[1], as_[1]
     # v_c = R_dc^T v_d (row vectors: v @ R_dc)
-    return g[:, 0].astype(np.int64), g[:, 2:5] @ R_dc, a[:, 0].astype(np.int64), a[:, 2:5] @ R_dc
+    return cap.sensor_times(gs[0]), g[:, 2:5] @ R_dc, cap.sensor_times(as_[0]), a[:, 2:5] @ R_dc
 
 
 def frame_timing(cap: Capture) -> FrameTiming:
@@ -181,6 +233,8 @@ def apply_crop_timing(cap: Capture, camera_id: str, profile: dict) -> dict:
 
 def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, max_features: int = 400,
                    t_d0: float = 0.0, vi_outer: int = 3, log=print) -> PoseResult:
+    if not cap.frames:
+        raise ValueError("capture has no frames")
     camera_id = camera_id or cap.frames[0].camera_id
     cap.frames = [f for f in cap.frames if f.camera_id == camera_id]
     flash_info = flash_exclusion(cap)
@@ -213,7 +267,7 @@ def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, ma
     # Loosely coupled scale (initial values), then the tightly coupled visual-inertial BA: interpolating 30 Hz
     # anchors cannot follow hand tremor, so the visual-only positions are biased where the scale lives (viba.py).
     anchor_s = timing.anchors(gyro, sfm.t_d)
-    anchor_ns = (gyro.t0_ns + np.round(anchor_s * 1e9)).astype(np.int64)
+    anchor_ns = np.int64(gyro.t0_ns) + np.round(anchor_s * 1e9).astype(np.int64)
     cov = position_covariance(K, gyro, timing, sfm)
     sc0 = estimate_scale(sfm.positions, anchor_ns, gyro, ta, fa, sfm.b_g, cov_p=cov)
     log(f"scale (loose): s {sc0.s:.4f} (naive {sc0.linear_s:.4f}), sigma_acc {sc0.sigma_acc:.5f}")
@@ -226,7 +280,7 @@ def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, ma
             log(f"VI-BA returned s = {sc_vi.s}; keeping the loosely coupled scale")
     log(f"scale: s {sc.s:.4f} +- {sc.sigma_s:.4f}, t_d {sfm.t_d * 1e3:.3f} ms, b_a {np.round(sc.b_a, 3).tolist()}")
     anchor_s = timing.anchors(gyro, sfm.t_d)
-    anchor_ns = (gyro.t0_ns + np.round(anchor_s * 1e9)).astype(np.int64)
+    anchor_ns = np.int64(gyro.t0_ns) + np.round(anchor_s * 1e9).astype(np.int64)
     Ra = gravity_alignment(sc.g_w)
     R_wc = Ra @ gyro.rotation_s(anchor_s, sfm.b_g)
     p_wc = (sc.s * sfm.positions) @ Ra.T
@@ -239,8 +293,10 @@ def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, ma
     info = {"linear_init": li, "ba": sfm.info, "n_tracks": int(sfm.tracks.n_tracks),
             "n_obs": int(len(sfm.tracks.frame)), "intrinsics_source": intr.source,
             "sigma_vis_m": sc.sigma_vis_m, "sigma_acc": sc.sigma_acc, "scale_sigma": sc.sigma_s,
-            "scale_loose": sc0.s, "camera_clock": clock, "rolling_shutter": rs, "flash": flash_info,
+            "scale_loose": sc0.s, "camera_clock": clock, "rolling_shutter": rs,
             "blur": blur_stats(blur, BLUR_THRESHOLD_PX, from_hdr, blur_host), "warnings": warnings}
+    if flash_info is not None:
+        info["flash"] = flash_info
     return PoseResult(camera_id, intr, timing, gyro, sfm, sc, Ra, anchor_ns, R_wc, p_wc, pts, info, intra, blur)
 
 
@@ -280,9 +336,8 @@ def run(capture_path: str | Path, out_dir: str | Path, profile_path: str | Path 
         raise ValueError("capture data CRC mismatch (file corrupted)")
     pr = estimate_poses(cap, load_profile(profile_path), camera_id, log=log)
     pc = pose_check(pr)
-    if not pc["pass"]:
-        failed = "; ".join(f"{k}={c['value']} (limit {c['limit']})" for k, c in pc["checks"].items() if not c["pass"])
-        raise ValueError(f"pose check failed: {failed} (docs/UNITS.md gates)")
+    if not pc["ok"]:
+        raise ValueError(f"pose check failed: {'; '.join(pc['failures'])} (docs/UNITS.md gates)")
     write_tum(out / "trajectory.tum", pr.anchor_ns, pr.R_wc, pr.p_wc)
     summary = recon_summary(pr)
     if dense:

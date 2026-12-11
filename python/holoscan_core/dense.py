@@ -249,7 +249,7 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
         f"voxel {vox * 1e3:.1f} mm")
     return {"keyframes": refs, "voxel_m": vox, "n_points": int(len(points)), "mesh_vertices": int(len(V)),
             "mesh_faces": int(len(F)), "consistent_depths": int(kept_total), "median_depth_m": depth_med,
-            "bbox_m": [[float(v) for v in V.min(0)], [float(v) for v in V.max(0)]],
+            "bbox_m": [float(v) for v in (V.max(0) - V.min(0))],
             "mesh_glb": glb, "mesh_stl": True, "keyframe_blur_px": _blur_summary(pr, refs), "depth_levels": levels,
             "swept_depths_by_level": [int(v) for v in by_level],
             "multiview_filter": "visibility" if visibility else "consistency", "removed_free_space": int(removed_fs),

@@ -103,18 +103,26 @@ final class DeviceInfo {
      */
     @SuppressWarnings("deprecation")
     private static Object distortion(CameraCharacteristics c) {
-        float[] d = null;
-        if (Build.VERSION.SDK_INT >= 28) d = c.get(CameraCharacteristics.LENS_DISTORTION);
-        if (d != null && d.length == 5) return floats(d);
+        float[] d = Build.VERSION.SDK_INT >= 28 ? c.get(CameraCharacteristics.LENS_DISTORTION) : null;
+        return selectDistortion(Build.VERSION.SDK_INT, d);
+    }
+
+    /** Pure-Java selection rule for lens_distortion: API 28+ and exactly 5 floats, else JSONObject.NULL. */
+    static Object selectDistortion(int sdkInt, float[] d) {
+        if (sdkInt >= 28 && d != null && d.length == 5) return floats(d);
         return JSONObject.NULL;
     }
 
     /** The deprecated 6-float LENS_RADIAL_DISTORTION as published, for diagnosis only: never a lens_distortion. */
     @SuppressWarnings("deprecation")
     private static Object radialDistortion(CameraCharacteristics c) {
-        if (Build.VERSION.SDK_INT < 23) return JSONObject.NULL;
-        float[] d = c.get(CameraCharacteristics.LENS_RADIAL_DISTORTION);
-        return d == null ? JSONObject.NULL : floats(d);
+        float[] d = Build.VERSION.SDK_INT >= 23 ? c.get(CameraCharacteristics.LENS_RADIAL_DISTORTION) : null;
+        return selectRadialDistortion(Build.VERSION.SDK_INT, d);
+    }
+
+    static Object selectRadialDistortion(int sdkInt, float[] d) {
+        if (sdkInt < 23 || d == null) return JSONObject.NULL;
+        return floats(d);
     }
 
     private static JSONArray capabilities(CameraCharacteristics c) {

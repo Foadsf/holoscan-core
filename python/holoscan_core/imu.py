@@ -10,6 +10,14 @@ import numpy as np
 from .geom import so3_exp
 
 
+def _offset_s(t_ns, t0_ns: int) -> np.ndarray:
+    """Convert timestamps to seconds relative to t0_ns without losing ns precision above 2**53."""
+    arr = np.asarray(t_ns)
+    if np.issubdtype(arr.dtype, np.integer):
+        return (arr.astype(np.int64) - np.int64(t0_ns)) * 1e-9
+    return (arr.astype(np.float64) - float(t0_ns)) * 1e-9
+
+
 class GyroIntegrator:
     def __init__(self, t_ns: np.ndarray, omega_c: np.ndarray, b0: np.ndarray | None = None):
         t_ns = np.asarray(t_ns, dtype=np.int64)
@@ -44,8 +52,7 @@ class GyroIntegrator:
 
     def rotation(self, t_ns: np.ndarray, db: np.ndarray | None = None) -> np.ndarray:
         """R_wc at boot times t_ns (array), optionally with an extra gyro bias db."""
-        t_s = (np.asarray(t_ns, dtype=np.float64) - self.t0_ns) * 1e-9
-        return self.rotation_s(t_s, db)
+        return self.rotation_s(_offset_s(t_ns, self.t0_ns), db)
 
     def rotation_s(self, t_s: np.ndarray, db: np.ndarray | None = None) -> np.ndarray:
         k, a = self._locate(np.asarray(t_s, dtype=np.float64))
@@ -57,13 +64,14 @@ class GyroIntegrator:
         return R
 
     def covers(self, t_ns: np.ndarray) -> bool:
-        t_s = (np.asarray(t_ns, dtype=np.float64) - self.t0_ns) * 1e-9
+        t_s = _offset_s(t_ns, self.t0_ns)
         return bool(np.all(t_s >= self.t[0]) and np.all(t_s <= self.t[-1]))
 
 
 def resample(t_src_ns: np.ndarray, v: np.ndarray, t_dst_ns: np.ndarray) -> np.ndarray:
-    ts = (t_src_ns - t_src_ns[0]) * 1e-9
-    td = (t_dst_ns - t_src_ns[0]) * 1e-9
+    t0 = int(t_src_ns[0])
+    ts = _offset_s(t_src_ns, t0)
+    td = _offset_s(t_dst_ns, t0)
     return np.stack([np.interp(td, ts, v[:, i]) for i in range(v.shape[1])], 1)
 
 
@@ -76,11 +84,15 @@ def preintegrate(gyro: GyroIntegrator, t_acc_ns: np.ndarray, acc_c: np.ndarray, 
     where alpha_w = int int R(s) f(s), beta_w = int R(s) f(s), f the specific force in the camera frame and
     A = int int R(s) ds^2, B = int R(s) ds (world frame; b_a in the camera frame).
     """
-    dt = (tb_ns - ta_ns) * 1e-9
+    ta_i, tb_i = int(ta_ns), int(tb_ns)
+    dt = (tb_i - ta_i) * 1e-9
     n = max(int(np.ceil(dt * 1000)), substeps // 10, 4)
-    ts = ta_ns + np.linspace(0.0, 1.0, n + 1) * (tb_ns - ta_ns)
-    R = gyro.rotation(ts, db_g)
-    f = resample(t_acc_ns, acc_c, ts)
+    u = np.linspace(0.0, dt, n + 1)
+    R = gyro.rotation_s((ta_i - gyro.t0_ns) * 1e-9 + u, db_g)
+    acc_t0 = int(t_acc_ns[0])
+    ts_acc = _offset_s(t_acc_ns, acc_t0)
+    td_acc = (ta_i - acc_t0) * 1e-9 + u
+    f = np.stack([np.interp(td_acc, ts_acc, acc_c[:, i]) for i in range(acc_c.shape[1])], 1)
     a_w = np.einsum("nij,nj->ni", R, f)
     h = dt / n
     # trapezoid for velocity, and exact double integral of the piecewise-linear acceleration

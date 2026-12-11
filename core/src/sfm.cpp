@@ -801,7 +801,7 @@ SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const Fram
     SfmResult res;
     // CO-14: n == 0 made norm(P0[n-1]) OOB; mismatched P0/X0 sizes and invalid
     // tracks made the solver index out of bounds. Return an empty result.
-    if (n < 1 || !tracks_valid(tr0, n) || static_cast<int>(P0.size()) != n ||
+    if (n < 2 || !tracks_valid(tr0, n) || static_cast<int>(P0.size()) != n ||
         static_cast<int>(X0.size()) != tr0.n_tracks)
         return res;
     res.tracks = tr0;
@@ -888,7 +888,7 @@ std::vector<M3> position_covariance(const Intrinsics& K, const GyroIntegrator& g
                                     const SfmResult& sfm, double outlier_px) {
     const Tracks& tr = sfm.tracks;
     const int n = static_cast<int>(sfm.positions.size());
-    if (n <= 0 || !tracks_valid(tr, tm.n()) || static_cast<int>(sfm.points.size()) != tr.n_tracks ||
+    if (n < 2 || n != tm.n() || !tracks_valid(tr, tm.n()) || static_cast<int>(sfm.points.size()) != tr.n_tracks ||
         !(sfm.rms_px > 0))
         return std::vector<M3>(std::max(n, 0), zero3());  // CO-14: rms == 0 -> inv_r2 inf
     const std::vector<double> an = tm.anchors(g, sfm.t_d);

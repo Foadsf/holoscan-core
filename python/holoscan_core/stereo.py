@@ -543,7 +543,7 @@ def _calib(a) -> int:
         if not p:
             return None
         try:
-            cam = json.loads(Path(p).read_text())["cameras"][key]
+            cam = json.loads(Path(p).read_text(encoding="utf-8"))["cameras"][key]
         except (KeyError, TypeError) as e:
             raise ValueError(f"profile {p} has no camera {key!r}") from e
         return half_intrinsics(cam, x, y, h0.half_w, h0.half_h)

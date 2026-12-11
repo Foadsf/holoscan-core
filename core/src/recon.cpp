@@ -167,7 +167,8 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
     const std::string pname = profile["name"].is_string() ? profile["name"].str() : "?";
     const Json& cam = profile_camera(profile, camera_id);
     const Json& dev = device["cameras"][camera_id];
-    if (h.fx > 0 && h.fy > 0) {
+    if (h.fx > 0 && h.fy > 0 && std::isfinite(h.fx) && std::isfinite(h.fy) && std::isfinite(h.cx) &&
+        std::isfinite(h.cy)) {
         K->fx = h.fx;
         K->fy = h.fy;
         K->cx = h.cx;
@@ -200,10 +201,13 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
         const Json& fl = dev["focal_lengths_mm"];
         const double f_mm = (fl.is_array() && fl.size()) ? fl[0].num() : h.focal_length_mm;
         const Json& size = dev["physical_size_mm"];
-        if (f_mm > 0 && size.is_array() && size.size() && size[0].num() > 0) {
+        if (w > 0 && hh > 0 && std::isfinite(f_mm) && f_mm > 0 && size.is_array() && size.size() &&
+            std::isfinite(size[0].num()) && size[0].num() > 0) {
             // the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
             double ox, oy, s;
-            const double sw = size[0].num(), sh = size.size() > 1 && size[1].num() > 0 ? size[1].num() : sw * hh / w;
+            const double sw = size[0].num(),
+                         sh = (size.size() > 1 && std::isfinite(size[1].num()) && size[1].num() > 0) ? size[1].num()
+                                                                                                     : sw * hh / w;
             center_crop(sw, sh, w, hh, &ox, &oy, &s);
             K->fx = K->fy = f_mm * s;
             K->cx = w / 2.0 - 0.5;
@@ -255,15 +259,20 @@ std::vector<double> frame_blur_px(const GyroIntegrator& g, const std::vector<int
     if (samples < 2) samples = 2;
     const size_t ni = g.theta.size();
     if (ni == 0 || g.t.size() < ni + 1) return std::vector<double>(t_sensor_ns.size(), 0.0);
-    std::vector<double> tm(ni);
-    std::vector<V3> w(ni);
+    std::vector<double> tm;
+    std::vector<V3> w;
+    tm.reserve(ni);
+    w.reserve(ni);
     for (size_t i = 0; i < ni; ++i) {
         const double dt = g.t[i + 1] - g.t[i];
-        // A zero-length interval carries no rotation: rate 0, not 0/0.
-        w[i] = dt > 0 ? (1.0 / dt) * g.theta[i] - b_g : V3{};
-        tm[i] = 0.5 * (g.t[i] + g.t[i + 1]);
+        // Issue #27 / CO-5: skip zero-length intervals (duplicate timestamps) instead of inserting synthetic 0 rates.
+        if (!(dt > 0)) continue;
+        w.push_back((1.0 / dt) * g.theta[i] - b_g);
+        tm.push_back(0.5 * (g.t[i] + g.t[i + 1]));
     }
+    if (tm.empty()) return std::vector<double>(t_sensor_ns.size(), 0.0);
     auto interp = [&](double t) {  // np.interp per component (clamped)
+        if (!std::isfinite(t)) return V3{};
         if (t <= tm.front()) return w.front();
         if (t >= tm.back()) return w.back();
         const size_t k = static_cast<size_t>(std::upper_bound(tm.begin(), tm.end(), t) - tm.begin()) - 1;
@@ -1505,7 +1514,10 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
     sp.num_depths = opt.num_depths;
     if (opt.mem_budget_bytes > 0 && w0 > 0 && h0 > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
         const double px = static_cast<double>(w0) * h0;
-        const int fit = px > 0 ? static_cast<int>(opt.mem_budget_bytes / (px * 7.0)) : 0;  // CO-17: px == 0 -> inf -> UB cast
+        const double fit_d = px > 0 ? std::floor(opt.mem_budget_bytes / (px * 7.0)) : 0.0;
+        const int fit = std::isfinite(fit_d)
+                            ? static_cast<int>(std::min(std::max(fit_d, 0.0), static_cast<double>(sp.num_depths)))
+                            : sp.num_depths;
         if (fit < sp.num_depths) {
             sp.num_depths = std::max(32, fit);
             emit(log, fmt("dense: memory budget %.0f MB -> %d depth planes (requested %d)",
@@ -1897,6 +1909,9 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
                 const Json& e = fr["frames"][i];
                 const std::vector<double> p = e["p"].numbers(), r = e["range"].numbers();
                 if (p.size() != 3 || r.size() != 3) break;
+                if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || !std::isfinite(r[0]) ||
+                    !std::isfinite(r[1]) || !std::isfinite(r[2]) || !(0 < r[0] && r[0] < r[2]))
+                    break;
                 P.push_back(V3{{p[0], p[1], p[2]}});
                 blur.push_back(e["blur"].num(0));
                 meds.push_back(r[1]);
@@ -1921,7 +1936,7 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
     // CO-17: w/h from index.json fed d->img.assign(w*h) with negative values
     // casting to a huge size_t -> bad_alloc/throw.
     const double wd = idx["width"].num(0), hd = idx["height"].num(0);
-    if (!std::isfinite(wd) || !std::isfinite(hd) || wd <= 0 || hd <= 0 || wd > 100000 || hd > 100000 ||
+    if (!std::isfinite(wd) || !std::isfinite(hd) || wd < 1 || hd < 1 || wd > 100000 || hd > 100000 ||
         wd * hd > 1e9) {
         *error = "bad index.json: width/height out of range";
         return false;

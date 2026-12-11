@@ -67,7 +67,9 @@ FrameTiming FrameTiming::with_readout(double scale) const {
     FrameTiming r = *this;
     if (scale == 1.0 || !std::isfinite(scale)) return r;  // CO-12: llround(inf/NaN) is UB
     for (int f = 0; f < n(); ++f) {
-        r.t_sensor_ns[f] -= llround_clamped((scale - 1.0) * skew_s[f] * 0.5e9);
+        const double d_ns = (scale - 1.0) * skew_s[f] * 0.5e9;
+        const int64_t delta = llround_clamped(std::min(std::max(d_ns, -1.0e15), 1.0e15));
+        r.t_sensor_ns[f] -= delta;
         r.skew_s[f] = scale * skew_s[f];
     }
     return r;
@@ -95,7 +97,8 @@ Preint preintegrate(const GyroIntegrator& g, const std::vector<int64_t>& t_acc, 
                     int64_t ta, int64_t tb, const V3& db) {
     Preint p;
     p.dt = static_cast<double>(tb - ta) * 1e-9;
-    const int n = std::max({static_cast<int>(std::ceil(p.dt * 1000.0)), 20, 4});
+    const double nd = std::ceil(std::min(std::max(p.dt * 1000.0, 20.0), 1.0e6));
+    const int n = std::isfinite(nd) ? static_cast<int>(nd) : 20;
     const double h = p.dt / n;
     std::vector<M3> Rk(n + 1);
     std::vector<V3> aw(n + 1);
@@ -176,9 +179,9 @@ void Intrinsics::undistort_normalized(double xd, double yd, double* xo, double* 
     const double k1 = dist[0], k2 = dist[1], p1 = dist[2], p2 = dist[3], k3 = dist[4];
     double x = xd, y = yd;
     for (int it = 0; it < 30; ++it) {
-        double fx, fy;
-        distort_normalized(x, y, &fx, &fy);
-        const double rx = fx - xd, ry = fy - yd;
+        double ux, uy;
+        distort_normalized(x, y, &ux, &uy);
+        const double rx = ux - xd, ry = uy - yd;
         if (std::max(std::fabs(rx), std::fabs(ry)) < 1e-15) break;
         const double r2 = x * x + y * y;
         const double rad = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));

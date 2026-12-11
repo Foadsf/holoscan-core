@@ -79,9 +79,19 @@ class McapWriter:
     def write_message(self, channel_id: int, log_time: int, publish_time: int, data: bytes) -> None:
         if channel_id not in self.counts:
             raise ValueError(f"unknown channel id {channel_id} (use add_channel first)")
+        import operator
+        times = []
         for name, t in (("log_time", log_time), ("publish_time", publish_time)):
-            if not isinstance(t, int) or isinstance(t, bool) or t < 0 or t >= 2 ** 63:
+            if isinstance(t, bool):
                 raise ValueError(f"{name} {t!r} is outside the int64 ns range")
+            try:
+                ti = operator.index(t)
+            except TypeError as e:
+                raise ValueError(f"{name} {t!r} is outside the int64 ns range") from e
+            if ti < 0 or ti >= 2 ** 63:
+                raise ValueError(f"{name} {t!r} is outside the int64 ns range")
+            times.append(ti)
+        log_time, publish_time = times
         seq = self.seq.get(channel_id, 0)
         self.seq[channel_id] = seq + 1
         self._record(OP_MESSAGE, struct.pack("<HIQQ", channel_id, seq, log_time, publish_time) + data, True)
@@ -216,13 +226,17 @@ def read_mcap(path: str | Path, messages: bool = True) -> McapFile:
         raise McapError("missing footer")
     summary_start, summary_offset_start, summary_crc = struct.unpack_from("<QQI", b, foot + 9)
     if summary_start:
+        if summary_start > foot:
+            raise McapError(f"summary_start {summary_start} past footer {foot}")
         out.summary_crc_ok = summary_crc == 0 or zlib.crc32(b[summary_start:foot + 25]) == summary_crc
     o = 8
     while o < foot:
+        if o + 9 > foot:
+            raise McapError(f"truncated record header at {o}")
         op, ln = struct.unpack_from("<BQ", b, o)
-        body = b[o + 9:o + 9 + ln]
-        if len(body) != ln:
+        if ln > foot - o - 9:
             raise McapError(f"truncated record at {o}")
+        body = b[o + 9:o + 9 + ln]
         if op == OP_HEADER:
             out.profile, p = _rd_str(body, 0)
             out.library, _ = _rd_str(body, p)

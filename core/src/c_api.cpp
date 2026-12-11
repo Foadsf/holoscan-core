@@ -5,6 +5,8 @@
 #include "holoscan_core/c_api.h"
 
 #include <algorithm>
+#include <cmath>
+#include <memory>
 #include <vector>
 
 #include "holoscan_core/capture.hpp"
@@ -149,8 +151,9 @@ long long hsc_tsdf_carve(void* tsdf, const hsc_view* view, const float* depth, i
 }
 
 void* hsc_tsdf_create(double voxel_size, double truncation) {
-    // CO-13: an invalid volume is refused here instead of integrating nothing silently.
-    if (!(voxel_size > 0) || !(truncation >= 0)) return nullptr;
+    // CO-13: an invalid volume is refused here instead of integrating nothing or dividing by zero.
+    if (!std::isfinite(voxel_size) || !(voxel_size > 0) || !std::isfinite(truncation) || !(truncation > 0))
+        return nullptr;
     try {
         return new TsdfHandle(voxel_size, truncation);
     } catch (...) {
@@ -217,12 +220,9 @@ void* hsc_capture_open(const char* path, const char* library, const char* device
                        uint64_t create_time_ns, const char* run_id) {
     if (!path || !library || !device_json || !session_json || !run_id) return nullptr;
     try {
-        auto* w = new holoscan_core::CaptureWriter();
-        if (!w->open(path, library, device_json, session_json, create_time_ns, {{"run_id", run_id}})) {
-            delete w;
-            return nullptr;
-        }
-        return w;
+        std::unique_ptr<holoscan_core::CaptureWriter> w(new holoscan_core::CaptureWriter());
+        if (!w->open(path, library, device_json, session_json, create_time_ns, {{"run_id", run_id}})) return nullptr;
+        return w.release();
     } catch (...) {
         return nullptr;
     }
@@ -255,11 +255,9 @@ int hsc_capture_write_sensor(void* cap, const uint8_t* event40, uint64_t publish
 
 int hsc_capture_close(void* cap, const char* stats_json, uint64_t time_ns) {
     if (!cap) return 0;
+    std::unique_ptr<holoscan_core::CaptureWriter> w(static_cast<holoscan_core::CaptureWriter*>(cap));
     try {
-        auto* w = static_cast<holoscan_core::CaptureWriter*>(cap);
-        const bool ok = w->close(stats_json ? stats_json : "", time_ns);
-        delete w;
-        return ok ? 1 : 0;
+        return w->close(stats_json ? stats_json : "", time_ns) ? 1 : 0;
     } catch (...) {
         return 0;
     }

@@ -55,9 +55,16 @@ def _valid_mcap(path):
 def test_py1_timestamps_above_2_53_survive_exactly(tmp_path):
     t0 = 2**53 + 1
     cap = _write(tmp_path / "a.mcap", n=1, sensors=_gyro_events(t0, 5))
-    g = cap.sensors[TYPE_GYROSCOPE_UNCALIBRATED]
-    assert [int(v) for v in g[:, 0]] == [t0 + k * 2_500_000 for k in range(5)]
-    assert len({int(v) for v in g[:, 0]}) == 5  # 1 ns apart at that magnitude stays distinct
+    ts = cap.sensor_times(TYPE_GYROSCOPE_UNCALIBRATED)
+    assert ts.dtype == np.int64
+    assert [int(v) for v in ts] == [t0 + k * 2_500_000 for k in range(5)]
+    assert len({int(v) for v in ts}) == 5  # 1 ns apart at that magnitude stays distinct on Windows & Linux
+    # Verify GyroIntegrator and frame_blur_px keep exact precision above 2**53
+    from holoscan_core.blur import frame_blur_px
+    from holoscan_core.imu import GyroIntegrator
+    g = GyroIntegrator(ts, cap.sensors[TYPE_GYROSCOPE_UNCALIBRATED][:, 2:5])
+    assert g.covers(ts)
+    assert np.all(np.isfinite(frame_blur_px(g, np.array([t0 + 1_000_000], dtype=np.int64), np.array([0.005]), 500.0)))
 
 
 # ---------------------------------------------------------------- PY-2/PY-26: duplicate timestamps
@@ -123,6 +130,8 @@ def test_py15_bundle_adjust_with_no_inliers_raises():
         f0 = tr.frame[tr.track == j][0]
         Xb[j] = 2 * P0[f0] - X0[j]
     with pytest.raises(ValueError, match="no inlier"):
+        bundle_adjust(ss.K, gyro, timing, tr, P0, Xb, t_d)  # default reject_k too, not bypassed!
+    with pytest.raises(ValueError, match="no inlier"):
         bundle_adjust(ss.K, gyro, timing, tr, P0, Xb, t_d, reject_k=())
 
 
@@ -132,17 +141,17 @@ def test_py15_pose_check_and_recon_summary_fields():
                          intr=SimpleNamespace(fx=500.0, fy=500.0, cx=320.0, cy=240.0, source="test",
                                               dist=np.zeros(5), dist_source="none"),
                          sfm=SimpleNamespace(t_d=0.003, b_g=np.zeros(3), rms_px=0.5, inlier_ratio=0.9),
-                         scale=SimpleNamespace(s=1.0, linear_s=1.0, g_norm_linear=9.8, b_a=np.zeros(3),
+                         scale=SimpleNamespace(s=1.0, sigma_s=0.01, linear_s=1.0, g_norm_linear=9.8, b_a=np.zeros(3),
                                                residual_rms_m=0.01),
                          timing=SimpleNamespace(skew_s=np.array([0.02, 0.02, 0.02, 0.02, 0.02])),
                          p_wc=np.zeros((5, 3)), info={})
-    assert pose_check(pr)["pass"] is True
+    assert pose_check(pr)["ok"] is True
     pr.sfm.rms_px = 5.0
-    assert pose_check(pr)["pass"] is False
+    assert pose_check(pr)["ok"] is False and pose_check(pr)["failures"]
     pr.sfm.rms_px = 0.5
     s = recon_summary(pr)
     assert s["readout_ms"] == pytest.approx(20.0) and s["readout_sigma_ms"] == pytest.approx(0.0)
-    assert s["readout_freed"] is False and s["pose_check"]["pass"] is True
+    assert s["readout_freed"] is False and s["pose_check"]["ok"] is True
     json.dumps(s, allow_nan=False)  # strict JSON: no NaN/Infinity tokens
 
 
@@ -210,11 +219,20 @@ def test_py9_row_stride_validated(tmp_path):
 
 
 def test_py9_unknown_channel_id_is_value_error(tmp_path):
-    w2 = McapWriter(tmp_path / "b.mcap", "test", "test")
-    sid = w2.add_schema("s", "raw", b"")
-    w2.add_channel(sid, "/x", "raw", {})
+    # Actually test load_capture reading a message whose channel_id is absent from channels.
+    p = tmp_path / "unknown_ch.mcap"
+    w = McapWriter(p, "holoscan_core", "test")
+    sid = w.add_schema("holoscan_core.FrameV1", "holoscan-core-c-struct", b"")
+    cid = w.add_channel(sid, "/cam/0", "holoscan-core-le", {"camera_id": "0"})
+    w.write_message(cid, 1000, 1000, bytes(128))
+    w.close()
+    # Patch the message's channel_id (u16 right after OP_MESSAGE(0x05) + u64 len) from cid to 999.
+    b = bytearray(p.read_bytes())
+    idx = b.index(struct.pack("<B", 0x05) + struct.pack("<Q", 22 + 128))
+    struct.pack_into("<H", b, idx + 9, 999)
+    p.write_bytes(b)
     with pytest.raises(ValueError, match="unknown channel"):
-        w2.write_message(999, 0, 0, b"")
+        load_capture(p)
 
 
 # ---------------------------------------------------------------- PY-18: writer validation
@@ -227,6 +245,8 @@ def test_py18_writer_rejects_unknown_channel_and_bad_time(tmp_path):
         w.write_message(999, 0, 0, b"")
     with pytest.raises(ValueError, match="log_time"):
         w.write_message(cid, 2**63, 0, b"")
+    # np.int64 timestamps must still be accepted
+    w.write_message(cid, np.int64(1000), np.int64(1000), b"ok")
     w.close()
 
 
@@ -238,23 +258,33 @@ def test_py10_sweep_args_validated_before_any_native_call():
                     np.zeros((4, 4), np.uint8), 4, 4)
     with pytest.raises(ValueError, match="depth_min"):
         native.plane_sweep(v, [], depth_min=2.0, depth_max=1.0)
+    with pytest.raises(ValueError, match="depth_min"):
+        native.plane_sweep(v, [], depth_min=0.1, depth_max=float("inf"))
     with pytest.raises(ValueError, match="levels"):
         native.depth_coarse_to_fine(v, [], depth_min=0.1, depth_max=1.0, levels=0)
 
 
-def test_py10_sweep_return_code_raises(monkeypatch):
+def test_py10_sweep_return_code_raises_only_on_negative(monkeypatch):
     from holoscan_core import native
 
     class FakeLib:
+        def __init__(self, rc):
+            self.rc = rc
+
         def hsc_plane_sweep(self, *a):
-            return 1
+            return self.rc
 
         def hsc_depth_coarse_to_fine(self, *a):
-            return 2
+            return self.rc
 
-    monkeypatch.setattr(native, "lib", lambda: FakeLib())
     v = native.View((100.0, 100.0, 2.0, 2.0), np.tile(np.eye(3), (4, 1, 1)), np.zeros((4, 3)),
                     np.zeros((4, 4), np.uint8), 4, 4)
+    # Positive return codes are valid pixel counts (>= 0), NOT errors!
+    monkeypatch.setattr(native, "lib", lambda: FakeLib(123))
+    assert native.plane_sweep(v, []).shape == (4, 4)
+    assert native.depth_coarse_to_fine(v, [])[0].shape == (4, 4)
+    # Negative return codes (-1) are errors.
+    monkeypatch.setattr(native, "lib", lambda: FakeLib(-1))
     with pytest.raises(RuntimeError, match="hsc_plane_sweep failed"):
         native.plane_sweep(v, [])
     with pytest.raises(RuntimeError, match="hsc_depth_coarse_to_fine failed"):
@@ -295,15 +325,17 @@ def test_py4_interleave_excludes_lit_frames_and_the_next(tmp_path):
     cap = _write(tmp_path / "a.mcap", n=6, lit={0, 3},
                  session={"controls": {"flash": {"mode": "interleave", "period": 3}}})
     info = flash_exclusion(cap)
-    assert info["lit_frames"] == [0, 3] and info["excluded_frames"] == [0, 1, 3, 4]
-    assert info["frames_kept"] == 2 and len(cap.frames) == 2
+    assert info is not None
+    assert info["lit_frames"] == 2 and info["spill_frames"] == 2 and info["unlit_frames"] == 2
+    assert info["period_recorded"] == 3 and info["period_median"] == 3 and info["period_matches"] is True
+    assert len(cap.frames) == 2
 
 
 def test_py4_torch_mode_keeps_every_frame(tmp_path):
     from holoscan_core.pipeline import flash_exclusion
     cap = _write(tmp_path / "a.mcap", n=6, lit={0, 3},
                  session={"controls": {"flash": {"mode": "torch"}}})
-    assert flash_exclusion(cap)["excluded_frames"] == [] and len(cap.frames) == 6
+    assert flash_exclusion(cap) is None and len(cap.frames) == 6
 
 
 # ---------------------------------------------------------------- PY-5: inspect shows the device
@@ -364,9 +396,9 @@ def test_py19_triangulate_parallel_rays_and_empty_edges():
 
 def test_py7_format_and_phase0_agree_on_period_3_to_8_default_4():
     root = Path(__file__).resolve().parents[2]
-    fmt = (root / "docs" / "FORMAT.md").read_text()
+    fmt = (root / "docs" / "FORMAT.md").read_text(encoding="utf-8")
     assert "`flash_period` 3–8, default 4" in fmt and "2–8, default 3" not in fmt
-    ph = (root / "tools" / "ledpulse" / "phase0.py").read_text()
+    ph = (root / "tools" / "ledpulse" / "phase0.py").read_text(encoding="utf-8")
     assert '"flash_period": 2' not in ph and "alt3_linear" in ph and "period_effective" in ph
 
 
@@ -433,11 +465,16 @@ def test_py16_evaluate_degenerate_ground_truth():
     with pytest.raises(ValueError, match="strictly increasing"):
         gt_poses_at(gt, np.array([0, 1]))
     est = np.array([[0.0, 0.0, 1.0]])
+    # Missing GT mesh -> inconclusive (None)
     m = surface_metrics(est, {"mesh_vertices": np.zeros((0, 3)), "mesh_faces": np.zeros((0, 3), int),
                               "visible_points": np.zeros((0, 3))})
     assert m["accuracy_mm"] is None and m["completeness_mm"] is None and m["fscore_10mm"] is None
-    m = surface_metrics(np.zeros((0, 3)), {"visible_points": np.zeros((0, 3))})
-    assert m["accuracy_mm"] is None and m["fscore_2mm"] is None
+    # Empty candidate cloud when GT IS present -> FAIL (fscore 0.0, accuracy inf), never inconclusive!
+    gt_ok = {"mesh_vertices": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+             "mesh_faces": np.array([[0, 1, 2]]),
+             "visible_points": np.array([[0.1, 0.1, 0.0]])}
+    m = surface_metrics(np.zeros((0, 3)), gt_ok)
+    assert m["accuracy_mm"] == float("inf") and m["fscore_2mm"] == 0.0
 
 
 def test_py16_read_tum_malformed(tmp_path):
@@ -463,8 +500,10 @@ def test_py20_geom_malformed_device_and_profile(tmp_path):
         load_profile(p)
     with pytest.raises(ValueError, match="not a rotation"):
         camera_rotation({}, "0", {"cameras": {"0": {"R_dc": [[2, 0, 0], [0, 1, 0], [0, 0, 1]]}}})
+    # sensor_orientation: None falls back to 90 (matching C++ recon.cpp), non-integer string raises ValueError
+    assert camera_rotation({"cameras": {"0": {"sensor_orientation": None}}}, "0", {}).shape == (3, 3)
     with pytest.raises(ValueError, match="sensor_orientation"):
-        camera_rotation({"cameras": {"0": {"sensor_orientation": None}}}, "0", {})
+        camera_rotation({"cameras": {"0": {"sensor_orientation": "bad"}}}, "0", {})
 
 
 # ---------------------------------------------------------------- PY-21: dense guards
@@ -535,17 +574,17 @@ def test_py24_support_plane_degenerate_inputs(tmp_path):
 
 def test_py25_run_id_validation():
     from holoscan_core.twin_app import recon_done, validate_run_id
-    for bad in ("../x", "a/b", "", "-x", "a" * 65):
+    for bad in ("../x", "a/b", "a..b", ".hidden", "", "-x", "a" * 65):
         with pytest.raises(ValueError, match="run_id"):
             validate_run_id(bad)
-    assert validate_run_id("ok-1_X") == "ok-1_X"
+    assert validate_run_id("ok-1_X.2") == "ok-1_X.2"
     summary = {"frames": 5, "n_tracks": 10, "reproj_rms_px": 0.5, "inlier_ratio": 0.9, "scale": 1.0,
                "scale_sigma": 0.01, "t_d_s": 0.003, "path_length_m": 1.2, "readout_ms": 20.0,
                "readout_sigma_ms": 1.0, "readout_freed": False,
                "dense": {"mesh_vertices": 100, "mesh_faces": 50, "n_points": 1000,
-                         "bbox_m": [[0, 0, 0], [1, 1, 1]]}}
+                         "bbox_m": [0.1, 0.2, 0.3]}}
     m = recon_done(summary, "recon_x", 1.5, None, [])["metrics"]
-    assert m["bbox_m"] == [[0, 0, 0], [1, 1, 1]] and m["readout_ms"] == 20.0 and m["readout_freed"] is False
+    assert m["bbox_m"] == [0.1, 0.2, 0.3] and m["readout_ms"] == 20.0 and m["readout_freed"] is False
 
 
 # ---------------------------------------------------------------- PY-27: empty captures / bad indices

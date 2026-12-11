@@ -290,7 +290,7 @@ bool parse_marker_dict(const std::string& name, MarkerDict* out) {
 std::vector<MarkerDetection> detect_markers(const uint8_t* img, int w, int h, int stride, MarkerDict dict,
                                             double min_side_px) {
     std::vector<MarkerDetection> out;
-    if (!img || w < 16 || h < 16) return out;
+    if (!img || w < 16 || h < 16 || stride < w) return out;
     const Img im{img, w, h, stride};
     const DictView dv = dict_of(dict);
     const size_t W1 = static_cast<size_t>(w) + 1;

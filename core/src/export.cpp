@@ -1,14 +1,18 @@
 // holoscan-core: trajectory and mesh exports (pipeline.write_tum, dense.write_glb, dense.write_stl).
 // SPDX-License-Identifier: Apache-2.0
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
 #include <string>
+#include <thread>
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
+#elif defined(_WIN32)
+#include <process.h>
 #endif
 
 #include "holoscan_core/colour.hpp"
@@ -90,9 +94,12 @@ bool write_glb(const std::string& path, const Mesh& m) {
     // VEC4 (8 bytes, keeps the darks that 8-bit linear would band). Default material: dielectric, so viewers do not
     // render the scan as bare metal (glTF's default metallicFactor is 1).
     const bool col = m.colors.size() == 3 * nv;
-    const size_t lp = 12 * nv, ln = 12 * nv, lc = col ? 8 * nv : 0, li = 12 * nf, lbin = lp + ln + lc + li;
-    // CO-8: the GLB total is a uint32_t; a mesh past 4 GiB would truncate silently.
-    if (lbin > UINT32_MAX || 12 + 8 + 8 + lbin > UINT32_MAX) return false;
+    const uint64_t nv64 = nv, nf64 = nf;
+    const uint64_t lp = 12 * nv64, ln = 12 * nv64, lc = col ? 8 * nv64 : 0, li = 12 * nf64;
+    const uint64_t lbin64 = lp + ln + lc + li;
+    // CO-8: the GLB total is a uint32_t; a mesh past 4 GiB would truncate silently (checked in 64-bit for 32-bit ABIs).
+    if (lbin64 > UINT32_MAX || 12 + 8 + 8 + lbin64 > UINT32_MAX) return false;
+    const size_t lbin = static_cast<size_t>(lbin64);
     char buf[1536];
     std::snprintf(buf, sizeof buf,
                   "{\"asset\":{\"version\":\"2.0\",\"generator\":\"holoscan_core\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
@@ -106,7 +113,8 @@ bool write_glb(const std::string& path, const Mesh& m) {
                   "{\"bufferView\":0,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\",\"min\":[%s,%s,%s],\"max\":[%s,%s,%s]},"
                   "{\"bufferView\":1,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\"},"
                   "{\"bufferView\":2,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}%s]}",
-                  col ? ",\"COLOR_0\":3" : "", lbin, lp, lp, ln, lp + ln + lc, li,
+                  col ? ",\"COLOR_0\":3" : "", lbin, static_cast<size_t>(lp), static_cast<size_t>(lp),
+                  static_cast<size_t>(ln), static_cast<size_t>(lp + ln + lc), static_cast<size_t>(li),
                   col ? (",{\"buffer\":0,\"byteOffset\":" + std::to_string(lp + ln) + ",\"byteLength\":" +
                          std::to_string(lc) + ",\"target\":34962}").c_str()
                       : "",
@@ -127,7 +135,9 @@ bool write_glb(const std::string& path, const Mesh& m) {
     }
     std::string js(buf);
     while (js.size() % 4) js.push_back(' ');
-    const uint32_t total = static_cast<uint32_t>(12 + 8 + js.size() + 8 + lbin);
+    const uint64_t total64 = 12 + 8 + static_cast<uint64_t>(js.size()) + 8 + lbin64;
+    if (total64 > UINT32_MAX) return false;
+    const uint32_t total = static_cast<uint32_t>(total64);
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     auto u32 = [&](uint32_t v) { return std::fwrite(&v, 4, 1, f) == 1; };  // little-endian hosts (x86, ARM)
@@ -243,6 +253,8 @@ bool write_deferred_export(const std::string& dir, const std::string& kind, std:
     const unsigned long pid =
 #if defined(__unix__) || defined(__APPLE__)
         static_cast<unsigned long>(::getpid());
+#elif defined(_WIN32)
+        static_cast<unsigned long>(::_getpid());
 #else
         0;
 #endif
@@ -255,11 +267,19 @@ bool write_deferred_export(const std::string& dir, const std::string& kind, std:
         std::filesystem::remove(tmp, ec);
         return fail("cannot write " + tmp.string());
     }
-    std::filesystem::rename(tmp, dst, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        return fail("cannot rename to " + dst.string() + ": " + ec.message());
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        ec.clear();
+        std::filesystem::rename(tmp, dst, ec);
+        if (!ec) return true;
+#if defined(_WIN32)
+        // Windows MoveFileExW can transiently fail with sharing/access error when concurrent threads replace dst.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+#else
+        break;
+#endif
     }
-    return true;
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp, rm_ec);
+    return fail("cannot rename to " + dst.string() + ": " + ec.message());
 }
 }  // namespace holoscan_core

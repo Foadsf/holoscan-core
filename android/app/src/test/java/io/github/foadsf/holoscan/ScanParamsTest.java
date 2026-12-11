@@ -1,62 +1,60 @@
 package io.github.foadsf.holoscan;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import android.os.Bundle;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
-/** AN-9: a malformed marker option must be dropped whole, never silently widened to "any marker". */
+/** AN-9 / PY-25: ScanParams.parseMarker and run_id sanitization parity with twin_app.py. */
 public class ScanParamsTest {
-    private static Bundle bundle(String... kv) {
-        Bundle b = new Bundle();
-        for (int i = 0; i + 1 < kv.length; i += 2) b.putString(kv[i], kv[i + 1]);
-        return b;
+    @Test
+    public void absentMarkerExtrasReturnNullForDefaultMarker() {
+        assertNull(ScanParams.parseMarker(null, null, null, null));
     }
 
     @Test
-    public void malformedMarkerIdsDropTheWholeOption() {
-        JSONObject m = ScanParams.marker(bundle("marker", "4x4_50", "marker_size_mm", "60", "marker_ids", "0,abc"));
-        assertNull("marker_ids \"0,abc\" must drop the marker option, not widen it to any id", m);
-    }
-
-    @Test
-    public void nonNumericMarkerIdsDropTheWholeOption() {
-        assertNull(ScanParams.marker(bundle("marker_ids", "abc")));
-    }
-
-    @Test
-    public void malformedMarkerSizeDropsTheWholeOption() {
-        JSONObject m = ScanParams.marker(bundle("marker", "4x4_50", "marker_size_mm", "60x", "marker_ids", "0"));
-        assertNull("a bad marker_size_mm must drop the marker option, not silently become 60 mm", m);
-    }
-
-    @Test
-    public void validMarkerIsKept() {
-        JSONObject m = ScanParams.marker(bundle("marker", "5x5_100", "marker_size_mm", "80", "marker_ids", "0,3"));
+    public void validMarkerExtrasParseCompletely() throws Exception {
+        JSONObject m = ScanParams.parseMarker("5x5_100", "80.5", "0, 3, 7", "true");
         assertNotNull(m);
-        assertEquals("5x5_100", m.optString("marker"));
-        assertEquals(80.0, m.optDouble("marker_size_mm"), 1e-9);
-        assertEquals(2, m.optJSONArray("marker_ids").length());
-        assertEquals(0, m.optJSONArray("marker_ids").optInt(0));
-        assertEquals(3, m.optJSONArray("marker_ids").optInt(1));
+        assertFalse(m.has("marker_error"));
+        assertEquals("5x5_100", m.getString("marker"));
+        assertEquals(80.5, m.getDouble("marker_size_mm"), 1e-6);
+        JSONArray ids = m.getJSONArray("marker_ids");
+        assertEquals(3, ids.length());
+        assertEquals(0, ids.getInt(0));
+        assertEquals(3, ids.getInt(1));
+        assertEquals(7, ids.getInt(2));
+        assertTrue(m.getBoolean("marker_apply"));
     }
 
     @Test
-    public void markerWithOnlyDictKeepsDefaults() {
-        JSONObject m = ScanParams.marker(bundle("marker", "4x4_50"));
-        assertNotNull(m);
-        assertEquals(60.0, m.optDouble("marker_size_mm"), 1e-9);
-        assertTrue(m.has("marker_ids"));
-        assertEquals(0, m.optJSONArray("marker_ids").length());
+    public void malformedMarkerExtrasDisableMarkerInsteadOfFallingBackToDefault() {
+        for (JSONObject m : new JSONObject[]{
+                ScanParams.parseMarker("5x5_100", "80x", "0", null),
+                ScanParams.parseMarker("4x4_50", "-5", "0", null),
+                ScanParams.parseMarker("4x4_50", "NaN", "0", null),
+                ScanParams.parseMarker("4x4_50", "60", "0,bad", null),
+        }) {
+            assertNotNull("malformed marker must not return null (which ReconRunner maps to DEFAULT_MARKER)", m);
+            assertEquals("off", m.optString("marker"));
+            assertTrue("malformed marker must record marker_error", m.has("marker_error"));
+        }
     }
 
     @Test
-    public void noMarkerExtrasIsNull() {
-        assertNull(ScanParams.marker(bundle()));
-        assertNull(ScanParams.marker(null));
+    public void sanitizeRunIdMatchesTwinSafeAlphabet() {
+        assertEquals("ok-1_X.2", ScanParams.sanitize("ok-1_X.2"));
+        assertEquals("x", ScanParams.sanitize("../x"));
+        assertEquals("a_b", ScanParams.sanitize("a/b"));
+        assertEquals("a_b", ScanParams.sanitize("a..b"));
+        assertEquals("hidden", ScanParams.sanitize(".hidden"));
+        assertEquals("run", ScanParams.sanitize("..."));
+        String longId = new String(new char[100]).replace('\0', 'a');
+        assertEquals(64, ScanParams.sanitize(longId).length());
     }
 }

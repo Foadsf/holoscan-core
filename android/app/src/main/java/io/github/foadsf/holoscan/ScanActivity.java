@@ -203,10 +203,14 @@ public class ScanActivity extends Activity {
         aim = null;
         worker.execute(new Runnable() {
             @Override public void run() {
-                if (aiming != null) aiming.close();
-                JSONObject rep = r.run(p);
-                // Clear only by identity (AN-6): a second scan must never be cleared by the first one's finish.
-                if (running == r) running = null;
+                JSONObject rep;
+                try {
+                    if (aiming != null) aiming.close();
+                    rep = r.run(p);
+                } finally {
+                    // Clear only by identity (AN-6): a second scan must never be cleared by the first one's finish.
+                    if (running == r) running = null;
+                }
                 runOnUiThread(new Runnable() {
                     @Override public void run() { startAim(); }
                 });
@@ -473,13 +477,13 @@ public class ScanActivity extends Activity {
         }
 
         @JavascriptInterface public void cancelRecon() {
-            ReconRunner r = recon;
-            if (r != null) { r.cancel(); return; }
-            // No run is active: the cancel is for the run queued next, if any (AN-14). Record it and apply it
-            // when that run starts, instead of losing it. A cancel with nothing queued is a no-op.
+            // Single lock (reconRuns) serializes cancelRecon against run start/finish (AN-14): a preempted cancel
+            // cannot poison the next run, and a just-finished run cannot linger in cancelledReconRuns.
             synchronized (reconRuns) {
-                if (!reconRuns.isEmpty()) {
-                    synchronized (cancelledReconRuns) { cancelledReconRuns.add(reconRuns.get(0)); }
+                if (recon != null) {
+                    recon.cancel();
+                } else if (!reconRuns.isEmpty()) {
+                    cancelledReconRuns.add(reconRuns.get(0));
                 }
             }
         }
@@ -586,19 +590,26 @@ public class ScanActivity extends Activity {
         // instead of being dropped. A request for a run that is already waiting or running is not queued twice
         // (AN-15: this holds for headless requests too, not just UI ones).
         final int ahead;
+        boolean alreadyQueued = false;
         synchronized (reconRuns) {
             if (reconRuns.contains(run)) {
-                String err = "reconstruction of " + run + " is already queued";
-                toastJs(err);
-                if (headlessRunId != null) writeReconReport(headlessRunId, run, null, err);
-                return;
+                alreadyQueued = true;
+                ahead = 0;
+            } else {
+                cancelledReconRuns.remove(run);
+                ahead = reconRuns.size();
+                reconRuns.add(run);
+                // Held while the queue is non-empty, so a locked phone keeps the big cores (see ReconService). Started
+                // here, while the activity is in front, because API 31+ refuses foreground-service starts from the
+                // background. Inside the lock so a start cannot overtake the stop of the previous queue.
+                ReconService.begin(getApplicationContext(), ahead > 0 ? run + ": queued" : run + ": starting");
             }
-            ahead = reconRuns.size();
-            reconRuns.add(run);
-            // Held while the queue is non-empty, so a locked phone keeps the big cores (see ReconService). Started
-            // here, while the activity is in front, because API 31+ refuses foreground-service starts from the
-            // background. Inside the lock so a start cannot overtake the stop of the previous queue.
-            ReconService.begin(getApplicationContext(), ahead > 0 ? run + ": queued" : run + ": starting");
+        }
+        if (alreadyQueued) {
+            String err = "reconstruction of " + run + " is already queued";
+            toastJs(err);
+            if (headlessRunId != null) writeReconReport(headlessRunId, run, null, err);
+            return;
         }
         if (ahead > 0) {
             say("reconstruction " + run + " queued behind " + ahead);
@@ -623,25 +634,25 @@ public class ScanActivity extends Activity {
                                 + (msg.isEmpty() ? "" : " (" + msg + ")"), p.optDouble("fraction", 0));
                     }
                 });
-                recon = rr;
-                say("reconstructing " + run);
-                // A cancel recorded while this run was queued (AN-14) is applied here, before the native call:
-                // ReconRunner returns a cancelled result without running the pipeline. Do NOT call the native
-                // cancel for a queued run — it would poison the next run instead.
-                synchronized (cancelledReconRuns) {
-                    if (cancelledReconRuns.remove(run)) rr.cancel();
-                }
-                JSONObject done = rr.run(mcap, out, camera, profile, accel, depth, marker);
-                recon = null;
-                // Clear any native cancel left over from this run (AN-14): one that arrived after the native
-                // call returned must not abort the next run. A cancel for a queued run lives in
-                // cancelledReconRuns, not in the native flag, so this cannot drop a future cancel.
-                NativeCapture.clearReconCancel();
-                final int waiting;
                 synchronized (reconRuns) {
-                    reconRuns.remove(run);
-                    waiting = reconRuns.size(); // none of these has started yet
-                    if (waiting == 0) ReconService.end(getApplicationContext());
+                    recon = rr;
+                    // A cancel recorded while this run was queued (AN-14) is applied here via Java-only markCancelled()
+                    // so it does not touch the global native cancel flag.
+                    if (cancelledReconRuns.remove(run)) rr.markCancelled();
+                }
+                say("reconstructing " + run);
+                JSONObject done;
+                final int waiting;
+                try {
+                    done = rr.run(mcap, out, camera, profile, accel, depth, marker);
+                } finally {
+                    synchronized (reconRuns) {
+                        recon = null;
+                        NativeCapture.clearReconCancel();
+                        reconRuns.remove(run);
+                        waiting = reconRuns.size(); // none of these has started yet
+                        if (waiting == 0) ReconService.end(getApplicationContext());
+                    }
                 }
                 // exports follow the current scan: a queued run finishing does not take them from another selected scan
                 String cur = lastScanRun;
@@ -776,8 +787,12 @@ public class ScanActivity extends Activity {
         toastJs("preparing " + ("stl".equals(kind) ? "mesh.stl" : "points.step") + "...");
         new Thread(new Runnable() {
             @Override public void run() {
-                final String err = NativeCapture.writeDeferredExport(dir.getAbsolutePath(), "stl".equals(kind) ? "stl" : "step");
-                synchronized (deferredExports) { deferredExports.remove(key); }
+                final String err;
+                try {
+                    err = NativeCapture.writeDeferredExport(dir.getAbsolutePath(), "stl".equals(kind) ? "stl" : "step");
+                } finally {
+                    synchronized (deferredExports) { deferredExports.remove(key); }
+                }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         File f = output(rel);

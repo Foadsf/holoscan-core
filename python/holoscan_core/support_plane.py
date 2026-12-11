@@ -51,36 +51,53 @@ class Plane:
 
 
 def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
-    """Binary little-endian PLY as written by holoscan-core (float32 x y z; optional uchar/int32 triangle lists)."""
+    """Binary little-endian PLY as written by holoscan-core (float32 x y z, optional RGB; optional uchar/int32 faces)."""
+    types = {"float": "<f4", "uchar": "u1", "uint8": "u1", "int": "<i4", "uint": "<u4", "double": "<f8"}
     with open(path, "rb") as f:
         nv = nf = 0
+        fmt_ok = False
+        cur = None
+        vprops: list[tuple[str, str]] = []
         while True:
             line = f.readline()
             if not line:
                 raise ValueError(f"{path}: no end_header")
-            s = line.decode("ascii").strip()
-            if s.startswith("format") and "binary_little_endian" not in s:
-                raise ValueError(f"{path}: only binary_little_endian PLY is supported")
-            if s.startswith("element vertex"):
+            s = line.decode("ascii", errors="replace").strip()
+            t = s.split()
+            if t[:1] == ["format"]:
+                if "binary_little_endian" not in s:
+                    raise ValueError(f"{path}: only binary_little_endian PLY is supported")
+                fmt_ok = True
+            elif t[:2] == ["element", "vertex"]:
                 try:
-                    nv = int(s.split()[-1])
-                except ValueError as e:
+                    nv = int(t[-1])
+                except (IndexError, ValueError) as e:
                     raise ValueError(f"{path}: malformed element line {s!r}") from e
                 if nv < 0:
                     raise ValueError(f"{path}: negative vertex count {nv}")
-            elif s.startswith("element face"):
+                cur = "v"
+            elif t[:2] == ["element", "face"]:
                 try:
-                    nf = int(s.split()[-1])
-                except ValueError as e:
+                    nf = int(t[-1])
+                except (IndexError, ValueError) as e:
                     raise ValueError(f"{path}: malformed element line {s!r}") from e
                 if nf < 0:
                     raise ValueError(f"{path}: negative face count {nf}")
+                cur = "f"
+            elif t[:1] == ["element"]:
+                cur = t[1] if len(t) >= 2 else None
+            elif t[:1] == ["property"] and cur == "v" and len(t) >= 3 and t[1] in types:
+                vprops.append((t[2], types[t[1]]))
             elif s == "end_header":
                 break
-        raw = f.read(12 * nv)
-        if len(raw) < 12 * nv:
+        if not fmt_ok:
+            raise ValueError(f"{path}: only binary_little_endian PLY is supported")
+        dt = np.dtype(vprops) if vprops and {"x", "y", "z"} <= {p[0] for p in vprops} else np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4")])
+        raw = f.read(dt.itemsize * nv)
+        if len(raw) < dt.itemsize * nv:
             raise ValueError(f"{path}: truncated PLY body ({len(raw)} bytes for {nv} vertices)")
-        V = np.frombuffer(raw, "<f4").reshape(nv, 3).astype(np.float64)
+        v = np.frombuffer(raw, dt, nv)
+        V = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
         F = None
         if nf:
             frec = f.read(13 * nf)

@@ -56,15 +56,25 @@ JNI(jlong, nowNs)(JNIEnv*, jclass) { return static_cast<jlong>(hsc_app::boottime
 
 JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring device, jstring session,
                     jlong create_ns, jstring run_id, jint payload_bytes, jint frame_slots, jint sensor_capacity) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_cap = std::make_shared<hsc_app::NativeCapture>();
-    if (!g_cap->open(str(env, path), str(env, camera), str(env, device), str(env, session),
-                     static_cast<uint64_t>(create_ns), str(env, run_id), static_cast<size_t>(payload_bytes),
-                     static_cast<size_t>(frame_slots), static_cast<size_t>(sensor_capacity))) {
-        g_cap.reset();
+    try {
+        std::shared_ptr<hsc_app::NativeCapture> old_cap;
+        auto next = std::make_shared<hsc_app::NativeCapture>();
+        if (!next->open(str(env, path), str(env, camera), str(env, device), str(env, session),
+                        static_cast<uint64_t>(create_ns), str(env, run_id), static_cast<size_t>(payload_bytes),
+                        static_cast<size_t>(frame_slots), static_cast<size_t>(sensor_capacity))) {
+            return JNI_FALSE;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            // Detach g_imu before dropping any prior g_cap so ImuReader::loop never dereferences a freed sink.
+            if (g_imu) g_imu->set_sink(nullptr);
+            old_cap = std::move(g_cap);
+            g_cap = std::move(next);
+        }
+        return JNI_TRUE;
+    } catch (...) {
         return JNI_FALSE;
     }
-    return JNI_TRUE;
 }
 
 // Never blocks: false means the frame was dropped (queue full, bad shape, or no open capture).
@@ -72,24 +82,33 @@ JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring d
 JNI(jboolean, offerFrame)(JNIEnv* env, jclass, jbyteArray header, jobject plane, jint width, jint height,
                           jint row_stride, jint pixel_stride, jobject u_plane, jobject v_plane, jint uv_row_stride,
                           jint uv_pixel_stride, jlong arrival_ns) {
-    // AN-1: take a shared_ptr snapshot under g_mu and offer on that. The old raw .get() snapshot could be
-    // destroyed by close() (which resets g_cap under g_mu) while this offer was still using it.
-    std::shared_ptr<hsc_app::NativeCapture> cap;
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        cap = g_cap;
+    try {
+        // AN-1: take a shared_ptr snapshot under g_mu and offer on that.
+        std::shared_ptr<hsc_app::NativeCapture> cap;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            cap = g_cap;
+        }
+        if (!cap || !plane || !header || env->GetArrayLength(header) != 128) return JNI_FALSE;
+        auto* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
+        const jlong cap_len = env->GetDirectBufferCapacity(plane);
+        if (!p || cap_len <= 0) return JNI_FALSE;
+        const size_t capacity = static_cast<size_t>(cap_len);
+        auto* u = u_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(u_plane)) : nullptr;
+        auto* v = v_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(v_plane)) : nullptr;
+        const jlong u_len = u ? env->GetDirectBufferCapacity(u_plane) : 0;
+        const jlong v_len = v ? env->GetDirectBufferCapacity(v_plane) : 0;
+        const size_t u_cap = u_len > 0 ? static_cast<size_t>(u_len) : 0;
+        const size_t v_cap = v_len > 0 ? static_cast<size_t>(v_len) : 0;
+        uint8_t hdr[128];
+        env->GetByteArrayRegion(header, 0, 128, reinterpret_cast<jbyte*>(hdr));
+        return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride, u, u_cap, v, v_cap,
+                                uv_row_stride, uv_pixel_stride, static_cast<uint64_t>(arrival_ns))
+                   ? JNI_TRUE
+                   : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
     }
-    auto* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
-    if (!cap || !p || !header || env->GetArrayLength(header) != 128) return JNI_FALSE;
-    const size_t capacity = static_cast<size_t>(env->GetDirectBufferCapacity(plane));
-    auto* u = u_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(u_plane)) : nullptr;
-    auto* v = v_plane ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(v_plane)) : nullptr;
-    const size_t u_cap = u ? static_cast<size_t>(env->GetDirectBufferCapacity(u_plane)) : 0;
-    const size_t v_cap = v ? static_cast<size_t>(env->GetDirectBufferCapacity(v_plane)) : 0;
-    uint8_t hdr[128];
-    env->GetByteArrayRegion(header, 0, 128, reinterpret_cast<jbyte*>(hdr));
-    return cap->offer_frame(hdr, p, capacity, width, height, row_stride, pixel_stride, u, u_cap, v, v_cap,
-                            uv_row_stride, uv_pixel_stride, static_cast<uint64_t>(arrival_ns)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNI(jstring, startImu)(JNIEnv* env, jclass, jstring package_name) {
@@ -104,8 +123,12 @@ JNI(jstring, startImu)(JNIEnv* env, jclass, jstring package_name) {
 }
 
 JNI(void, stopImu)(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_imu.reset();
+    std::unique_ptr<hsc_app::ImuReader> imu;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        imu = std::move(g_imu);
+    }
+    imu.reset();  // join looper outside g_mu so offerFrame never blocks
 }
 
 // Telemetry-only IMU (no capture file): feeds gyroNorm()/imuStats() for the steady gate and the live HUD.
@@ -126,13 +149,23 @@ JNI(jstring, imuStats)(JNIEnv* env, jclass) { return env->NewStringUTF(hsc_app::
 
 // Returns the stats JSON, or null if the file could not be finalised.
 JNI(jstring, close)(JNIEnv* env, jclass) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_imu.reset();
-    if (!g_cap) return nullptr;
-    bool ok = false;
-    const std::string stats = g_cap->close(&ok);
-    g_cap.reset();
-    return ok ? env->NewStringUTF(stats.c_str()) : nullptr;
+    try {
+        std::unique_ptr<hsc_app::ImuReader> imu;
+        std::shared_ptr<hsc_app::NativeCapture> cap;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            imu = std::move(g_imu);
+            cap = std::move(g_cap);
+        }
+        // Join the IMU looper and flush/close MCAP outside g_mu so in-flight offerFrame calls never block.
+        imu.reset();
+        if (!cap) return nullptr;
+        bool ok = false;
+        const std::string stats = cap->close(&ok);
+        return ok ? env->NewStringUTF(stats.c_str()) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 // Writes a tiny capture (2 synthetic frames, 4 sensor events) straight through the C API. Returns the file
@@ -200,6 +233,7 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         const std::string j = "{\"error\":" + json_quote(e) + ",\"cancelled\":" + (g_recon_cancel ? "true" : "false") + "}";
         return env->NewStringUTF(j.c_str());
     };
+    try {
     std::unique_lock<std::mutex> busy(g_recon_mu, std::try_to_lock);
     if (!busy.owns_lock()) return fail("a reconstruction is already running");
     // AN-14: do NOT reset g_recon_cancel here. A cancel issued while this run was queued (or between the
@@ -298,6 +332,11 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
         [&](const std::string& stage, double f) { call(on_prog, stage, &f); }, &g_recon_cancel);
     if (!ok) return fail(err.empty() ? "reconstruction failed" : err);
     return env->NewStringUTF(out.summary_json.c_str());
+    } catch (const std::exception& e) {
+        return fail(e.what());
+    } catch (...) {
+        return fail("native exception");
+    }
 }
 
 JNI(void, cancelRecon)(JNIEnv*, jclass) { g_recon_cancel = true; }
@@ -310,10 +349,16 @@ JNI(void, clearReconCancel)(JNIEnv*, jclass) { g_recon_cancel = false; }
 // A deferred export of a finished reconstruction (holoscan_core::write_deferred_export): kind "stl" (mesh.stl from
 // mesh.ply) or "step" (points.step from points.ply). Returns "" on success, else the error.
 JNI(jstring, writeDeferredExport)(JNIEnv* env, jclass, jstring dir, jstring kind) {
-    std::string err;
-    if (holoscan_core::write_deferred_export(str(env, dir), str(env, kind), &err)) err.clear();
-    else if (err.empty()) err = "deferred export failed";
-    return env->NewStringUTF(err.c_str());
+    try {
+        std::string err;
+        if (holoscan_core::write_deferred_export(str(env, dir), str(env, kind), &err)) err.clear();
+        else if (err.empty()) err = "deferred export failed";
+        return env->NewStringUTF(err.c_str());
+    } catch (const std::exception& e) {
+        return env->NewStringUTF(e.what());
+    } catch (...) {
+        return env->NewStringUTF("native exception");
+    }
 }
 
 // CPU vs Vulkan plane sweep on a synthetic scene (vk_sweep_selftest JSON); {"available":false,...} without Vulkan.

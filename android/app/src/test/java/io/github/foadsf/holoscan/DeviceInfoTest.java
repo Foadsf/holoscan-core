@@ -1,80 +1,46 @@
 package io.github.foadsf.holoscan;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
-import android.hardware.camera2.CameraCharacteristics;
-import android.os.Build;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
-/** AN-2 (#21): lens_distortion must hold exactly the 5-float LENS_DISTORTION, never the 6-float radial array. */
+/** AN-2 / Issue #21: DeviceInfo distortion selection across API levels (21..36). */
 public class DeviceInfoTest {
-    private static CameraCharacteristics chars() {
-        CameraCharacteristics c = new CameraCharacteristics();
-        c.put(CameraCharacteristics.LENS_FACING, CameraCharacteristics.LENS_FACING_BACK);
-        c.put(CameraCharacteristics.SENSOR_ORIENTATION, 90);
-        c.put(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE,
-                CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME);
-        return c;
+    @Test
+    public void api28PlusFiveFloatDistortionIsRecorded() throws Exception {
+        float[] d = new float[]{0.01f, -0.02f, 0.003f, 0.001f, -0.001f};
+        Object out = DeviceInfo.selectDistortion(28, d);
+        assertTrue(out instanceof JSONArray);
+        JSONArray a = (JSONArray) out;
+        assertEquals(5, a.length());
+        assertEquals(0.01, a.getDouble(0), 1e-6);
+        assertEquals(-0.001, a.getDouble(4), 1e-6);
     }
 
     @Test
-    public void radialSixFloatsAreNotLensDistortion() {
-        Build.VERSION.SDK_INT = 36;
-        CameraCharacteristics c = chars();
-        // API 28+ HAL publishes no LENS_DISTORTION, only the deprecated 6-float radial array.
-        c.put(CameraCharacteristics.LENS_RADIAL_DISTORTION, new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f});
-        JSONObject o = DeviceInfo.camera(c, false);
-        assertTrue("lens_distortion must be null when only the 6-float radial array exists",
-                o.isNull("lens_distortion"));
-        assertTrue("the radial array is kept under its own diagnostic key",
-                o.has("lens_radial_distortion"));
-        JSONArray radial = o.optJSONArray("lens_radial_distortion");
-        assertEquals(6, radial.length());
+    public void api23To27NeverWritesRadialDistortionIntoLensDistortion() throws Exception {
+        float[] six = new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f};
+        assertSame(JSONObject.NULL, DeviceInfo.selectDistortion(25, new float[]{0.01f, -0.02f, 0.003f, 0.001f, -0.001f}));
+        Object rad = DeviceInfo.selectRadialDistortion(25, six);
+        assertTrue(rad instanceof JSONArray);
+        assertEquals(6, ((JSONArray) rad).length());
     }
 
     @Test
-    public void radialSixFloatsAreNotLensDistortionOnApi25() {
-        Build.VERSION.SDK_INT = 25;
-        try {
-            CameraCharacteristics c = chars();
-            c.put(CameraCharacteristics.LENS_RADIAL_DISTORTION, new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f});
-            JSONObject o = DeviceInfo.camera(c, false);
-            assertTrue("lens_distortion must be null on API 23-27 (radial array is not Brown-Conrady)",
-                    o.isNull("lens_distortion"));
-        } finally {
-            Build.VERSION.SDK_INT = 36;
-        }
+    public void nonFiveFloatDistortionIsRejectedEvenOnApi28Plus() {
+        assertSame(JSONObject.NULL, DeviceInfo.selectDistortion(35, new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f}));
+        assertSame(JSONObject.NULL, DeviceInfo.selectDistortion(35, new float[]{0.1f, 0.2f, 0.3f, 0.4f}));
+        assertSame(JSONObject.NULL, DeviceInfo.selectDistortion(35, null));
     }
 
     @Test
-    public void fiveFloatDistortionIsRecorded() {
-        Build.VERSION.SDK_INT = 36;
-        CameraCharacteristics c = chars();
-        c.put(CameraCharacteristics.LENS_DISTORTION, new float[]{0.01f, -0.02f, 0.003f, 0.001f, -0.001f});
-        c.put(CameraCharacteristics.LENS_RADIAL_DISTORTION, new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f});
-        JSONObject o = DeviceInfo.camera(c, false);
-        JSONArray d = o.optJSONArray("lens_distortion");
-        assertEquals(5, d.length());
-        assertEquals(0.01, d.optDouble(0), 1e-6);
-    }
-
-    @Test
-    public void malformedDistortionLengthIsRejected() {
-        Build.VERSION.SDK_INT = 36;
-        CameraCharacteristics c = chars();
-        c.put(CameraCharacteristics.LENS_DISTORTION, new float[]{0.01f, -0.02f, 0.003f, 0.001f, -0.001f, 0.5f});
-        JSONObject o = DeviceInfo.camera(c, false);
-        assertTrue("a 6-float LENS_DISTORTION must not be recorded as the 5-float field",
-                o.isNull("lens_distortion"));
-    }
-
-    @Test
-    public void noDistortionAtAllIsNull() {
-        Build.VERSION.SDK_INT = 36;
-        JSONObject o = DeviceInfo.camera(chars(), false);
-        assertTrue(o.isNull("lens_distortion"));
+    public void api21ReturnsNullForBothDistortionFields() {
+        float[] d = new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f};
+        assertSame(JSONObject.NULL, DeviceInfo.selectDistortion(21, d));
+        assertSame(JSONObject.NULL, DeviceInfo.selectRadialDistortion(21, d));
     }
 }

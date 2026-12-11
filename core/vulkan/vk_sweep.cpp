@@ -256,15 +256,16 @@ struct VkSweep::Impl : VkBase {
     if (ns > 0 && !src) return vk_fail(err, "null source views"), -1;
     if (!std::isfinite(p.depth_min) || !std::isfinite(p.depth_max) || !(0 < p.depth_min && p.depth_min < p.depth_max))
       return vk_fail(err, "depth range must satisfy 0 < depth_min < depth_max"), -1;
+    if (p.p1 < 0 || p.p2 < 0) return vk_fail(err, "negative SGM penalty"), -1;
     if (ns <= 0 || D < 3 || w < 5 || h < 5) {
       std::memset(depth, 0, sizeof(float) * static_cast<size_t>(w > 0 ? w : 0) * (h > 0 ? h : 0));
       return 0;
     }
+    if (ns > kMaxSources) return vk_fail(err, "more than 8 sources"), -1;
+    if (D > kMaxDepths) return vk_fail(err, "more than 256 depth labels"), -1;
     for (int s = 0; s < ns; ++s)
       if (!src[s].image || !src[s].R || !src[s].C || src[s].stride < src[s].width)
         return vk_fail(err, "null source view"), -1;
-    if (ns > kMaxSources) return vk_fail(err, "more than 8 sources"), -1;
-    if (D > kMaxDepths) return vk_fail(err, "more than 256 depth labels"), -1;
     for (int s = 0; s < ns; ++s)
       if (src[s].width != w || src[s].height != h || src[s].fx != ref.fx || src[s].fy != ref.fy ||
           src[s].cx != ref.cx || src[s].cy != ref.cy)

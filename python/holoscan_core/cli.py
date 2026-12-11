@@ -9,9 +9,6 @@ import struct
 import sys
 from pathlib import Path
 
-import cv2
-import numpy as np
-
 from . import __version__
 
 
@@ -48,7 +45,12 @@ def cmd_evaluate(a) -> int:
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
     print(text)
-    return 0 if r["gate"]["pass"] else (3 if r["gate"]["inconclusive"] else 1)
+    g = r["gate"]
+    if g["pass"]:
+        return 0
+    if any(c.get("pass") is False for c in g["checks"].values()):
+        return 1
+    return 3 if g["inconclusive"] else 1
 
 
 def cmd_twin_e2e(a) -> int:
@@ -92,12 +94,16 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    # The pipeline's failure surface is wider than FileNotFound/ValueError: a malformed capture raises
-    # struct.error/KeyError (PY-8/PY-9), an OpenCV failure raises cv2.error, a singular fit raises LinAlgError.
-    # All are input errors (exit 2), not gate failures (exit 1).
-    except (FileNotFoundError, ValueError, struct.error, KeyError, cv2.error, np.linalg.LinAlgError) as e:
+    except (FileNotFoundError, ValueError, struct.error) as e:
         print(f"holoscan_core: error: {e}", file=sys.stderr)
         return 2
+    except Exception as e:
+        # Keep cv2 / numpy imports lazy so --help/--version/inspect stay fast; still map OpenCV / LinAlgError /
+        # NativeUnavailable cleanly to input/environment error exit code 2.
+        if (type(e).__module__.startswith("cv2") or type(e).__name__ in ("LinAlgError", "NativeUnavailable")):
+            print(f"holoscan_core: error: {e}", file=sys.stderr)
+            return 2
+        raise
 
 
 if __name__ == "__main__":

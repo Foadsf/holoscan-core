@@ -154,14 +154,26 @@ def android_to_opencv_distortion(lens_distortion) -> np.ndarray:
 
 def resolve_distortion(device: dict, camera_id: str, profile: dict) -> tuple[np.ndarray, str]:
     """Per-capture device metadata (Android order) > rig profile (OpenCV order) > none."""
-    c = device.get("cameras", {}).get(camera_id, {})
+    dcams = device.get("cameras", {}) if isinstance(device, dict) else {}
+    c = dcams.get(camera_id, {}) if isinstance(dcams, dict) else {}
+    if not isinstance(c, dict):
+        raise ValueError(f"device camera {camera_id}: expected an object, got {type(c).__name__}")
     if c.get("lens_distortion") is not None:
         return android_to_opencv_distortion(c["lens_distortion"]), "device metadata lens_distortion"
-    cam = profile.get("cameras", {}).get(camera_id, {})
+    pcams = profile.get("cameras", {}) if isinstance(profile, dict) else {}
+    cam = pcams.get(camera_id, {}) if isinstance(pcams, dict) else {}
+    if not isinstance(cam, dict):
+        raise ValueError(f"profile camera {camera_id}: expected an object, got {type(cam).__name__}")
     if cam.get("dist") is not None:
-        d = [float(v) for v in cam["dist"]]
-        if len(d) not in (4, 5):
-            raise ValueError(f"profile dist needs [k1,k2,p1,p2(,k3)], got {cam['dist']!r}")
+        raw = cam["dist"]
+        if not isinstance(raw, (list, tuple, np.ndarray)):
+            raise ValueError(f"profile dist needs [k1,k2,p1,p2(,k3)], got {raw!r}")
+        try:
+            d = [float(v) for v in raw]
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"profile dist needs numeric coefficients, got {raw!r}") from e
+        if len(d) not in (4, 5) or not all(np.isfinite(d)):
+            raise ValueError(f"profile dist needs 4 or 5 finite coefficients [k1,k2,p1,p2(,k3)], got {raw!r}")
         return np.array(d + [0.0] * (5 - len(d))), f"profile {profile.get('name', '?')} dist"
     return np.zeros(5), "none"
 
@@ -196,41 +208,51 @@ def _resolve_pinhole(header, device: dict, camera_id: str, profile: dict) -> Int
 
     All values use the OpenCV convention (pixel centres at integer coordinates)."""
     w, h = header.width, header.height
-    if header.fx > 0 and header.fy > 0:
+    if header.fx > 0 and header.fy > 0 and np.isfinite(header.fx) and np.isfinite(header.fy) and np.isfinite(header.cx) and np.isfinite(header.cy):
         return Intrinsics(header.fx, header.fy, header.cx, header.cy, "frame header")
-    cam = profile.get("cameras", {}).get(camera_id)
+    pcams = profile.get("cameras", {}) if isinstance(profile, dict) else {}
+    cam = pcams.get(camera_id) if isinstance(pcams, dict) else None
+    if cam is not None and not isinstance(cam, dict):
+        raise ValueError(f"profile camera {camera_id}: expected an object, got {type(cam).__name__}")
     if cam:
         # Camera2 centre-crops a stream whose aspect differs from the profile's frame (SCALER_CROP_REGION rule)
-        W0, H0 = float(cam["width"]), float(cam["height"])
+        try:
+            W0, H0 = float(cam["width"]), float(cam["height"])
+            fx0, fy0, cx0, cy0 = float(cam["fx"]), float(cam["fy"]), float(cam["cx"]), float(cam["cy"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f"profile camera {camera_id}: missing or non-numeric intrinsics ({e})") from e
+        if not (np.isfinite(W0) and W0 > 0 and np.isfinite(H0) and H0 > 0 and w > 0 and h > 0):
+            raise ValueError(f"profile camera {camera_id}: width/height must be positive")
+        if not (np.isfinite(fx0) and fx0 > 0 and np.isfinite(fy0) and fy0 > 0 and np.isfinite(cx0) and np.isfinite(cy0)):
+            raise ValueError(f"profile camera {camera_id}: fx/fy must be finite positive and cx/cy finite")
         ox, oy, s = center_crop(W0, H0, w, h)
         src = f"profile {profile.get('name', '?')}" + (f" (centre crop of {W0:g}x{H0:g})" if ox > 0.25 or oy > 0.25 else "")
-        return Intrinsics(cam["fx"] * s, cam["fy"] * s, (cam["cx"] - ox + 0.5) * s - 0.5, (cam["cy"] - oy + 0.5) * s - 0.5,
-                          src)
+        return Intrinsics(fx0 * s, fy0 * s, (cx0 - ox + 0.5) * s - 0.5, (cy0 - oy + 0.5) * s - 0.5, src)
     cams = device.get("cameras", {}) if isinstance(device, dict) else {}
     c = cams.get(camera_id, {}) if isinstance(cams, dict) else {}
     if not isinstance(c, dict):
         raise ValueError(f"device camera {camera_id}: expected an object, got {type(c).__name__}")
     fl = c.get("focal_lengths_mm")
-    if fl is None:
+    if fl is None or (isinstance(fl, (list, tuple, np.ndarray)) and len(fl) == 0):
         f_mm = header.focal_length_mm or 0.0
     else:
-        if isinstance(fl, (str, bytes)) or not hasattr(fl, "__len__") or len(fl) == 0:
-            raise ValueError(f"device camera {camera_id}: focal_lengths_mm must be a non-empty list, got {fl!r}")
+        if not isinstance(fl, (list, tuple, np.ndarray)):
+            raise ValueError(f"device camera {camera_id}: focal_lengths_mm must be a list, got {fl!r}")
         try:
             f_mm = float(fl[0])
         except (TypeError, ValueError) as e:
             raise ValueError(f"device camera {camera_id}: focal_lengths_mm[0] is not a number: {fl[0]!r}") from e
     size = c.get("physical_size_mm")
     if size is not None:
-        if isinstance(size, (str, bytes)) or not hasattr(size, "__len__") or len(size) == 0:
+        if not isinstance(size, (list, tuple, np.ndarray)) or len(size) == 0:
             raise ValueError(f"device camera {camera_id}: physical_size_mm must be a non-empty list, got {size!r}")
         try:
             size = [float(v) for v in size]
         except (TypeError, ValueError) as e:
             raise ValueError(f"device camera {camera_id}: physical_size_mm is not numeric: {size!r}") from e
-    if f_mm and size and size[0] > 0:
+    if np.isfinite(f_mm) and f_mm > 0 and size and np.isfinite(size[0]) and size[0] > 0 and w > 0 and h > 0:
         # the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
-        sh = size[1] if len(size) > 1 and size[1] > 0 else size[0] * h / w
+        sh = size[1] if len(size) > 1 and np.isfinite(size[1]) and size[1] > 0 else size[0] * h / w
         fx = f_mm * center_crop(size[0], sh, w, h)[2]
         return Intrinsics(fx, fx, w / 2.0 - 0.5, h / 2.0 - 0.5, "spec-sheet estimate (focal length / sensor width)")
     raise ValueError("no intrinsics: capture has no calibration, no profile given, no focal length/sensor size")
@@ -256,7 +278,9 @@ def camera_rotation(device: dict, camera_id: str, profile: dict) -> np.ndarray:
     c = dcams.get(camera_id, {}) if isinstance(dcams, dict) else {}
     if not isinstance(c, dict):
         raise ValueError(f"device camera {camera_id}: expected an object, got {type(c).__name__}")
-    so = c.get("sensor_orientation", 90)
+    so = c.get("sensor_orientation")
+    if so is None:
+        so = 90
     try:
         so = int(so)
     except (TypeError, ValueError) as e:

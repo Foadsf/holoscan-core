@@ -51,12 +51,14 @@ def read_ply_vertices(path: Path) -> np.ndarray:
     except UnicodeDecodeError as e:
         raise ValueError(f"{path}: header is not ASCII") from e
     types = {"float": "<f4", "uchar": "u1", "int": "<i4", "uint": "<u4", "double": "<f8", "float32": "<f4"}
-    nv, props, cur = 0, [], None
+    nv, props, cur, fmt_ok = 0, [], None, False
     for ln in header.splitlines():
         t = ln.split()
         if not t:
             continue
-        if t[:2] == ["element", "vertex"]:
+        if t[:2] == ["format", "binary_little_endian"]:
+            fmt_ok = True
+        elif t[:2] == ["element", "vertex"]:
             if len(t) != 3:
                 raise ValueError(f"{path}: malformed element line {ln!r}")
             try:
@@ -67,7 +69,7 @@ def read_ply_vertices(path: Path) -> np.ndarray:
                 raise ValueError(f"{path}: negative vertex count {nv}")
             cur = "v"
         elif t[:1] == ["element"]:
-            cur = t[1]
+            cur = t[1] if len(t) >= 2 else None
         elif t[0] == "property" and cur == "v":
             if len(t) < 3:
                 raise ValueError(f"{path}: malformed property line {ln!r}")
@@ -76,6 +78,8 @@ def read_ply_vertices(path: Path) -> np.ndarray:
             if t[1] not in types:
                 raise ValueError(f"{path}: unknown property type {t[1]!r} in {ln!r}")
             props.append((t[2], types[t[1]]))
+    if not fmt_ok:
+        raise ValueError(f"{path}: only binary_little_endian PLY is supported")
     names = [p[0] for p in props]
     if not {"x", "y", "z"} <= set(names):
         raise ValueError(f"{path}: vertex properties lack x/y/z: {names}")
@@ -184,18 +188,17 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
         b = np.array([x[1] for x in o])
         Rs = np.array([x[2] for x in o])
         uv = np.array([x[3] for x in o])
-        # Parallax first: near-parallel rays cannot triangulate, and the reweight loop's first triangulate call
-        # runs before the parallax check below. A subset of near-parallel rays is near-parallel, so skipping
-        # here cannot drop a corner the later check would keep.
+        # Skip obviously collinear/parallel ray sets before triangulation; the final parallax check below also
+        # re-verifies the surviving inlier subset.
         bm = b.mean(0) / max(np.linalg.norm(b.mean(0)), 1e-12)
-        if np.degrees(np.arccos(np.clip(np.min(b @ bm), -1, 1))) < 1.0:
+        if np.degrees(np.arccos(np.clip(np.min(b @ bm), -1, 1))) < 0.5:
             continue
         w = np.ones(len(o))
         for _ in range(4):   # reweight: drop observations off by more than 2 px (bad frames, bad corners)
             X = triangulate(C, b, w)
             Xc = np.einsum("nji,nj->ni", Rs, X - C)          # world -> camera
             ok = Xc[:, 2] > 0
-            if ok.sum() < min_obs:
+            if ok.sum() < max(min_obs, 1):
                 # No in-front observation can support this corner: skip it before projectPoints, which raises
                 # on an empty point set (all corners behind the cameras).
                 w = np.zeros(len(o))
@@ -394,8 +397,8 @@ def path_scale(a, rec: dict, profile_path: Path) -> dict:
 def run(a) -> int:
     from .stereo import make_board, make_detector
     t0 = time.time()
-    rec = json.loads((a.recon_dir / "recon.json").read_text())
-    tum = np.loadtxt(a.recon_dir / "trajectory.tum")
+    rec = json.loads((a.recon_dir / "recon.json").read_text(encoding="utf-8"))
+    tum = np.loadtxt(a.recon_dir / "trajectory.tum", ndmin=2)
     cap, stereo = load_frames(a.mcap, str(rec.get("camera_id", a.camera)))
     if not cap.frames:
         print(f"{a.mcap}: no frames from camera {rec.get('camera_id', a.camera)}", file=sys.stderr)
@@ -433,7 +436,7 @@ def run(a) -> int:
     else:
         out["board"]["error"] = f"only {len(ids)} corners triangulated"
     out["board_segments"] = segment_scales(board_corners.last_obs, nx, sq_x, sq_y)
-    profile = json.loads(a.profile.read_text()) if a.profile else {}
+    profile = json.loads(a.profile.read_text(encoding="utf-8")) if a.profile else {}
     pc = profile_camera(profile, rec, stereo, W, H) if profile else None
     if a.selfcal:
         out["selfcal"] = selfcal(cap, board, det, pc)
@@ -449,14 +452,14 @@ def run(a) -> int:
                    "dist": pc["dist"], **{k: v for k, v in profile["cameras"][key].items() if k == "rolling_shutter_ms"}}
             with tempfile.TemporaryDirectory() as td:
                 p = Path(td) / "selfcal.json"
-                p.write_text(json.dumps({"name": "selfcal", "cameras": {key: cam}}))
+                p.write_text(json.dumps({"name": "selfcal", "cameras": {key: cam}}), encoding="utf-8")
                 out["path_scale_selfcal"] = path_scale(a, rec, p)
     out["bench_s"] = round(time.time() - t0, 1)
     text = json.dumps(out, indent=1, default=float)
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         dst = a.out / f"bench_{a.scan}_{a.config}.json"
-        dst.write_text(text + "\n")
+        dst.write_text(text + "\n", encoding="utf-8")
         print(f"wrote {dst}")
     print(text)
     return 0
@@ -472,7 +475,7 @@ METRICS = [("board", "edge_scale_error_pct", "edge scale %"), ("board", "edge_er
 
 
 def table(a) -> int:
-    runs = [json.loads(Path(p).read_text()) for p in a.files]
+    runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in a.files]
     runs = [r for r in runs if r.get("schema") == SCHEMA]
     def val(r, sec, k):
         v = (r.get(sec) or {}).get(k)

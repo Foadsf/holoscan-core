@@ -29,7 +29,7 @@ final class ScanParams {
     final org.json.JSONObject marker;
     // scan: flash "off" | "torch" | "interleave" (FlashPlan); null = the UI's torch choice
     final String flash;
-    // scan, interleave: frames per burst, one lit (2-8)
+    // scan, interleave: frames per burst, one lit (3-8)
     final int flashPeriod;
     // scan: "linear" = linear contrast curve (photometry); null = the HAL's default tone curve
     final String tonemap;
@@ -81,31 +81,42 @@ final class ScanParams {
     }
 
     /** Marker extras as native options, or null when none was given. A malformed marker extra (bad size or bad id
-     * list) drops the whole marker option: returning a marker object without its marker_ids would silently widen
-     * the scale to "any marker", and a guessed size would silently rescale the reconstruction. */
+     * list) returns {"marker":"off","marker_error":...} instead of null, because ReconRunner treats null as
+     * "use DEFAULT_MARKER (60 mm 4x4_50 id 0)" — malformed extras must never silently rescale the scan. */
     static org.json.JSONObject marker(Bundle ex) {
-        String dict = sanitizeOrNull(str(ex, "marker", null));
-        String size = str(ex, "marker_size_mm", null);
-        String ids = str(ex, "marker_ids", null);
-        String apply = str(ex, "marker_apply", null);
+        return parseMarker(sanitizeOrNull(str(ex, "marker", null)), str(ex, "marker_size_mm", null),
+                str(ex, "marker_ids", null), str(ex, "marker_apply", null));
+    }
+
+    static org.json.JSONObject parseMarker(String dict, String size, String ids, String apply) {
         if (dict == null && size == null && ids == null && apply == null) return null;
         org.json.JSONObject o = new org.json.JSONObject();
         try {
             o.put("marker", dict != null ? dict : "4x4_50");
-            o.put("marker_size_mm", size != null ? Double.parseDouble(size.trim()) : 60.0);
+            double sz = size != null ? Double.parseDouble(size.trim()) : 60.0;
+            if (!Double.isFinite(sz) || sz <= 0) throw new NumberFormatException("non-positive marker_size_mm: " + size);
+            o.put("marker_size_mm", sz);
             org.json.JSONArray a = new org.json.JSONArray();
             if (ids != null) for (String s : ids.split(",")) if (!s.trim().isEmpty()) a.put(Integer.parseInt(s.trim()));
             o.put("marker_ids", a);
             if (apply != null) o.put("marker_apply", !"false".equalsIgnoreCase(apply.trim()));
         } catch (org.json.JSONException | NumberFormatException e) {
-            return null;
+            org.json.JSONObject bad = new org.json.JSONObject();
+            Report.put(bad, "marker", "off");
+            Report.put(bad, "marker_error", "malformed marker extra (" + e.getMessage() + ")");
+            return bad;
         }
         return o;
     }
 
-    /** Run ids become file names: keep them to a safe alphabet. */
+    /** Run ids become file names: keep them to [A-Za-z0-9._-], starting alphanumeric, no '..', max 64 chars
+     * (matches python/holoscan_core/twin_app.py validate_run_id). */
     static String sanitize(String s) {
-        return s.replaceAll("[^A-Za-z0-9._-]", "_");
+        String clean = s.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (clean.contains("..")) clean = clean.replace("..", "_");
+        while (!clean.isEmpty() && !Character.isLetterOrDigit(clean.charAt(0))) clean = clean.substring(1);
+        if (clean.isEmpty()) clean = "run";
+        return clean.length() > 64 ? clean.substring(0, 64) : clean;
     }
 
     private static String sanitizeOrNull(String s) {

@@ -125,9 +125,8 @@ def switch(cap: Capture) -> dict[str, Any]:
             continue
         # np.argmax returns 0 when nothing crosses: only record a row when the crossing actually happens, so a
         # dim or mistimed flash is skipped instead of reported as an instant switch at row 0.
-        if np.any(d > 0.5 * full):
+        if np.any(d > 0.5 * full) and np.any(d1 < 0.5 * full):
             on_rows.append(int(np.argmax(d > 0.5 * full)))
-        if np.any(d1 < 0.5 * full):
             off_rows.append(int(np.argmax(d1 < 0.5 * full)))
     if not on_rows or not off_rows:
         return {"error": "no lit frame with a clear on/off switch (LED never reaches half level, or never drops "
@@ -196,6 +195,8 @@ def linearity(caps: list[Capture], roi: float = 0.2, max_exposure_ms: float | No
     leaves the central rows partly unlit)."""
     rows, excluded = [], []
     for c in caps:
+        if not c.frames:
+            continue
         if max_exposure_ms is not None and c.frames[0].header.exposure_ns * 1e-6 > max_exposure_ms:
             excluded.append(str(c.path.name))
             continue
@@ -326,7 +327,7 @@ def read_ledlog(path: str | Path) -> tuple[dict[str, str], np.ndarray]:
     int()/reshape failure downstream."""
     meta: dict[str, str] = {}
     rows = []
-    for ln, line in enumerate(Path(path).read_text().splitlines(), 1):
+    for ln, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         if line.startswith("#"):
             meta.update(kv.split("=", 1) for kv in line[1:].split() if "=" in kv)
         elif line.strip():
