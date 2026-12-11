@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "checked.hpp"
 #include "holoscan_core/json.hpp"
 #include "rs_problem.hpp"
 
@@ -18,7 +19,7 @@ void preintegrated(const GyroIntegrator& g, const FrameTiming& tm, const std::ve
     const int n = tm.n();
     auto at = [&](double td, std::vector<int64_t>* a, std::vector<Preint>* p) {
         a->resize(n);
-        for (int f = 0; f < n; ++f) (*a)[f] = g.t0_ns + static_cast<int64_t>(std::llround(tm.anchor(g, f, td) * 1e9));
+        for (int f = 0; f < n; ++f) (*a)[f] = g.t0_ns + llround_clamped(tm.anchor(g, f, td) * 1e9);  // CO-12
         p->resize(n - 1);
         for (int i = 0; i + 1 < n; ++i) (*p)[i] = preintegrate(g, t_acc, acc, (*a)[i], (*a)[i + 1], b_g);
     };
@@ -43,6 +44,15 @@ bool vi_bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const FrameT
                       const std::vector<int64_t>& t_acc, const std::vector<V3>& acc, SfmResult* sfm, ScaleResult* sc,
                       IntraFrameMotion* intra, const ViBaOptions& opt,
                       const std::function<void(const std::string&)>& log, const std::atomic<bool>* cancel) {
+    // CO-14/CO-L3: null pointers, n == 0 (norm(P[n-1]) OOB, preintegrated resize(-1)),
+    // outer <= 0 (the loop never runs and prob stays null, then prob->structure()
+    // dereferences it), and a v vector sized differently from n.
+    if (!sfm || !sc || opt.outer <= 0) return false;
+    if (static_cast<int>(sfm->positions.size()) != tm.n() || tm.n() < 2 ||
+        static_cast<int>(sc->v.size()) != static_cast<int>(sfm->positions.size()) ||
+        static_cast<int>(sfm->points.size()) != sfm->tracks.n_tracks)
+        return false;
+    if (!tracks_valid(sfm->tracks, tm.n())) return false;
     double sig_acc = accel_noise_density(t_acc, acc);
     if (!std::isfinite(sig_acc) || sig_acc <= 0) sig_acc = 0.01;
     std::vector<V3> P = sfm->positions, X = sfm->points, v = sc->v;

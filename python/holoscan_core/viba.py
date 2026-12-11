@@ -150,6 +150,8 @@ def vi_bundle_adjust(K, gyro, timing, sfm: SfmResult, sc: ScaleResult, t_acc_ns,
         uv, zc = vis.project(x[:prob.nvis])
         err = np.linalg.norm(uv - tr.uv, axis=1)
         inl = (err < outlier_px) & (zc > 0)
+        if not inl.any():
+            raise ValueError("vi_bundle_adjust: no inlier observations survive")
         rms = float(np.sqrt(np.mean(err[inl] ** 2)))
         chi_in = float(np.mean((prob.inertial(x, False)[0][:bil.m_acc] / prob.w_in) ** 2))
         hist.append({"iterations": lm["iterations"], "cost": lm["cost"], "rms_px": rms, "inliers": float(inl.mean()),
@@ -162,6 +164,8 @@ def vi_bundle_adjust(K, gyro, timing, sfm: SfmResult, sc: ScaleResult, t_acc_ns,
         tr_in = Tracks(tr.frame[inl], tr.track[inl], tr.uv[inl], tr.n_tracks)
         keep = tr_in.lengths() >= 3
         tr, X = tr_in.keep(keep), X[keep]
+        if tr.n_tracks == 0 or len(tr.frame) == 0:
+            raise ValueError("vi_bundle_adjust: no inlier observations survive (all tracks rejected)")
     # posterior: whitened information = J^T J / rms^2 (inertial rows are already in pixel units). The scale gauge
     # (|p_last| fixed) is soft in the solve; held soft here it would trade |P| against s and inflate sigma_s.
     r = prob.residuals(x)

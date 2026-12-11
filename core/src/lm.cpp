@@ -46,8 +46,10 @@ void Structure::finalize() {
         for (int i = 0; i < na; ++i) perm[i] = i;
     }
     track_cols.assign(m, {});
-    for (int o = 0; o < nobs(); ++o)
+    for (int o = 0; o < nobs(); ++o) {
+        if (obs_track[o] < 0 || obs_track[o] >= m) continue;  // CO-14: unchecked track id
         for (int k = obs_off[o]; k < obs_off[o + 1]; ++k) track_cols[obs_track[o]].push_back(obs_cols[k]);
+    }
     for (auto& tc : track_cols) {
         std::sort(tc.begin(), tc.end());
         tc.erase(std::unique(tc.begin(), tc.end()), tc.end());
@@ -55,6 +57,7 @@ void Structure::finalize() {
     obs_local.resize(obs_cols.size());
     obs_ip.resize(obs_cols.size());
     for (int o = 0; o < nobs(); ++o) {
+        if (obs_track[o] < 0 || obs_track[o] >= m) continue;  // CO-14: unchecked track id
         const auto& tc = track_cols[obs_track[o]];
         for (int k = obs_off[o]; k < obs_off[o + 1]; ++k) {
             obs_local[k] = static_cast<int>(std::lower_bound(tc.begin(), tc.end(), obs_cols[k]) - tc.begin());
@@ -64,12 +67,18 @@ void Structure::finalize() {
     ext_ip.resize(ext_cols.size());
     for (size_t k = 0; k < ext_cols.size(); ++k) ext_ip[k] = perm[ext_cols[k]];
     track_obs_off.assign(m + 1, 0);
-    for (int o = 0; o < nobs(); ++o) ++track_obs_off[obs_track[o] + 1];
+    for (int o = 0; o < nobs(); ++o) {
+        if (obs_track[o] < 0 || obs_track[o] >= m) continue;  // CO-14
+        ++track_obs_off[obs_track[o] + 1];
+    }
     for (int t = 0; t < m; ++t) track_obs_off[t + 1] += track_obs_off[t];
-    track_obs.resize(nobs());
+    track_obs.resize(track_obs_off[m]);
     {
         std::vector<int> fill(track_obs_off.begin(), track_obs_off.end() - 1);
-        for (int o = 0; o < nobs(); ++o) track_obs[fill[obs_track[o]]++] = o;
+        for (int o = 0; o < nobs(); ++o) {
+            if (obs_track[o] < 0 || obs_track[o] >= m) continue;  // CO-14
+            track_obs[fill[obs_track[o]]++] = o;
+        }
     }
     ProfileBuilder pb(na);
     std::vector<int> g;
@@ -665,6 +674,11 @@ bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int
 Info levenberg_marquardt(Problem& p, std::vector<double>* x, double huber_px, int max_iter,
                          const std::atomic<bool>* cancel, double rtol) {
     const Structure& s = p.structure();
+    Info early;
+    if (!x || x->size() != s.nx()) {  // CO-14: x/dx sized against s.nx() below
+        early.cancelled = true;
+        return early;
+    }
     g_prof = Prof{};
     const double t_lm = now_ms();
     Info info;

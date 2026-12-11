@@ -51,26 +51,59 @@ class Plane:
 
 
 def read_ply(path) -> tuple[np.ndarray, np.ndarray | None]:
-    """Binary little-endian PLY as written by holoscan-core (float32 x y z; optional uchar/int32 triangle lists)."""
+    """Binary little-endian PLY as written by holoscan-core (float32 x y z, optional RGB; optional uchar/int32 faces)."""
+    types = {"float": "<f4", "uchar": "u1", "uint8": "u1", "int": "<i4", "uint": "<u4", "double": "<f8"}
     with open(path, "rb") as f:
         nv = nf = 0
+        fmt_ok = False
+        cur = None
+        vprops: list[tuple[str, str]] = []
         while True:
             line = f.readline()
             if not line:
                 raise ValueError(f"{path}: no end_header")
-            s = line.decode("ascii").strip()
-            if s.startswith("format") and "binary_little_endian" not in s:
-                raise ValueError(f"{path}: only binary_little_endian PLY is supported")
-            if s.startswith("element vertex"):
-                nv = int(s.split()[-1])
-            elif s.startswith("element face"):
-                nf = int(s.split()[-1])
+            s = line.decode("ascii", errors="replace").strip()
+            t = s.split()
+            if t[:1] == ["format"]:
+                if "binary_little_endian" not in s:
+                    raise ValueError(f"{path}: only binary_little_endian PLY is supported")
+                fmt_ok = True
+            elif t[:2] == ["element", "vertex"]:
+                try:
+                    nv = int(t[-1])
+                except (IndexError, ValueError) as e:
+                    raise ValueError(f"{path}: malformed element line {s!r}") from e
+                if nv < 0:
+                    raise ValueError(f"{path}: negative vertex count {nv}")
+                cur = "v"
+            elif t[:2] == ["element", "face"]:
+                try:
+                    nf = int(t[-1])
+                except (IndexError, ValueError) as e:
+                    raise ValueError(f"{path}: malformed element line {s!r}") from e
+                if nf < 0:
+                    raise ValueError(f"{path}: negative face count {nf}")
+                cur = "f"
+            elif t[:1] == ["element"]:
+                cur = t[1] if len(t) >= 2 else None
+            elif t[:1] == ["property"] and cur == "v" and len(t) >= 3 and t[1] in types:
+                vprops.append((t[2], types[t[1]]))
             elif s == "end_header":
                 break
-        V = np.frombuffer(f.read(12 * nv), "<f4").reshape(nv, 3).astype(np.float64)
+        if not fmt_ok:
+            raise ValueError(f"{path}: only binary_little_endian PLY is supported")
+        dt = np.dtype(vprops) if vprops and {"x", "y", "z"} <= {p[0] for p in vprops} else np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4")])
+        raw = f.read(dt.itemsize * nv)
+        if len(raw) < dt.itemsize * nv:
+            raise ValueError(f"{path}: truncated PLY body ({len(raw)} bytes for {nv} vertices)")
+        v = np.frombuffer(raw, dt, nv)
+        V = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
         F = None
         if nf:
-            rec = np.frombuffer(f.read(13 * nf), dtype=[("n", "u1"), ("i", "<i4", (3,))])
+            frec = f.read(13 * nf)
+            if len(frec) < 13 * nf:
+                raise ValueError(f"{path}: truncated PLY body ({len(frec)} bytes for {nf} faces)")
+            rec = np.frombuffer(frec, dtype=[("n", "u1"), ("i", "<i4", (3,))])
             if not np.all(rec["n"] == 3):
                 raise ValueError(f"{path}: only triangle faces are supported")
             F = rec["i"].astype(np.int64)
@@ -94,14 +127,16 @@ def compact(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def focus_point(p_wc: np.ndarray, R_wc: np.ndarray) -> np.ndarray:
-    """Least-squares point closest to every optical axis (camera centre p, direction R[:, 2]): where the user aimed."""
+    """Least-squares point closest to every optical axis (camera centre p, direction R[:, 2]): where the user aimed.
+
+    lstsq, not solve: parallel optical axes make A singular, and the least-squares point is still defined."""
     A = np.zeros((3, 3))
     b = np.zeros(3)
     for c, a in zip(np.asarray(p_wc, float), np.asarray(R_wc, float)[:, :, 2]):
         M = np.eye(3) - np.outer(a, a)
         A += M
         b += M @ c
-    return np.linalg.solve(A, b)
+    return np.linalg.lstsq(A, b, rcond=None)[0]
 
 
 def fit_plane_lsq(P: np.ndarray) -> tuple[np.ndarray, float]:
@@ -177,6 +212,8 @@ def gravity_plane(P: np.ndarray, focus: np.ndarray | None = None, toward: np.nda
     3. Gravity-constrained RANSAC on the points within 3 x ``thresh`` of that layer (normal within
        ``max_tilt_deg`` of +z: a tilted support or a gravity error of a few degrees), then least squares."""
     P = np.asarray(P, float)
+    if len(P) < 3:
+        raise ValueError(f"gravity_plane needs at least 3 points, got {len(P)}")
     sel = np.ones(len(P), bool)
     info: dict = {}
     if focus is not None:

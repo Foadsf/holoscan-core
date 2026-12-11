@@ -671,6 +671,21 @@ html.demo #toast-container{top:34px}
   }
   function setText(el, t) { if (el && el.textContent !== t) { el.textContent = t; } }
   function num(v) { return (typeof v === "number" && isFinite(v)) ? v : null; }
+  // Scale-source labels (core recon.hpp: "imu" | "stereo_ba" | "stereo" | "marker"): one map for both the
+  // metrics panel and the Scans list, so a new source cannot silently render as IMU again (#28). Unknown
+  // values fall back to the raw value instead of a wrong label; a missing value keeps the old IMU default.
+  var SCALE_SOURCE = {
+    marker: { long: "printed marker", short: "marker scale" },
+    stereo_ba: { long: "wide + tele stereo", short: "stereo scale" },
+    stereo: { long: "wide + tele stereo", short: "stereo scale" },
+    imu: { long: "IMU", short: "IMU scale" }
+  };
+  function scaleSourceLabel(v, shortForm) {
+    if (v === undefined || v === null || v === "") return shortForm ? "IMU scale" : "IMU";
+    var e = Object.prototype.hasOwnProperty.call(SCALE_SOURCE, v) ? SCALE_SOURCE[v] : null;
+    if (e) return shortForm ? e.short : e.long;
+    return String(v);
+  }
   function fmt(v, d, unit) { var n = num(v); return n === null ? "n/a" : n.toFixed(d) + (unit || ""); }
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
   function def(v) { return v !== undefined && v !== null; }
@@ -1343,7 +1358,7 @@ html.demo #toast-container{top:34px}
       var sc = num(m.scale) !== null ? m.scale.toFixed(4) + (num(m.scale_sigma) !== null ? " +/- " + m.scale_sigma.toFixed(4) : "") : "n/a";
       h += '<div class="kv">' + cell("Frames", m.frames, "", 0) + cell("Tracks", m.n_tracks, "", 0) + cell("Reproj RMS", m.reproj_rms_px, " px", 3) + cell("Inlier ratio", m.inlier_ratio, "", 3) +
         '<div class="cell"><div class="l">Scale</div><div class="v mono' + (sc === "n/a" ? " na" : "") + '">' + sc + "</div></div>" +
-        '<div class="cell"><div class="l">Scale from</div><div class="v mono">' + (m.scale_source === "marker" ? "printed marker" : "IMU") +
+        '<div class="cell"><div class="l">Scale from</div><div class="v mono">' + esc(scaleSourceLabel(m.scale_source, false)) +
         (num(m.imu_scale_error_pct) !== null ? " (IMU " + (m.imu_scale_error_pct > 0 ? "+" : "") + m.imu_scale_error_pct.toFixed(1) + " %)" : "") + "</div></div>" + cell("t_d", m.t_d_ms, " ms", 2) + cell("Path length", m.path_length_m, " m", 3) +
         cell("Vertices", m.vertices, "", 0) + cell("Faces", m.faces, "", 0) +
         '<div class="cell"><div class="l">Bounding box</div><div class="v mono' + (Array.isArray(m.bbox_m) ? "" : " na") + '">' + (Array.isArray(m.bbox_m) ? m.bbox_m.map(function (x) { return (x * 1000).toFixed(1); }).join(" x ") + " mm" : "n/a") + "</div></div>" + cell("Run time", m.seconds, " s", 1) + "</div>";
@@ -1523,7 +1538,7 @@ html.demo #toast-container{top:34px}
   }
   function scanLabel(e) {
     var rc = e.recon || {}, st = SCAN_STATE[rc.state] || SCAN_STATE.none, lbl = st[1];
-    if (rc.state === "done") { lbl = "3D model · " + (rc.scale_source === "marker" ? "marker scale" : "IMU scale"); }
+    if (rc.state === "done") { lbl = "3D model · " + scaleSourceLabel(rc.scale_source, true); }
     else if (rc.state === "failed") { lbl = rc.status === "cancelled" ? "Cancelled" : (rc.status === "interrupted" ? "Unfinished" : "Failed"); }
     else if (rc.state === "queued" && num(rc.ahead) > 0) { lbl += " (" + rc.ahead + " ahead)"; }
     return badge(st[0], lbl);

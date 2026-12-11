@@ -5,6 +5,31 @@ foreach(t test_capture test_sensing test_sweep test_dense_fill test_tsdf test_in
   add_test(NAME ${t} COMMAND ${t} ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 
+# Bug-hunt regressions (CO-1..CO-22, AN-4b), except CO-4. Links the static
+# library only: linking both it and the shared library would duplicate the
+# same translation units and trip ASan's ODR check.
+add_executable(test_bughunt test_bughunt.cpp)
+target_link_libraries(test_bughunt PRIVATE holoscan_core_static)
+add_test(NAME test_bughunt COMMAND test_bughunt ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(test_bughunt PROPERTIES TIMEOUT 300)
+
+# CO-4: the C API null-argument checks. Links the shared C API library only,
+# so the real hsc_* entry points are exercised.
+if(TARGET holoscan_core)
+  add_executable(test_bughunt_capi test_bughunt_capi.cpp)
+  target_link_libraries(test_bughunt_capi PRIVATE holoscan_core)
+  # The shared C API target does not export the include dir (it links the
+  # static library privately), so add it explicitly for this test.
+  target_include_directories(test_bughunt_capi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+  if(WIN32)
+    add_custom_command(TARGET test_bughunt_capi POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              $<TARGET_FILE:holoscan_core> $<TARGET_FILE_DIR:test_bughunt_capi>)
+  endif()
+  add_test(NAME test_bughunt_capi COMMAND test_bughunt_capi ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(test_bughunt_capi PROPERTIES TIMEOUT 60)
+endif()
+
 # stl_from_ply <mesh.ply> <out.stl>: the core's write_stl on a PLY mesh, for python/tests/test_stl_export.py
 # (C++ and Python writers must give the same bytes).
 add_executable(stl_from_ply stl_from_ply.cpp)

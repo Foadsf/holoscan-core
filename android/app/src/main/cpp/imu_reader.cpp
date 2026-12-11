@@ -60,7 +60,7 @@ GyroTap& gyro_tap() {
 
 namespace {
 
-constexpr int kTypeAccelerometer = 1, kTypeGyroscope = 4, kTypeGyroUncal = 16, kTypeAccelUncal = 35;
+constexpr int kTypeAccelerometer = 1, kTypeGyroscope = 4, kTypeMagneticField = 2, kTypeGyroUncal = 16, kTypeAccelUncal = 35;
 constexpr int kExtraTypes[] = {4, 35, 1, 16, 14, 2, 6, 15, 11};  // recorded when present and not the primary pick
 constexpr int kFallbackRateUs = 5000;  // 200 Hz when the sensor reports no minimum delay
 
@@ -124,7 +124,7 @@ std::string ImuReader::describe() const {
     char buf[256];
     std::snprintf(buf, sizeof buf,
                   "{\"gyro_type\":%d,\"accel_type\":%d,\"gyro_period_us\":%d,\"accel_period_us\":%d,\"queue\":%s,\"extras\":[",
-                  gyro_type_, accel_type_, gyro_rate_us_, accel_rate_us_, failed_ ? "false" : "true");
+                  gyro_type_, accel_type_, gyro_rate_us_, accel_rate_us_, (ready_ && !failed_) ? "true" : "false");
     std::string out = buf;
     for (int i = 0; i < n_extras_; ++i) {
         std::snprintf(buf, sizeof buf, "%s[%d,%d]", i ? "," : "", extras_[i].type, extras_[i].rate_us);
@@ -169,7 +169,12 @@ void ImuReader::loop() {
                 holoscan_core::SensorEventV1 e;
                 e.t_ns = ev[i].timestamp;
                 e.type = ev[i].type;
-                e.accuracy = ev[i].acceleration.status;
+                // #22: ev[i].acceleration.status is only a status for the calibrated vector sensors.
+                // In the ASensorEvent union it overlays x_bias for uncalibrated sensors (16/35/14) and
+                // the quaternion w for rotation vectors (11/15), so reading it there records the low
+                // byte of a float as a bogus accuracy. Emit 0 for those types.
+                e.accuracy = (e.type == kTypeAccelerometer || e.type == kTypeGyroscope
+                        || e.type == kTypeMagneticField) ? ev[i].acceleration.status : 0;
                 std::memcpy(e.v, ev[i].data, sizeof e.v);
                 if (e.type == gyro_type_) {  // the tap follows the primary gyro only (extras would double-count)
                     // uncalibrated gyro: data[0..2] rate, data[3..5] the driver's drift estimate

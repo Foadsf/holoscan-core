@@ -138,34 +138,46 @@ def six_face_fit(means: np.ndarray, g: float) -> SixFace:
 
 def calibrate(path: str, g: float = G_DEFAULT) -> dict:
     cap = load_capture(path)
-    S = {int(k): np.asarray(v, float) for k, v in cap.sensors.items()}
+    S = {int(k): np.asarray(v, dtype=np.float64) for k, v in cap.sensors.items()}
+    T = {int(k): cap.sensor_times(int(k)) for k in S}
     out: dict = {"capture": path, "g": g, "streams": {}}
     for typ, a in sorted(S.items()):
         if len(a) < 10:
             continue
-        rate = 1e9 / float(np.median(np.diff(a[:, 0])))
-        out["streams"][typ] = {"n": int(len(a)), "rate_hz": rate, "span_s": float((a[-1, 0] - a[0, 0]) / 1e9)}
+        t = T[typ]
+        dt = float(np.median(np.diff(t)))
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError(f"stream {typ}: sensor timestamps are not strictly increasing "
+                             f"(median interval {dt} ns)")
+        rate = 1e9 / dt
+        out["streams"][typ] = {"n": int(len(a)), "rate_hz": rate, "span_s": float((t[-1] - t[0]) / 1e9)}
     acc_t = next((t for t in (35, 1) if t in S), None)
     gyr_t = next((t for t in (16, 4) if t in S), None)
     allan = {}
     for typ, unit in ((gyr_t, "rad/s"), (acc_t, "m/s^2")):
-        if typ is None:
+        if typ is None or len(S[typ]) < 10:
             continue
         a = S[typ]
-        rate = 1e9 / float(np.median(np.diff(a[:, 0])))
+        t = T[typ]
+        dt = float(np.median(np.diff(t)))
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError(f"stream {typ}: sensor timestamps are not strictly increasing "
+                             f"(median interval {dt} ns)")
+        rate = 1e9 / dt
         allan[typ] = {"unit": unit, "axes": [asdict(allan_axis(a[:, 2 + i], rate)) for i in range(3)]}
     out["allan"] = allan
-    if acc_t is not None:
+    if acc_t is not None and len(S[acc_t]) > 0:
         a = S[acc_t]
+        ta = T[acc_t]
         acc = a[:, 2:5]
         gt, gy = None, None  # bias-corrected gyro for the stillness test
         if 4 in S:
-            gt, gy = S[4][:, 0], S[4][:, 2:5]
+            gt, gy = T[4], S[4][:, 2:5]
         elif 16 in S:
-            gt, gy = S[16][:, 0], S[16][:, 2:5] - S[16][:, 5:8]
-        segs = static_segments(a[:, 0], acc, gt, gy)
+            gt, gy = T[16], S[16][:, 2:5] - S[16][:, 5:8]
+        segs = static_segments(ta, acc, gt, gy)
         means = np.array([acc[i0:i1].mean(0) for i0, i1 in segs]) if segs else np.zeros((0, 3))
-        out["static_poses"] = [{"t0_s": float((a[i0, 0] - a[0, 0]) / 1e9), "t1_s": float((a[i1 - 1, 0] - a[0, 0]) / 1e9),
+        out["static_poses"] = [{"t0_s": float((ta[i0] - ta[0]) / 1e9), "t1_s": float((ta[i1 - 1] - ta[0]) / 1e9),
                                 "mean": m.tolist(), "norm": float(np.linalg.norm(m))} for (i0, i1), m in zip(segs, means)]
         if len(means) >= 1:
             out["norm_over_g"] = float(np.mean(np.linalg.norm(means, axis=1)) / g)

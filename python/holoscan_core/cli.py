@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -19,7 +20,7 @@ def cmd_inspect(a) -> int:
         cams[f.camera_id] = cams.get(f.camera_id, 0) + 1
     out = {"library": cap.library, "data_crc_ok": cap.data_crc_ok, "summary_crc_ok": cap.summary_crc_ok,
            "frames": cams, "sensors": {str(k): int(len(v)) for k, v in cap.sensors.items()},
-           "device": cap.device.get("device", {}), "stats": cap.stats, "metadata": cap.metadata}
+           "device": cap.device, "stats": cap.stats, "metadata": cap.metadata}
     if cap.frames:
         h = cap.frames[0].header
         ts = [f.header.t_sensor_ns for f in cap.frames]
@@ -44,7 +45,12 @@ def cmd_evaluate(a) -> int:
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
     print(text)
-    return 0 if r["gate"]["pass"] else (3 if r["gate"]["inconclusive"] else 1)
+    g = r["gate"]
+    if g["pass"]:
+        return 0
+    if any(c.get("pass") is False for c in g["checks"].values()):
+        return 1
+    return 3 if g["inconclusive"] else 1
 
 
 def cmd_twin_e2e(a) -> int:
@@ -88,9 +94,16 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (FileNotFoundError, ValueError) as e:
+    except (FileNotFoundError, ValueError, struct.error) as e:
         print(f"holoscan_core: error: {e}", file=sys.stderr)
         return 2
+    except Exception as e:
+        # Keep cv2 / numpy imports lazy so --help/--version/inspect stay fast; still map OpenCV / LinAlgError /
+        # NativeUnavailable cleanly to input/environment error exit code 2.
+        if (type(e).__module__.startswith("cv2") or type(e).__name__ in ("LinAlgError", "NativeUnavailable")):
+            print(f"holoscan_core: error: {e}", file=sys.stderr)
+            return 2
+        raise
 
 
 if __name__ == "__main__":

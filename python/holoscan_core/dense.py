@@ -171,17 +171,27 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
     the multi-view filter (visibility: agreement within max(1 %, inv_tol_labels sweep labels) and free space over +-3
     keyframes; else agreement within 1 % over +-2), the speckle filter (regions < speckle_px, 0: w*h/10000, < 0: off),
     TSDF fusion with free-space carving (carve_weight, 0: off) and marching tetrahedra."""
-    if not native.available():
-        raise native.NativeUnavailable("dense stage needs the holoscan_core core library (set HOLOSCAN_CORE_LIB)")
     meds = [depth_range(pr, i)[1] for i in range(len(pr.p_wc))]
     depth_med = float(np.median(meds))
+    # Validate before any native call: a non-positive median depth (all sparse points behind the cameras) makes
+    # every baseline comparison false, and an empty keyframe set crashes the speckle block on depths[refs[0]].
+    if not np.isfinite(depth_med) or depth_med <= 0:
+        raise ValueError(f"dense: median sparse depth {depth_med} is not finite and positive "
+                         "(no points in front of the cameras?)")
     refs, sources = select_keyframes(pr, depth_med, policy=sources_policy)
+    if not refs:
+        raise ValueError("dense: no keyframes (no frame reaches the baseline criterion: stationary scan or no "
+                         "points in front of the cameras)")
+    if not native.available():
+        raise native.NativeUnavailable("dense stage needs the holoscan_core core library (set HOLOSCAN_CORE_LIB)")
     log(f"dense: {len(refs)} keyframes, median depth {depth_med:.3f} m")
     views, depths, lv = {}, {}, {}
     by_level = np.zeros(4, np.int64)
     label = {}  # one sweep label in inverse depth (1/m) per keyframe
     for r in refs:
         lo, _, hi = depth_range(pr, r)
+        if not (np.isfinite(lo) and np.isfinite(hi) and lo < hi):
+            raise ValueError(f"dense: keyframe {r} has no usable depth range [{lo}, {hi}]")
         label[r] = (1.0 / lo - 1.0 / hi) / max(num_depths - 1, 1)
         views[r] = _view(pr, cap, r)
         srcs = [_view(pr, cap, k) for k in sources[r]]
@@ -239,6 +249,7 @@ def reconstruct(cap, pr, out: Path, voxel: float | None = None, num_depths: int 
         f"voxel {vox * 1e3:.1f} mm")
     return {"keyframes": refs, "voxel_m": vox, "n_points": int(len(points)), "mesh_vertices": int(len(V)),
             "mesh_faces": int(len(F)), "consistent_depths": int(kept_total), "median_depth_m": depth_med,
+            "bbox_m": [float(v) for v in (V.max(0) - V.min(0))],
             "mesh_glb": glb, "mesh_stl": True, "keyframe_blur_px": _blur_summary(pr, refs), "depth_levels": levels,
             "swept_depths_by_level": [int(v) for v in by_level],
             "multiview_filter": "visibility" if visibility else "consistency", "removed_free_space": int(removed_fs),

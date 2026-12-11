@@ -77,6 +77,21 @@ class McapWriter:
         return cid
 
     def write_message(self, channel_id: int, log_time: int, publish_time: int, data: bytes) -> None:
+        if channel_id not in self.counts:
+            raise ValueError(f"unknown channel id {channel_id} (use add_channel first)")
+        import operator
+        times = []
+        for name, t in (("log_time", log_time), ("publish_time", publish_time)):
+            if isinstance(t, bool):
+                raise ValueError(f"{name} {t!r} is outside the int64 ns range")
+            try:
+                ti = operator.index(t)
+            except TypeError as e:
+                raise ValueError(f"{name} {t!r} is outside the int64 ns range") from e
+            if ti < 0 or ti >= 2 ** 63:
+                raise ValueError(f"{name} {t!r} is outside the int64 ns range")
+            times.append(ti)
+        log_time, publish_time = times
         seq = self.seq.get(channel_id, 0)
         self.seq[channel_id] = seq + 1
         self._record(OP_MESSAGE, struct.pack("<HIQQ", channel_id, seq, log_time, publish_time) + data, True)
@@ -169,18 +184,34 @@ class McapError(ValueError):
     pass
 
 
+def _need(b: bytes, o: int, n: int, what: str) -> None:
+    if o < 0 or n < 0 or o + n > len(b):
+        raise McapError(f"{what}: read at {o}+{n} past end of {len(b)}-byte buffer")
+
+
 def _rd_str(b: bytes, o: int) -> tuple[str, int]:
+    _need(b, o, 4, "string length")
     (n,) = struct.unpack_from("<I", b, o)
-    return b[o + 4:o + 4 + n].decode(), o + 4 + n
+    _need(b, o + 4, n, "string bytes")
+    try:
+        return b[o + 4:o + 4 + n].decode(), o + 4 + n
+    except UnicodeDecodeError as e:
+        raise McapError(f"string bytes are not valid UTF-8: {e}") from e
 
 
 def _rd_map(b: bytes, o: int) -> tuple[dict[str, str], int]:
+    _need(b, o, 4, "map length")
     (n,) = struct.unpack_from("<I", b, o)
-    end, o, m = o + 4 + n, o + 4, {}
+    end = o + 4 + n
+    _need(b, o + 4, n, "map bytes")
+    o += 4
+    m = {}
     while o < end:
         k, o = _rd_str(b, o)
         v, o = _rd_str(b, o)
         m[k] = v
+    if o != end:
+        raise McapError("map entries overrun the map length")
     return m, end
 
 
@@ -195,38 +226,51 @@ def read_mcap(path: str | Path, messages: bool = True) -> McapFile:
         raise McapError("missing footer")
     summary_start, summary_offset_start, summary_crc = struct.unpack_from("<QQI", b, foot + 9)
     if summary_start:
+        if summary_start > foot:
+            raise McapError(f"summary_start {summary_start} past footer {foot}")
         out.summary_crc_ok = summary_crc == 0 or zlib.crc32(b[summary_start:foot + 25]) == summary_crc
     o = 8
     while o < foot:
+        if o + 9 > foot:
+            raise McapError(f"truncated record header at {o}")
         op, ln = struct.unpack_from("<BQ", b, o)
-        body = b[o + 9:o + 9 + ln]
-        if len(body) != ln:
+        if ln > foot - o - 9:
             raise McapError(f"truncated record at {o}")
+        body = b[o + 9:o + 9 + ln]
         if op == OP_HEADER:
             out.profile, p = _rd_str(body, 0)
             out.library, _ = _rd_str(body, p)
         elif op == OP_SCHEMA:
+            _need(body, 0, 2, "schema id")
             (sid,) = struct.unpack_from("<H", body, 0)
             name, p = _rd_str(body, 2)
             enc, p = _rd_str(body, p)
+            _need(body, p, 4, "schema data length")
             (n,) = struct.unpack_from("<I", body, p)
+            _need(body, p + 4, n, "schema data")
             out.schemas[sid] = (name, enc, body[p + 4:p + 4 + n])
         elif op == OP_CHANNEL:
+            _need(body, 0, 4, "channel ids")
             cid, sid = struct.unpack_from("<HH", body, 0)
             topic, p = _rd_str(body, 4)
             enc, p = _rd_str(body, p)
             meta, _ = _rd_map(body, p)
             out.channels[cid] = (sid, topic, enc, meta)
         elif op == OP_MESSAGE and messages:
+            _need(body, 0, 22, "message header")
             cid, seq, lt, pt = struct.unpack_from("<HIQQ", body, 0)
             out.messages.append(Message(cid, seq, lt, pt, body[22:]))
         elif op == OP_CHUNK:
             raise McapError("chunked MCAP files are not supported by this reader; use the mcap package")
         elif op == OP_ATTACHMENT:
+            _need(body, 0, 16, "attachment header")
             _lt, _ct = struct.unpack_from("<QQ", body, 0)
             name, p = _rd_str(body, 16)
             _mt, p = _rd_str(body, p)
+            _need(body, p, 8, "attachment data length")
             (n,) = struct.unpack_from("<Q", body, p)
+            _need(body, p + 8, n, "attachment data")
+            _need(body, p + 8 + n, 4, "attachment CRC")
             data = body[p + 8:p + 8 + n]
             (crc,) = struct.unpack_from("<I", body, p + 8 + n)
             if crc and zlib.crc32(body[:p + 8 + n]) != crc:
@@ -236,9 +280,11 @@ def read_mcap(path: str | Path, messages: bool = True) -> McapFile:
             name, p = _rd_str(body, 0)
             out.metadata[name], _ = _rd_map(body, p)
         elif op == OP_DATA_END:
+            _need(body, 0, 4, "data-end CRC")
             (dcrc,) = struct.unpack_from("<I", body, 0)
             out.data_crc_ok = dcrc == 0 or zlib.crc32(b[:o]) == dcrc
         elif op == OP_STATISTICS:
+            _need(body, 0, struct.calcsize("<QHIIIIQQ"), "statistics")
             v = struct.unpack_from("<QHIIIIQQ", body, 0)
             out.statistics = dict(zip(("message_count", "schema_count", "channel_count", "attachment_count",
                                        "metadata_count", "chunk_count", "message_start_time",

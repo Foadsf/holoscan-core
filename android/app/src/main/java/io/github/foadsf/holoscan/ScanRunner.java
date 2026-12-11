@@ -139,9 +139,12 @@ final class ScanRunner {
                 JSONObject o = new JSONObject();
                 Report.put(o, "id", id);
                 out.put(o);
-                CameraCapture c = new CameraCapture(cm, id, p.width, p.height, p.fps);
-                c.recordTimestamps(4096);
+                CameraCapture c = null;
                 try {
+                    // The constructor reads the camera's characteristics, which can throw for a bad id as
+                    // well as open() can: report it per camera instead of aborting the whole probe (AN-11).
+                    c = new CameraCapture(cm, id, p.width, p.height, p.fps);
+                    c.recordTimestamps(4096);
                     c.open();
                     cams.add(c);
                     Report.put(o, "opened", true);
@@ -149,7 +152,7 @@ final class ScanRunner {
                 } catch (Exception e) {
                     Report.put(o, "opened", false);
                     Report.put(o, "error", e.toString());
-                    c.close();
+                    if (c != null) c.close();
                 }
             }
             long t0 = System.nanoTime();
@@ -229,7 +232,9 @@ final class ScanRunner {
             return;
         }
         try {
-            Report.put(report, "imu", new JSONObject(NativeCapture.startImu(ctx.getPackageName())));
+            JSONObject imu = new JSONObject(NativeCapture.startImu(ctx.getPackageName()));
+            Report.put(report, "imu", imu);
+            if (!checkImu(report, imu)) return;
             phase = "logging IMU";
             long t0 = System.nanoTime();
             recordStartNs = t0;
@@ -292,12 +297,17 @@ final class ScanRunner {
                 configure(cam, p, interleave);
                 cam.open();
             }
-            live = cam;
             Report.put(mode, "camera_id", id);
             Report.put(mode, "reason", why[0]);
             Report.put(report, "camera_configure", cam.configureLog());
             phase = "converging AE/AF/AWB";
             cam.convergeAndLock();
+            // Publish the live camera under torchLock (AN-3): setTorch from the UI cannot race the initial
+            // torchWanted handoff or leave the torch stuck in the wrong state.
+            synchronized (torchLock) {
+                if (torchWanted != cam.torchOn()) cam.setTorch(torchWanted);
+                live = cam;
+            }
             // what the stream is, whatever was asked for: frames carrying the wide | tele pair header are stereo
             FramePairer fp0 = cam.pairer();
             Report.put(mode, "mode", fp0.stereoStream() ? "stereo" : "mono");
@@ -317,7 +327,9 @@ final class ScanRunner {
                 Report.error(report, "cannot create " + mcap);
                 return;
             }
-            Report.put(report, "imu", new JSONObject(NativeCapture.startImu(ctx.getPackageName())));
+            JSONObject imu = new JSONObject(NativeCapture.startImu(ctx.getPackageName()));
+            Report.put(report, "imu", imu);
+            checkImu(report, imu);
             phase = "hold still";
             Report.put(report, "steady", steadyGate());
             phase = "recording";
@@ -414,7 +426,15 @@ final class ScanRunner {
             why[0] = "no camera " + sid + " for the wide | tele stream";
             return null;
         }
-        CameraCapture c = new CameraCapture(cm, sid, w, h, p.fps);
+        CameraCapture c;
+        try {
+            // The constructor reads the stereo camera's characteristics: a throw here is a failed stereo
+            // attempt, not a failed scan, and must fall back to mono (AN-11).
+            c = new CameraCapture(cm, sid, w, h, p.fps);
+        } catch (Exception e) {
+            why[0] = "camera " + sid + " did not open: " + e.getMessage();
+            return null;
+        }
         configure(c, p, false);
         long t0 = System.nanoTime();
         try {
@@ -542,10 +562,15 @@ final class ScanRunner {
         paused = false;
     }
 
+    private final Object torchLock = new Object();
+
     /** Torch for this scan; applied at once if the camera is already open. False without a flash unit. */
     boolean setTorch(boolean on) {
-        torchWanted = on;
-        CameraCapture c = live;
+        CameraCapture c;
+        synchronized (torchLock) {
+            torchWanted = on;
+            c = live;
+        }
         return c == null || c.setTorch(on);
     }
 
@@ -607,6 +632,28 @@ final class ScanRunner {
         if (Build.VERSION.SDK_INT < 29) return JSONObject.NULL;
         android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         return pm == null ? JSONObject.NULL : (Object) pm.getCurrentThermalStatus();
+    }
+
+    /**
+     * A capture without IMU is unrecoverable at reconstruction (no gyro for poses or scale), so a failed sensor
+     * queue or a missing gyro must not stay buried inside the "imu" blob (AN-10): it is a report error, loud
+     * in report.errors and the status, before any frame is recorded.
+     */
+    static boolean checkImu(JSONObject report, JSONObject imu) {
+        if (imu.has("error") || !imu.optBoolean("queue", true)) {
+            Report.error(report, "IMU sensor queue failed (" + imu.optString("error", "no sensor queue")
+                    + "): the capture has no gyro/accel and cannot be reconstructed metrically");
+            return false;
+        } else if (imu.optInt("gyro_type", 0) == 0) {
+            Report.error(report, "no gyroscope on this device (gyro_type 0): the capture has no gyro and "
+                    + "cannot be reconstructed metrically");
+            return false;
+        } else if (imu.optInt("accel_type", 0) == 0) {
+            Report.error(report, "no accelerometer on this device (accel_type 0): the capture has no accel "
+                    + "and cannot be reconstructed metrically");
+            return false;
+        }
+        return true;
     }
 
     private void finish(JSONObject report, CameraCapture cam, ScanParams p) throws org.json.JSONException {

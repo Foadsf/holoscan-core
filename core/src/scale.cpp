@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "checked.hpp"
 #include "rs_problem.hpp"
 
 namespace holoscan_core {
@@ -61,7 +62,9 @@ std::vector<double> ev_solve(const std::vector<V3>& P, const std::vector<Preint>
     const double s3 = std::sqrt(3.0);
     for (int i = 0; i + 1 < n; ++i) {
         const Preint& p = pre[i];
-        const double dt = p.dt, sp = sig_acc * std::pow(dt, 1.5) / s3, sv = sig_acc * std::sqrt(dt);
+        const double dt = p.dt;
+        if (!(dt > 0) || !std::isfinite(dt)) continue;  // CO-11: non-positive dt -> NaN/inf rows
+        const double sp = sig_acc * std::pow(dt, 1.5) / s3, sv = sig_acc * std::sqrt(dt);
         for (int c = 0; c < 3; ++c) {
             const int cols[8] = {0, iv + 3 * i + c, ig + c, ib, ib + 1, ib + 2};
             const double vals[8] = {(P[i + 1][c] - P[i][c]) / sp, -dt / sp, -0.5 * dt * dt / sp, p.A[3 * c] / sp,
@@ -132,7 +135,9 @@ struct Bilinear {
         }
         for (int k = 0; k + 1 < n; ++k) {
             const Preint& p = pre[k];
-            const double dt = p.dt, sp = sig_acc * std::pow(dt, 1.5) / s3, sv = sig_acc * std::sqrt(dt);
+            const double dt = p.dt;
+            if (!(dt > 0) || !std::isfinite(dt)) continue;  // CO-11
+            const double sp = sig_acc * std::pow(dt, 1.5) / s3, sv = sig_acc * std::sqrt(dt);
             const V3 dq = q(k + 1) - q(k);
             const V3 rp = s * dq - dt * vv(k) - (0.5 * dt * dt) * g - p.alpha + p.A * ba;
             const V3 rv = vv(k + 1) - vv(k) - dt * g - p.beta + p.B * ba;
@@ -188,6 +193,11 @@ ScaleResult estimate_scale(const std::vector<V3>& P, const std::vector<int64_t>&
     }
     const double sig_acc0 = 0.05;
     const int n = static_cast<int>(P.size());
+    if (n < 2 || static_cast<int>(anchor_ns.size()) != n) return ScaleResult{};  // CO-11: n == 0 -> pre(-1) huge alloc
+    // CO-11: anchors must be strictly increasing, else preintegrate intervals have dt <= 0 and scale solve is NaN.
+    for (int i = 1; i < n; ++i)
+        if (anchor_ns[i] <= anchor_ns[i - 1]) return ScaleResult{};
+    if (cov_p && static_cast<int>(cov_p->size()) != n) return ScaleResult{};
     std::vector<Preint> pre(n - 1);
     for (int i = 0; i + 1 < n; ++i) pre[i] = preintegrate(g, t_acc, acc, anchor_ns[i], anchor_ns[i + 1], b_g);
     const std::vector<double> y = ev_solve(P, pre, sig_acc0, sigma_ba);
@@ -301,17 +311,26 @@ IntraFrameMotion::IntraFrameMotion(double s_, const std::vector<V3>& v_, const V
                                    const std::vector<V3>& acc, const V3& b_g, double t_d)
     : s(s_), v(v_), tm_(&tm), g_(&g) {
     const std::vector<double> an = tm.anchors(g, t_d);
+    // CO-11: empty anchors -> an[0]/an.back() UB; non-monotonic anchors -> hi < lo
+    // and the negative span wraps to a ~2^64 allocation. Leave the object invalid.
+    if (an.empty()) return;
+    for (size_t i = 0; i < an.size(); ++i)
+        if (!std::isfinite(an[i])) return;
+    for (size_t i = 1; i < an.size(); ++i)
+        if (an[i] <= an[i - 1]) return;
     const double lo = std::min(an[0], tm.row_time(g, 0, 0.0, t_d)) - 0.01;
     double skew = 0;
     for (double k : tm.skew_s) skew = std::max(skew, k);
     const double hi = an.back() + skew + 0.01;
-    const size_t N = static_cast<size_t>(std::ceil((hi - lo) * 1000.0));
+    const double span = hi - lo;
+    if (!(span > 0) || span > 3600.0) return;  // at most one hour of 1 kHz samples
+    const size_t N = static_cast<size_t>(std::ceil(span * 1000.0));
     tg_.resize(N);
     for (size_t i = 0; i < N; ++i) tg_[i] = lo + static_cast<double>(i) / 1000.0;
     std::vector<V3> a(N);
     for (size_t i = 0; i < N; ++i) {
         const M3 R = g.rotation_s(tg_[i], &b_g);
-        const double tn = static_cast<double>(g.t0_ns + static_cast<int64_t>(std::llround(tg_[i] * 1e9)));
+        const double tn = static_cast<double>(g.t0_ns) + tg_[i] * 1e9;
         a[i] = R * (interp3(t_acc, acc, tn) - b_a) + g_w;
     }
     V_.assign(N, V3{});
@@ -325,6 +344,7 @@ IntraFrameMotion::IntraFrameMotion(double s_, const std::vector<V3>& v_, const V
 
 V3 IntraFrameMotion::interp(const std::vector<V3>& Y, double t) const {
     const size_t n = tg_.size();
+    if (n == 0 || Y.size() < n || !std::isfinite(t)) return V3{};  // CO-11: invalid/NaN
     if (t <= tg_[0]) return Y[0];
     if (t >= tg_[n - 1]) return Y[n - 1];
     const size_t i = static_cast<size_t>(std::upper_bound(tg_.begin(), tg_.end(), t) - tg_.begin()) - 1;
@@ -337,14 +357,17 @@ V3 IntraFrameMotion::D(const V3& vk, double tk, double t) const {
 }
 
 V3 IntraFrameMotion::metric(int frame, double row, double t_d) const {
+    if (!valid() || !tm_ || !g_) return V3{};  // CO-11
     const double t = tm_->row_time(*g_, frame, row, t_d);
     const double tf = tm_->anchor(*g_, frame, t_d);
     const int k = t >= tf ? frame : std::max(frame - 1, 0);
+    if (k < 0 || static_cast<size_t>(k) >= v.size()) return V3{};
     const double tk = tm_->anchor(*g_, k, t_d);
     return D(v[k], tk, t) - D(v[k], tk, tf);
 }
 
 M3 gravity_alignment(const V3& g_w) {
+    if (!(norm(g_w) > 0)) return eye3();  // CO-11: zero gravity -> division by zero, NaN matrix
     const V3 a = (1.0 / norm(g_w)) * g_w;
     const V3 b = v3(0, 0, -1);
     const V3 v = cross(a, b);

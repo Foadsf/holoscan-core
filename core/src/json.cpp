@@ -79,11 +79,16 @@ struct JsonParser {
                 case 'u': {
                     unsigned cp;
                     if (!hex4(&cp)) return false;
-                    if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < t.size() && t[i] == '\\' && t[i + 1] == 'u') {
+                    // CO-18: unpaired surrogates must not emit invalid UTF-8.
+                    if (cp >= 0xD800 && cp < 0xDC00) {
+                        if (!(i + 1 < t.size() && t[i] == '\\' && t[i + 1] == 'u')) return fail("unpaired high surrogate");
                         i += 2;
                         unsigned lo;
                         if (!hex4(&lo)) return false;
+                        if (lo < 0xDC00 || lo >= 0xE000) return fail("unpaired high surrogate");
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else if (cp >= 0xDC00 && cp < 0xE000) {
+                        return fail("unpaired low surrogate");
                     }
                     utf8(o, cp);
                     break;
@@ -160,6 +165,13 @@ Json Json::parse(const std::string& text, std::string* error) {
     Json v;
     if (!p.value(&v, 0)) {
         if (error) *error = p.err;
+        return Json();
+    }
+    // CO-18: trailing non-whitespace after the top-level value is an error, not
+    // silently ignored junk (a truncated/concatenated profile parsed as valid).
+    p.ws();
+    if (p.i != text.size()) {
+        if (error) *error = "trailing garbage at " + std::to_string(p.i);
         return Json();
     }
     if (error) error->clear();

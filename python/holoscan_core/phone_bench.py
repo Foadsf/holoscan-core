@@ -42,18 +42,51 @@ CLUTTER_M = 0.150   # ... and those between BAND_M and this, over the board, as 
 
 def read_ply_vertices(path: Path) -> np.ndarray:
     b = path.read_bytes()
-    end = b.index(b"end_header\n") + len(b"end_header\n")
+    try:
+        end = b.index(b"end_header\n") + len(b"end_header\n")
+    except ValueError as e:
+        raise ValueError(f"{path}: no end_header") from e
+    try:
+        header = b[:end].decode()
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path}: header is not ASCII") from e
     types = {"float": "<f4", "uchar": "u1", "int": "<i4", "uint": "<u4", "double": "<f8", "float32": "<f4"}
-    nv, props, cur = 0, [], None
-    for ln in b[:end].decode().splitlines():
+    nv, props, cur, fmt_ok = 0, [], None, False
+    for ln in header.splitlines():
         t = ln.split()
-        if t[:2] == ["element", "vertex"]:
-            nv, cur = int(t[2]), "v"
+        if not t:
+            continue
+        if t[:2] == ["format", "binary_little_endian"]:
+            fmt_ok = True
+        elif t[:2] == ["element", "vertex"]:
+            if len(t) != 3:
+                raise ValueError(f"{path}: malformed element line {ln!r}")
+            try:
+                nv = int(t[2])
+            except ValueError as e:
+                raise ValueError(f"{path}: bad vertex count {t[2]!r}") from e
+            if nv < 0:
+                raise ValueError(f"{path}: negative vertex count {nv}")
+            cur = "v"
         elif t[:1] == ["element"]:
-            cur = t[1]
-        elif t[:1] == ["property"] and cur == "v" and t[1] != "list":
+            cur = t[1] if len(t) >= 2 else None
+        elif t[0] == "property" and cur == "v":
+            if len(t) < 3:
+                raise ValueError(f"{path}: malformed property line {ln!r}")
+            if t[1] == "list":
+                continue
+            if t[1] not in types:
+                raise ValueError(f"{path}: unknown property type {t[1]!r} in {ln!r}")
             props.append((t[2], types[t[1]]))
-    v = np.frombuffer(b, np.dtype(props), nv, end)
+    if not fmt_ok:
+        raise ValueError(f"{path}: only binary_little_endian PLY is supported")
+    names = [p[0] for p in props]
+    if not {"x", "y", "z"} <= set(names):
+        raise ValueError(f"{path}: vertex properties lack x/y/z: {names}")
+    dt = np.dtype(props)
+    if len(b) - end < dt.itemsize * nv:
+        raise ValueError(f"{path}: truncated PLY body ({len(b) - end} bytes for {nv} vertices)")
+    v = np.frombuffer(b, dt, nv, end)
     return np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
 
 
@@ -111,7 +144,10 @@ def triangulate(C: np.ndarray, b: np.ndarray, w: np.ndarray | None = None) -> np
     P = np.eye(3)[None] - b[:, :, None] * b[:, None, :]
     A = np.einsum("n,nij->ij", w, P)
     y = np.einsum("n,nij,nj->i", w, P, C)
-    return np.linalg.solve(A, y)
+    try:
+        return np.linalg.solve(A, y)
+    except np.linalg.LinAlgError:
+        return np.linalg.lstsq(A, y, rcond=None)[0]  # degenerate (parallel) rays: least-squares point
 
 
 def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, min_obs: int = 4):
@@ -121,6 +157,8 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
     count and the number of frames with the board."""
     import cv2
     from .stereo import detect
+    if not cap.frames:
+        return (np.array([], int), np.empty((0, 3)), np.array([]), np.array([], int), 0)
     K = rec["intrinsics"]
     Km = np.array([[K["fx"], 0, K["cx"]], [0, K["fy"], K["cy"]], [0, 0, 1.0]])
     dist = np.array(K.get("dist_opencv_k1k2p1p2k3") or [0.0] * 5, float)
@@ -150,11 +188,21 @@ def board_corners(cap, rec: dict, traj: Trajectory, board, det, every: int = 1, 
         b = np.array([x[1] for x in o])
         Rs = np.array([x[2] for x in o])
         uv = np.array([x[3] for x in o])
+        # Skip obviously collinear/parallel ray sets before triangulation; the final parallax check below also
+        # re-verifies the surviving inlier subset.
+        bm = b.mean(0) / max(np.linalg.norm(b.mean(0)), 1e-12)
+        if np.degrees(np.arccos(np.clip(np.min(b @ bm), -1, 1))) < 0.5:
+            continue
         w = np.ones(len(o))
         for _ in range(4):   # reweight: drop observations off by more than 2 px (bad frames, bad corners)
             X = triangulate(C, b, w)
             Xc = np.einsum("nji,nj->ni", Rs, X - C)          # world -> camera
             ok = Xc[:, 2] > 0
+            if ok.sum() < max(min_obs, 1):
+                # No in-front observation can support this corner: skip it before projectPoints, which raises
+                # on an empty point set (all corners behind the cameras).
+                w = np.zeros(len(o))
+                break
             proj = cv2.projectPoints(Xc[ok].reshape(-1, 1, 3), np.zeros(3), np.zeros(3), Km, dist)[0].reshape(-1, 2)
             e = np.full(len(o), np.inf)
             e[ok] = np.linalg.norm(proj - uv[ok], axis=1)
@@ -220,16 +268,17 @@ def board_metrics(ids, X, nx: int, sq_x: float, sq_y: float) -> dict:
     s, Rs, ts = rigid_fit(X, truth, with_scale=True)
     sim3 = truth - (s * X @ Rs.T + ts)
     allx = np.r_[ex / sq_x, ey / sq_y]
+    edges = np.r_[ex - sq_x, ey - sq_y]
+    # No neighbouring corner pairs: the edge metrics are missing (None), not NaN from an empty median/mean.
     return {
         "corners": int(len(ids)),
         "edges": int(len(allx)),
-        "edge_scale_error_pct": 100 * float(np.median(allx) - 1),
+        "edge_scale_error_pct": 100 * float(np.median(allx) - 1) if len(allx) else None,
         "edge_scale_error_x_pct": 100 * float(np.median(ex) / sq_x - 1) if len(ex) else None,
         "edge_scale_error_y_pct": 100 * float(np.median(ey) / sq_y - 1) if len(ey) else None,
-        "edge_error_mean_mm": 1000 * float(np.mean(np.r_[ex - sq_x, ey - sq_y])),
-        "edge_error_sd_mm": 1000 * float(np.std(np.r_[ex - sq_x, ey - sq_y])),
-        "edge_error_mad_mm": 1000 * float(1.4826 * np.median(np.abs(np.r_[ex - sq_x, ey - sq_y]
-                                                                       - np.median(np.r_[ex - sq_x, ey - sq_y])))),
+        "edge_error_mean_mm": 1000 * float(np.mean(edges)) if len(edges) else None,
+        "edge_error_sd_mm": 1000 * float(np.std(edges)) if len(edges) else None,
+        "edge_error_mad_mm": 1000 * float(1.4826 * np.median(np.abs(edges - np.median(edges)))) if len(edges) else None,
         "corner_rms_se3_mm": 1000 * float(np.sqrt(np.mean(np.sum(se3 ** 2, 1)))),
         "corner_rms_sim3_mm": 1000 * float(np.sqrt(np.mean(np.sum(sim3 ** 2, 1)))),
         "sim3_scale_error_pct": 100 * float(1 / s - 1),
@@ -270,6 +319,8 @@ def selfcal(cap, board, det, prof_cam: dict | None, max_views: int = 60) -> dict
     """fx, fy, cx, cy from this scan's own board views, distortion held at the profile's (or free with k3)."""
     import cv2
     from .stereo import detect
+    if not cap.frames:
+        return None
     H, W = cap.frames[0].image.shape[:2]
     views = []
     step = max(1, len(cap.frames) // (4 * max_views))
@@ -346,9 +397,12 @@ def path_scale(a, rec: dict, profile_path: Path) -> dict:
 def run(a) -> int:
     from .stereo import make_board, make_detector
     t0 = time.time()
-    rec = json.loads((a.recon_dir / "recon.json").read_text())
-    tum = np.loadtxt(a.recon_dir / "trajectory.tum")
+    rec = json.loads((a.recon_dir / "recon.json").read_text(encoding="utf-8"))
+    tum = np.loadtxt(a.recon_dir / "trajectory.tum", ndmin=2)
     cap, stereo = load_frames(a.mcap, str(rec.get("camera_id", a.camera)))
+    if not cap.frames:
+        print(f"{a.mcap}: no frames from camera {rec.get('camera_id', a.camera)}", file=sys.stderr)
+        return 2
     if len(tum) != len(cap.frames):
         print(f"trajectory has {len(tum)} rows for {len(cap.frames)} frames", file=sys.stderr)
         return 2
@@ -382,7 +436,7 @@ def run(a) -> int:
     else:
         out["board"]["error"] = f"only {len(ids)} corners triangulated"
     out["board_segments"] = segment_scales(board_corners.last_obs, nx, sq_x, sq_y)
-    profile = json.loads(a.profile.read_text()) if a.profile else {}
+    profile = json.loads(a.profile.read_text(encoding="utf-8")) if a.profile else {}
     pc = profile_camera(profile, rec, stereo, W, H) if profile else None
     if a.selfcal:
         out["selfcal"] = selfcal(cap, board, det, pc)
@@ -398,14 +452,14 @@ def run(a) -> int:
                    "dist": pc["dist"], **{k: v for k, v in profile["cameras"][key].items() if k == "rolling_shutter_ms"}}
             with tempfile.TemporaryDirectory() as td:
                 p = Path(td) / "selfcal.json"
-                p.write_text(json.dumps({"name": "selfcal", "cameras": {key: cam}}))
+                p.write_text(json.dumps({"name": "selfcal", "cameras": {key: cam}}), encoding="utf-8")
                 out["path_scale_selfcal"] = path_scale(a, rec, p)
     out["bench_s"] = round(time.time() - t0, 1)
     text = json.dumps(out, indent=1, default=float)
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         dst = a.out / f"bench_{a.scan}_{a.config}.json"
-        dst.write_text(text + "\n")
+        dst.write_text(text + "\n", encoding="utf-8")
         print(f"wrote {dst}")
     print(text)
     return 0
@@ -421,7 +475,7 @@ METRICS = [("board", "edge_scale_error_pct", "edge scale %"), ("board", "edge_er
 
 
 def table(a) -> int:
-    runs = [json.loads(Path(p).read_text()) for p in a.files]
+    runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in a.files]
     runs = [r for r in runs if r.get("schema") == SCHEMA]
     def val(r, sec, k):
         v = (r.get(sec) or {}).get(k)

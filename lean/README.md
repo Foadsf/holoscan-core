@@ -66,7 +66,7 @@ stabilised wide camera)
 **Rolling shutter** (`RollingShutter.lean`; per-row timestamps for motion compensation)
 
 - `scanline_time_mono`: row timestamps never decrease down the sensor.
-- `scanline_time_bounds`: every row `0 ≤ v ≤ height` is stamped within
+- `scanline_time_bounds`: every row `0 ≤ v ≤ height - 1` is stamped within
   `[t_start + td + t_exp/2, t_start + td + t_read + t_exp/2]`.
 
 **IMU pre-integration** (`Imu.lean`; the factor between keyframes)
@@ -126,7 +126,7 @@ set of theorems are the same. What changed, and why:
 7. **Proofs rewritten** with explicit arguments (`rw [lemma a b c]` rather than bare `rw`), and
    `SO3.comp` fields via `simp only`, because the source's rewrites relied on unification
    behaviour that was never checked. `scanline_time_bounds` now proves the two endpoint values
-   (`scanlineTime fr td 0` and `scanlineTime fr td fr.height`) as separate equalities first.
+   (`scanlineTime fr td 0` and `scanlineTime fr td (fr.height - 1)`) as separate equalities first.
 8. **Added** `SO3.comp_act` and `SO3.inv_act` (both by `rfl`) as named lemmas, and the module
    docstrings. `translation_shift_u_formula`, `photometric_gram_zero_implies_orth` and the
    other helper theorems of the source are kept and audited too.

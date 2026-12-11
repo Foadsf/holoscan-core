@@ -62,6 +62,11 @@ public class ScanActivity extends Activity {
     private volatile ReconRunner recon;
     /** Runs submitted to reconExec and not finished yet, in order; the first one is reconstructing. */
     private final java.util.List<String> reconRuns = new java.util.ArrayList<>();
+    /** Run ids cancelled before their reconstruction started (AN-14): applied when the run starts. */
+    private final java.util.Set<String> cancelledReconRuns = new java.util.HashSet<>();
+    /** Deferred exports in flight, keyed by (recon dir, kind): a second tap for the same export while the
+     * first is still writing is ignored instead of running the same temp file twice (AN-4a). */
+    private final java.util.Set<String> deferredExports = new java.util.HashSet<>();
     private volatile String lastReport, lastReportRun, lastScanRun, lastScanCamera, lastReconDir;
     private volatile boolean discardScan, torchPref;
     /** Aiming preview while the UI is idle; null while a scan or headless action owns the camera. UI thread only. */
@@ -170,9 +175,22 @@ public class ScanActivity extends Activity {
     }
 
     private void execute(final ScanParams p, final boolean withPreview) {
-        say(p.action + " " + p.runId + " running");
         final Context app = getApplicationContext();
         final File dir = filesDir();
+        // AN-6: a second headless intent while a scan is running must not clobber `running` — the first scan's
+        // completion would clear it for the second, and both scans would fight over the camera. Refuse it.
+        if (running != null) {
+            say(p.action + " " + p.runId + " refused: a scan is already running");
+            try {
+                org.json.JSONObject rep = Report.start(p.action, p.runId, appVersionName());
+                Report.error(rep, p.action + " refused: a scan is already running");
+                Report.write(dir, p.runId, rep);
+            } catch (Exception ignored) {
+                // the refusal is still logged above; the report is best-effort
+            }
+            return;
+        }
+        say(p.action + " " + p.runId + " running");
         final ScanRunner r = new ScanRunner(app, dir);
         discardScan = false;
         if (torchPref) r.setTorch(true);
@@ -185,9 +203,14 @@ public class ScanActivity extends Activity {
         aim = null;
         worker.execute(new Runnable() {
             @Override public void run() {
-                if (aiming != null) aiming.close();
-                JSONObject rep = r.run(p);
-                running = null;
+                JSONObject rep;
+                try {
+                    if (aiming != null) aiming.close();
+                    rep = r.run(p);
+                } finally {
+                    // Clear only by identity (AN-6): a second scan must never be cleared by the first one's finish.
+                    if (running == r) running = null;
+                }
                 runOnUiThread(new Runnable() {
                     @Override public void run() { startAim(); }
                 });
@@ -454,8 +477,15 @@ public class ScanActivity extends Activity {
         }
 
         @JavascriptInterface public void cancelRecon() {
-            ReconRunner r = recon;
-            if (r != null) r.cancel();
+            // Single lock (reconRuns) serializes cancelRecon against run start/finish (AN-14): a preempted cancel
+            // cannot poison the next run, and a just-finished run cannot linger in cancelledReconRuns.
+            synchronized (reconRuns) {
+                if (recon != null) {
+                    recon.cancel();
+                } else if (!reconRuns.isEmpty()) {
+                    cancelledReconRuns.add(reconRuns.get(0));
+                }
+            }
         }
 
         /** kind: glb, ply, stl, points_step, mcap or report. Opens the share sheet with a read grant for that one file. */
@@ -557,19 +587,29 @@ public class ScanActivity extends Activity {
             return;
         }
         // reconExec is single-threaded, so it is the queue: a scan made while another reconstructs waits its turn
-        // instead of being dropped. A UI request for a run that is already waiting or running is not queued twice.
+        // instead of being dropped. A request for a run that is already waiting or running is not queued twice
+        // (AN-15: this holds for headless requests too, not just UI ones).
         final int ahead;
+        boolean alreadyQueued = false;
         synchronized (reconRuns) {
-            if (headlessRunId == null && reconRuns.contains(run)) {
-                toastJs("reconstruction of " + run + " is already queued");
-                return;
+            if (reconRuns.contains(run)) {
+                alreadyQueued = true;
+                ahead = 0;
+            } else {
+                cancelledReconRuns.remove(run);
+                ahead = reconRuns.size();
+                reconRuns.add(run);
+                // Held while the queue is non-empty, so a locked phone keeps the big cores (see ReconService). Started
+                // here, while the activity is in front, because API 31+ refuses foreground-service starts from the
+                // background. Inside the lock so a start cannot overtake the stop of the previous queue.
+                ReconService.begin(getApplicationContext(), ahead > 0 ? run + ": queued" : run + ": starting");
             }
-            ahead = reconRuns.size();
-            reconRuns.add(run);
-            // Held while the queue is non-empty, so a locked phone keeps the big cores (see ReconService). Started
-            // here, while the activity is in front, because API 31+ refuses foreground-service starts from the
-            // background. Inside the lock so a start cannot overtake the stop of the previous queue.
-            ReconService.begin(getApplicationContext(), ahead > 0 ? run + ": queued" : run + ": starting");
+        }
+        if (alreadyQueued) {
+            String err = "reconstruction of " + run + " is already queued";
+            toastJs(err);
+            if (headlessRunId != null) writeReconReport(headlessRunId, run, null, err);
+            return;
         }
         if (ahead > 0) {
             say("reconstruction " + run + " queued behind " + ahead);
@@ -594,15 +634,25 @@ public class ScanActivity extends Activity {
                                 + (msg.isEmpty() ? "" : " (" + msg + ")"), p.optDouble("fraction", 0));
                     }
                 });
-                recon = rr;
-                say("reconstructing " + run);
-                JSONObject done = rr.run(mcap, out, camera, profile, accel, depth, marker);
-                recon = null;
-                final int waiting;
                 synchronized (reconRuns) {
-                    reconRuns.remove(run);
-                    waiting = reconRuns.size(); // none of these has started yet
-                    if (waiting == 0) ReconService.end(getApplicationContext());
+                    recon = rr;
+                    // A cancel recorded while this run was queued (AN-14) is applied here via Java-only markCancelled()
+                    // so it does not touch the global native cancel flag.
+                    if (cancelledReconRuns.remove(run)) rr.markCancelled();
+                }
+                say("reconstructing " + run);
+                JSONObject done;
+                final int waiting;
+                try {
+                    done = rr.run(mcap, out, camera, profile, accel, depth, marker);
+                } finally {
+                    synchronized (reconRuns) {
+                        recon = null;
+                        NativeCapture.clearReconCancel();
+                        reconRuns.remove(run);
+                        waiting = reconRuns.size(); // none of these has started yet
+                        if (waiting == 0) ReconService.end(getApplicationContext());
+                    }
                 }
                 // exports follow the current scan: a queued run finishing does not take them from another selected scan
                 String cur = lastScanRun;
@@ -727,11 +777,22 @@ public class ScanActivity extends Activity {
      * then opens the share sheet for it. The bytes are those the reconstruction would have written.
      */
     private void makeDeferredThenShare(final String kind, final String rd, final String rel) {
+        final String key = rd + "\0" + kind;
+        synchronized (deferredExports) {
+            // A second tap while the first export is still writing would run the same temp file twice (AN-4a):
+            // ignore it; the first tap's share sheet is already coming.
+            if (!deferredExports.add(key)) { toastJs("export already in progress"); return; }
+        }
         final File dir = new File(filesDir(), rd);
         toastJs("preparing " + ("stl".equals(kind) ? "mesh.stl" : "points.step") + "...");
         new Thread(new Runnable() {
             @Override public void run() {
-                final String err = NativeCapture.writeDeferredExport(dir.getAbsolutePath(), "stl".equals(kind) ? "stl" : "step");
+                final String err;
+                try {
+                    err = NativeCapture.writeDeferredExport(dir.getAbsolutePath(), "stl".equals(kind) ? "stl" : "step");
+                } finally {
+                    synchronized (deferredExports) { deferredExports.remove(key); }
+                }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         File f = output(rel);

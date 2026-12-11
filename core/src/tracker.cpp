@@ -17,7 +17,7 @@ namespace holoscan_core {
 namespace {
 
 inline int reflect101(int i, int n) {
-    if (n == 1) return 0;
+    if (n <= 1) return 0;  // CO-15: n == 0 looped forever; n == 1 was already guarded
     while (i < 0 || i >= n) {
         if (i < 0) i = -i;
         if (i >= n) i = 2 * n - 2 - i;

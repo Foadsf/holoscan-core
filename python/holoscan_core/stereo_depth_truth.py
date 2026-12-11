@@ -15,6 +15,8 @@ import argparse
 import json
 import sys
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -32,13 +34,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
-    d = np.loadtxt(a.csv, delimiter=",", skiprows=1, ndmin=2)
-    if not len(d):
-        print("no stereo depths in the CSV", file=sys.stderr)
+    try:
+        d = np.loadtxt(a.csv, delimiter=",", skiprows=1, ndmin=2)
+    except (OSError, ValueError) as e:
+        print(f"malformed stereo depths CSV {a.csv}: {e}", file=sys.stderr)
+        return 2
+    if not len(d) or d.shape[1] < 4:
+        print(f"no stereo depths in the CSV (shape {d.shape})", file=sys.stderr)
         return 1
     frames = sorted({int(v) for v in d[:, 0]})
     cap = load_capture(a.mcap, camera_id=a.camera)
-    cam = json.loads(open(a.profile, encoding="utf-8").read())["cameras"]["2.wide"]
+    if not cap.frames:
+        print(f"{a.mcap}: no frames from camera {a.camera}", file=sys.stderr)
+        return 2
+    bad = [f for f in frames if f < 0 or f >= len(cap.frames)]
+    if bad:
+        print(f"CSV frame indices out of range for {len(cap.frames)} frames: {bad}", file=sys.stderr)
+        return 2
+    cam = json.loads(Path(a.profile).read_text(encoding="utf-8"))["cameras"]["2.wide"]
     board, det = make_board(), None
     det = make_detector(board)
     obj_all = board.getChessboardCorners()
@@ -73,7 +86,18 @@ def main(argv: list[str] | None = None) -> int:
         sel = sel[on]
         rays = cv2.undistortPoints(sel[:, 1:3].reshape(-1, 1, 2), K, dist).reshape(-1, 2)
         rays = np.column_stack([rays, np.ones(len(rays))])
-        z_plane = c / (rays @ n)         # depth (z) of the plane along each ray
+        dn = rays @ n
+        if np.any(dn == 0):
+            # A ray parallel to the board plane never meets it: drop those pixels instead of dividing by zero.
+            keep = dn != 0
+            sel, rays, dn = sel[keep], rays[keep], dn[keep]
+            if not len(sel):
+                continue
+        z_plane = c / dn             # depth (z) of the plane along each ray
+        pos = z_plane > 0
+        if not np.any(pos):
+            continue
+        sel, z_plane = sel[pos], z_plane[pos]
         q = sel[:, 3] / z_plane
         ratios.extend(q.tolist())
         per_frame.append((fi, len(q), float(np.median(q)), float(np.median(z_plane))))

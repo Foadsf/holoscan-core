@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "checked.hpp"
 #include "holoscan_core/recon.hpp"
 
 namespace holoscan_core {
@@ -21,7 +22,8 @@ bool prepare_flash(CaptureFile* cap, std::string* json, const ReconLog& log) {
     // continuous-torch scan late, also mixes lit and unlit frames, and those scans must keep every frame.
     const Json& fl = cap->session["controls"]["flash"];
     if (!fl.is_object() || fl["mode"].str() != "interleave") return false;
-    const int period_recorded = static_cast<int>(fl["period"].num(0));
+    // CO-12: static_cast<int> of an unbounded/non-finite JSON double is UB.
+    const int period_recorded = finite_clamped_int(fl["period"].num(0), 0, 1000000, 0);
     if (n_lit == 0 || n_lit == cap->frames.size()) return false;
     // The HAL switches the LED part-way through a lit frame's readout and off at the same point of the next frame
     // (SM-N950F: about 6 ms after the frame starts, docs/studies/flash.md), so the frame after a lit one has lit top

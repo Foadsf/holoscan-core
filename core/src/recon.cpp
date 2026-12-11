@@ -20,6 +20,7 @@
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/marker.hpp"
 #include "holoscan_core/stereo.hpp"
+#include "checked.hpp"
 #include "holoscan_core/track_merge.hpp"
 #include "parallel.hpp"
 
@@ -138,6 +139,8 @@ M3 camera_rotation(const Json& device, const std::string& camera_id, const Json&
 
 void center_crop(double W0, double H0, double w, double h, double* ox, double* oy, double* s) {
     // largest centred w:h window of a W0 x H0 frame, then scaled to w x h: offset (ox, oy) in W0-frame units, scale s
+    // CO-17: a zero/negative W0/H0 or w/h made s inf/NaN below; callers validate, this is the last line of defence.
+    if (!(W0 > 0) || !(H0 > 0) || !(w > 0) || !(h > 0)) { *ox = *oy = 0; *s = 0; return; }
     double cw = W0, ch = W0 * h / w;
     if (ch > H0) {
         ch = H0;
@@ -150,7 +153,12 @@ void center_crop(double W0, double H0, double w, double h, double* ox, double* o
 
 double focus_breathing_scale(double f_mm, double d_cal, double d_scan, double delta) {
     const double f = f_mm * 1e-3;  // thin lens: image distance v(D) = f / (1 - f D), fx proportional to v
-    return (1 - f * (d_cal + delta)) / (1 - f * (d_scan + delta));
+    // CO-17: a zero denominator (1 - f*(d_scan+delta) == 0) gave an inf scale.
+    const double den = 1 - f * (d_scan + delta);
+    if (!std::isfinite(f) || !std::isfinite(den) || std::fabs(den) < 1e-12) return 1.0;
+    const double num = 1 - f * (d_cal + delta);
+    if (!std::isfinite(num)) return 1.0;
+    return num / den;
 }
 
 bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::string& camera_id,
@@ -159,7 +167,8 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
     const std::string pname = profile["name"].is_string() ? profile["name"].str() : "?";
     const Json& cam = profile_camera(profile, camera_id);
     const Json& dev = device["cameras"][camera_id];
-    if (h.fx > 0 && h.fy > 0) {
+    if (h.fx > 0 && h.fy > 0 && std::isfinite(h.fx) && std::isfinite(h.fy) && std::isfinite(h.cx) &&
+        std::isfinite(h.cy)) {
         K->fx = h.fx;
         K->fy = h.fy;
         K->cx = h.cx;
@@ -167,7 +176,19 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
         K->source = "frame header";
     } else if (cam.is_object() && cam.size()) {
         // Camera2 centre-crops a stream whose aspect differs from the profile's frame (SCALER_CROP_REGION rule)
+        // CO-17: the device branch checked lens_distortion for finiteness but this
+        // profile branch never did; W0 == 0 gave s = inf and inf fx/fy.
         const double W0 = cam["width"].num(), H0 = cam["height"].num();
+        if (!(W0 > 0) || !(H0 > 0) || !std::isfinite(W0) || !std::isfinite(H0) || w <= 0 || hh <= 0) {
+            *error = "profile camera needs a positive width/height";
+            return false;
+        }
+        const double fx0 = cam["fx"].num(), fy0 = cam["fy"].num(), cx0 = cam["cx"].num(), cy0 = cam["cy"].num();
+        if (!(fx0 > 0) || !(fy0 > 0) || !std::isfinite(fx0) || !std::isfinite(fy0) || !std::isfinite(cx0) ||
+            !std::isfinite(cy0)) {
+            *error = "profile camera needs finite positive fx/fy and finite cx/cy";
+            return false;
+        }
         double ox, oy, s;
         center_crop(W0, H0, w, hh, &ox, &oy, &s);
         K->fx = cam["fx"].num() * s;
@@ -180,10 +201,13 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
         const Json& fl = dev["focal_lengths_mm"];
         const double f_mm = (fl.is_array() && fl.size()) ? fl[0].num() : h.focal_length_mm;
         const Json& size = dev["physical_size_mm"];
-        if (f_mm > 0 && size.is_array() && size.size() && size[0].num() > 0) {
+        if (w > 0 && hh > 0 && std::isfinite(f_mm) && f_mm > 0 && size.is_array() && size.size() &&
+            std::isfinite(size[0].num()) && size[0].num() > 0) {
             // the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
             double ox, oy, s;
-            const double sw = size[0].num(), sh = size.size() > 1 && size[1].num() > 0 ? size[1].num() : sw * hh / w;
+            const double sw = size[0].num(),
+                         sh = (size.size() > 1 && std::isfinite(size[1].num()) && size[1].num() > 0) ? size[1].num()
+                                                                                                     : sw * hh / w;
             center_crop(sw, sh, w, hh, &ox, &oy, &s);
             K->fx = K->fy = f_mm * s;
             K->cx = w / 2.0 - 0.5;
@@ -214,6 +238,11 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
             *error = "profile dist needs [k1,k2,p1,p2(,k3)]";
             return false;
         }
+        for (double v : d)
+            if (!std::isfinite(v)) {  // CO-17: profile dist was never checked finite
+                *error = "profile dist needs finite coefficients";
+                return false;
+            }
         std::copy(d.begin(), d.end(), K->dist);
         K->dist_source = "profile " + pname + " dist";
     }
@@ -224,19 +253,31 @@ bool resolve_intrinsics(const FrameHeaderV1& h, const Json& device, const std::s
 std::vector<double> frame_blur_px(const GyroIntegrator& g, const std::vector<int64_t>& t_sensor_ns,
                                   const std::vector<double>& exposure_s, double f_px, double t_d, const V3& b_g,
                                   int samples) {
+    // CO-5: duplicate gyro timestamps give dt == 0 and theta == 0, so (1/dt)*theta
+    // is inf * 0 = NaN; ni == 0 made tm.front()/w.front() UB; samples == 1 divided
+    // by (samples - 1.0) == 0.
+    if (samples < 2) samples = 2;
     const size_t ni = g.theta.size();
-    std::vector<double> tm(ni);
-    std::vector<V3> w(ni);
+    if (ni == 0 || g.t.size() < ni + 1) return std::vector<double>(t_sensor_ns.size(), 0.0);
+    std::vector<double> tm;
+    std::vector<V3> w;
+    tm.reserve(ni);
+    w.reserve(ni);
     for (size_t i = 0; i < ni; ++i) {
         const double dt = g.t[i + 1] - g.t[i];
-        w[i] = (1.0 / dt) * g.theta[i] - b_g;
-        tm[i] = 0.5 * (g.t[i] + g.t[i + 1]);
+        // Issue #27 / CO-5: skip zero-length intervals (duplicate timestamps) instead of inserting synthetic 0 rates.
+        if (!(dt > 0)) continue;
+        w.push_back((1.0 / dt) * g.theta[i] - b_g);
+        tm.push_back(0.5 * (g.t[i] + g.t[i + 1]));
     }
+    if (tm.empty()) return std::vector<double>(t_sensor_ns.size(), 0.0);
     auto interp = [&](double t) {  // np.interp per component (clamped)
+        if (!std::isfinite(t)) return V3{};
         if (t <= tm.front()) return w.front();
         if (t >= tm.back()) return w.back();
         const size_t k = static_cast<size_t>(std::upper_bound(tm.begin(), tm.end(), t) - tm.begin()) - 1;
-        const double a = (t - tm[k]) / (tm[k + 1] - tm[k]);
+        const double dtm = tm[k + 1] - tm[k];
+        const double a = dtm > 0 ? (t - tm[k]) / dtm : 0.0;  // duplicate interval mid-times
         return (1 - a) * w[k] + a * w[k + 1];
     };
     std::vector<double> out(t_sensor_ns.size());
@@ -312,7 +353,7 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     int64_t off = 0;
     if (!offj.is_null()) {
         const double v = offj.num(NAN);
-        if (std::isfinite(v)) {
+        if (std::isfinite(v) && std::fabs(v) <= 9.0e18) {  // CO-12: llround of a huge double is UB
             has_off = true;
             off = static_cast<int64_t>(std::llround(v));
         } else {
@@ -597,7 +638,7 @@ bool estimate_poses(CaptureFile* cap, const ReconOptions& opt, PoseEstimate* out
     auto anchor_ns = [&](double td) {
         const std::vector<double> a = tm.anchors(gyro, td);
         std::vector<int64_t> r(a.size());
-        for (size_t i = 0; i < a.size(); ++i) r[i] = gyro.t0_ns + static_cast<int64_t>(std::llround(a[i] * 1e9));
+        for (size_t i = 0; i < a.size(); ++i) r[i] = gyro.t0_ns + llround_clamped(a[i] * 1e9);  // CO-12
         return r;
     };
     const std::vector<M3> cov = position_covariance(K, gyro, tm, sfm);
@@ -958,6 +999,7 @@ bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
         n_det += static_cast<int>(found[j].size());
         pr->pose_at_rows(frames[j], &R9, &C3);
         const int h = static_cast<int>(C3.size() / 3);
+        if (h <= 0) continue;  // CO-17: h == 0 made the row clamp below yield -1 -> R9[-9] OOB
         for (const MarkerDetection& m : found[j])
             for (int k = 0; k < 4; ++k) {
                 double u, v;
@@ -985,7 +1027,8 @@ bool marker_scale(const CaptureFile& cap, PoseEstimate* pr, const ReconOptions& 
         const MarkerEstimate& e = est[i];
         // a flat printed square: equal sides, equal diagonals, rays that meet
         const bool good = e.n_views >= 5 && e.side_spread < 0.05 && e.diag_ratio > 0.95 && e.rms_px < 1.5;
-        const double f = opt.marker_size_m / e.edge;
+        // CO-17: a tiny-but-nonzero edge gave a huge factor applied to all poses/points.
+        const double f = e.edge > 1e-6 && std::isfinite(e.edge) ? opt.marker_size_m / e.edge : 0.0;
         if (good) factors.push_back(f);
         mj += std::string(i ? ", " : "") + "{\"id\": " + std::to_string(e.id) + ", \"views\": " +
               std::to_string(e.n_views) + ", \"edge_m\": " + json_num(e.edge) + ", \"factor\": " + json_num(f) +
@@ -1469,9 +1512,12 @@ bool dense_from_plan(const DensePlan& plan, const DenseViewFn& view_of, const st
     const int w0 = cache.at(refs[0])->v.width, h0 = cache.at(refs[0])->v.height;
     SweepParams sp;
     sp.num_depths = opt.num_depths;
-    if (opt.mem_budget_bytes > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
+    if (opt.mem_budget_bytes > 0 && w0 > 0 && h0 > 0) {  // SGM holds cost, valid, L and S per pixel and depth: 7 bytes
         const double px = static_cast<double>(w0) * h0;
-        const int fit = static_cast<int>(opt.mem_budget_bytes / (px * 7.0));
+        const double fit_d = px > 0 ? std::floor(opt.mem_budget_bytes / (px * 7.0)) : 0.0;
+        const int fit = std::isfinite(fit_d)
+                            ? static_cast<int>(std::min(std::max(fit_d, 0.0), static_cast<double>(sp.num_depths)))
+                            : sp.num_depths;
         if (fit < sp.num_depths) {
             sp.num_depths = std::max(32, fit);
             emit(log, fmt("dense: memory budget %.0f MB -> %d depth planes (requested %d)",
@@ -1825,10 +1871,28 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
     plan->fx = idx["focal_px"].num(idx["fx"].num(0));
     for (size_t j = 0; j < idx["refs"].size(); ++j) {
         const Json& e = idx["refs"][j];
-        const int r = static_cast<int>(e["frame"].num(0));
+        // CO-17: frame ids / depth ranges from an untrusted index.json were used
+        // in allocations and indexing with no validation.
+        const double fr = e["frame"].num(0);
+        if (!std::isfinite(fr) || fr < 0 || fr > 1000000) {
+            *error = "bad index.json: frame id out of range";
+            return false;
+        }
+        const int r = static_cast<int>(fr);
+        const double dmn = e["depth_min"].num(0), dmx = e["depth_max"].num(0);
+        if (!std::isfinite(dmn) || !std::isfinite(dmx) || !(dmn > 0) || !(dmx > dmn)) {
+            *error = "bad index.json: depth range must satisfy 0 < depth_min < depth_max";
+            return false;
+        }
         plan->refs.push_back(r);
-        plan->range[r] = {e["depth_min"].num(0), e["depth_max"].num(0)};
-        for (double k : e["sources"].numbers()) plan->sources[r].push_back(static_cast<int>(k));
+        plan->range[r] = {dmn, dmx};
+        for (double k : e["sources"].numbers()) {
+            if (!std::isfinite(k) || k < 0 || k > 1000000) {
+                *error = "bad index.json: source frame id out of range";
+                return false;
+            }
+            plan->sources[r].push_back(static_cast<int>(k));
+        }
     }
     // with every frame dumped (frames.json), plan keyframes and sources anew with this build's select_keyframes
     if (FILE* f = std::fopen(join(dir, "frames.json").c_str(), "rb")) {
@@ -1845,6 +1909,9 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
                 const Json& e = fr["frames"][i];
                 const std::vector<double> p = e["p"].numbers(), r = e["range"].numbers();
                 if (p.size() != 3 || r.size() != 3) break;
+                if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || !std::isfinite(r[0]) ||
+                    !std::isfinite(r[1]) || !std::isfinite(r[2]) || !(0 < r[0] && r[0] < r[2]))
+                    break;
                 P.push_back(V3{{p[0], p[1], p[2]}});
                 blur.push_back(e["blur"].num(0));
                 meds.push_back(r[1]);
@@ -1856,12 +1923,30 @@ bool load_dense_dump(const std::string& dir, const ReconOptions& opt, DensePlan*
                 plan->refs.clear();
                 plan->range.clear();
                 select_keyframes(P, plan->depth_med, blur, &plan->refs, &plan->sources, opt.dense_sources);
-                for (int r : plan->refs) plan->range[r] = rng[static_cast<size_t>(r)];
+                for (int r : plan->refs) {
+                    if (r < 0 || static_cast<size_t>(r) >= rng.size()) {  // CO-17
+                        *error = "bad frames.json: keyframe id out of range";
+                        return false;
+                    }
+                    plan->range[r] = rng[static_cast<size_t>(r)];
+                }
             }
         }
     }
-    const int w = static_cast<int>(idx["width"].num(0)), h = static_cast<int>(idx["height"].num(0));
+    // CO-17: w/h from index.json fed d->img.assign(w*h) with negative values
+    // casting to a huge size_t -> bad_alloc/throw.
+    const double wd = idx["width"].num(0), hd = idx["height"].num(0);
+    if (!std::isfinite(wd) || !std::isfinite(hd) || wd < 1 || hd < 1 || wd > 100000 || hd > 100000 ||
+        wd * hd > 1e9) {
+        *error = "bad index.json: width/height out of range";
+        return false;
+    }
+    const int w = static_cast<int>(wd), h = static_cast<int>(hd);
     const double fx = idx["fx"].num(0), fy = idx["fy"].num(0), cx = idx["cx"].num(0), cy = idx["cy"].num(0);
+    if (!std::isfinite(fx) || !std::isfinite(fy) || !(fx > 0) || !(fy > 0) || !std::isfinite(cx) || !std::isfinite(cy)) {
+        *error = "bad index.json: intrinsics out of range";
+        return false;
+    }
     *view_of = [dir, w, h, fx, fy, cx, cy](int i) {
         std::unique_ptr<DenseView> d(new DenseView);
         d->img.assign(static_cast<size_t>(w) * h, 0);

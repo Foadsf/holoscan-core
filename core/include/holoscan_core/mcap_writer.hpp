@@ -79,7 +79,15 @@ public:
         const auto* c = static_cast<const uint8_t*>(p);
         buf.insert(buf.end(), c, c + n);
     }
+    // Set when a string was too large for its u32 length prefix (CO-22): the
+    // writer checks it and fails the record instead of writing a corrupt one.
+    bool failed = false;
     void str(const std::string& s) {
+        if (static_cast<uint64_t>(s.size()) > UINT32_MAX) {  // CO-22: the length would truncate past 4 GiB
+            failed = true;
+            u32(0);
+            return;
+        }
         u32(static_cast<uint32_t>(s.size()));
         bytes(s.data(), s.size());
     }

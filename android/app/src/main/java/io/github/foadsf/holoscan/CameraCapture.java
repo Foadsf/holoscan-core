@@ -35,10 +35,13 @@ final class CameraCapture {
     private final HandlerThread thread = new HandlerThread("holoscan-core-camera");
     private Handler handler;
     private ImageReader reader;
-    private CameraDevice camera;
+    private volatile CameraDevice camera;
     private CameraCaptureSession session;
     private CaptureRequest.Builder builder;
+    private final Object requestLock = new Object();
     private FramePairer pairer;
+    /** Set by close(): a camera that opens after this point has no owner and is closed at once (AN-7). */
+    private volatile boolean closed;
     private volatile String failure;
     private volatile Integer aeState, afState;
     private volatile boolean aeLockSeen;
@@ -136,29 +139,45 @@ final class CameraCapture {
     /** Opens the camera and starts the (unlocked, auto-exposure) repeating request. Throws on any failure. */
     @SuppressLint("MissingPermission")
     void open() throws Exception {
-        thread.start();
-        handler = new Handler(thread.getLooper());
-        CountDownLatch opened = new CountDownLatch(1);
-        cm.openCamera(cameraId, new CameraDevice.StateCallback() {
-            @Override public void onOpened(CameraDevice d) { camera = d; opened.countDown(); }
-            @Override public void onDisconnected(CameraDevice d) { failure = "camera disconnected"; d.close(); opened.countDown(); }
-            @Override public void onError(CameraDevice d, int e) { failure = "camera error " + e; d.close(); opened.countDown(); }
-        }, handler);
-        if (!opened.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("camera open timed out");
-        if (camera == null) throw new IllegalStateException(failure != null ? failure : "camera not opened");
-        // Some HALs (LEGACY/LIMITED, odd vendor stream tables) reject YUV + preview or the requested size:
-        // degrade instead of failing the scan, and record every attempt.
-        Size[] all = DeviceInfo.yuvSizeArray(chars);
-        java.util.List<Size> sizes = new java.util.ArrayList<>();
-        sizes.add(size);
-        for (Size s : smallerThan(all, size)) if (sizes.size() < 4) sizes.add(s);
-        for (Size s : sizes) {
-            if (preview != null && s == size && tryConfigure(s, true)) break;
-            if (tryConfigure(s, false)) break;
+        try {
+            thread.start();
+            handler = new Handler(thread.getLooper());
+            CountDownLatch opened = new CountDownLatch(1);
+            cm.openCamera(cameraId, new CameraDevice.StateCallback() {
+                // Synchronized against close() (AN-7, matching IdlePreview): a late onOpened after timeout/close
+                // closes the device immediately instead of leaking it.
+                @Override public void onOpened(CameraDevice d) {
+                    synchronized (CameraCapture.this) {
+                        if (closed) { d.close(); return; }
+                        camera = d;
+                    }
+                    opened.countDown();
+                }
+                @Override public void onDisconnected(CameraDevice d) { failure = "camera disconnected"; d.close(); opened.countDown(); }
+                @Override public void onError(CameraDevice d, int e) { failure = "camera error " + e; d.close(); opened.countDown(); }
+            }, handler);
+            if (!opened.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("camera open timed out");
+            if (camera == null) throw new IllegalStateException(failure != null ? failure : "camera not opened");
+            // Some HALs (LEGACY/LIMITED, odd vendor stream tables) reject YUV + preview or the requested size:
+            // degrade instead of failing the scan, and record every attempt.
+            Size[] all = DeviceInfo.yuvSizeArray(chars);
+            java.util.List<Size> sizes = new java.util.ArrayList<>();
+            sizes.add(size);
+            for (Size s : smallerThan(all, size)) if (sizes.size() < 4) sizes.add(s);
+            for (Size s : sizes) {
+                if (preview != null && s == size && tryConfigure(s, true)) break;
+                if (tryConfigure(s, false)) break;
+            }
+            if (session == null) throw new IllegalStateException("no capture session could be configured: " + configureLog);
+            synchronized (requestLock) {
+                builder = baseRequest();
+                session.setRepeatingRequest(builder.build(), callback, handler);
+            }
+        } catch (Exception e) {
+            // Timeout, open failure, or session configure failure: mark closed and tear down device + HandlerThread.
+            close();
+            throw e;
         }
-        if (session == null) throw new IllegalStateException("no capture session could be configured: " + configureLog);
-        builder = baseRequest();
-        session.setRepeatingRequest(builder.build(), callback, handler);
     }
 
     private boolean tryConfigure(Size s, boolean withPreview) throws Exception {
@@ -268,7 +287,7 @@ final class CameraCapture {
 
     private volatile boolean torch;
     // Flash interleave (FlashPlan): one lit frame in flashPeriod, 0 = off. Set before open().
-    private int flashPeriod;
+    private volatile int flashPeriod;
     private boolean linearTonemap;
     // Manual exposure forced by the scan's exposure_us / iso extras (0 = not forced; iso 0 = keep the AE brightness)
     private long forcedExposureNs;
@@ -321,18 +340,20 @@ final class CameraCapture {
      * Continuous torch (AE stays on, so the locked exposure was metered with whatever light was present at lock
      * time). Applied to the running repeating request, or to the next one. False without a flash unit.
      */
-    synchronized boolean setTorch(boolean on) {
-        if (!hasFlash() || flashPeriod > 0) return false; // the interleaved burst owns the flash
-        torch = on;
-        CaptureRequest.Builder b = builder;
-        CameraCaptureSession s = session;
-        if (b == null || s == null) return true;
-        try {
-            b.set(CaptureRequest.FLASH_MODE, on ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
-            s.setRepeatingRequest(b.build(), callback, handler);
-            return true;
-        } catch (Exception e) {
-            return false;
+    boolean setTorch(boolean on) {
+        synchronized (requestLock) {
+            if (closed || !hasFlash() || flashPeriod > 0) return false; // closed or interleaved burst owns the flash
+            torch = on;
+            CaptureRequest.Builder b = builder;
+            CameraCaptureSession s = session;
+            if (b == null || s == null) return true;
+            try {
+                b.set(CaptureRequest.FLASH_MODE, on ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+                s.setRepeatingRequest(b.build(), callback, handler);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 
@@ -372,7 +393,7 @@ final class CameraCapture {
      * Replaces the converged AE exposure by a manual one at the cap when AE chose a longer one. Same brightness:
      * ISO scales by exposure/cap, clamped to the sensitivity range. Returns true when manual exposure was set.
      */
-    private boolean applyExposureCap() {
+    private synchronized boolean applyExposureCap() {
         aeExposureNs = pairer.lastExposureNs;
         aeIso = pairer.lastIso;
         if (forcedExposureNs > 0) return forceExposure(forcedExposureNs, forcedIso);
@@ -410,7 +431,7 @@ final class CameraCapture {
     }
 
     /** Manual exposure at exp ns and iso (0 = the AE ISO scaled by AE exposure / exp). False without MANUAL_SENSOR. */
-    private boolean forceExposure(long exp, int iso) {
+    private synchronized boolean forceExposure(long exp, int iso) {
         if (!supportsManualSensor()) {
             exposureNote = "camera lacks MANUAL_SENSOR: AE stays on";
             return false;
@@ -442,22 +463,27 @@ final class CameraCapture {
     void convergeAndLock() throws Exception {
         long t0 = System.nanoTime();
         while (elapsedMs(t0) < 3000 && !(elapsedMs(t0) > 600 && results >= 5 && aeSettled())) Thread.sleep(20);
-        boolean manual = applyExposureCap();
-        // the availability key is API 23; below it, try the lock and let the capture result say whether it held
-        Boolean lockAvail = manual ? Boolean.FALSE
-                : Build.VERSION.SDK_INT >= 23 ? chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) : Boolean.TRUE;
-        if (Boolean.TRUE.equals(lockAvail)) builder.set(CaptureRequest.CONTROL_AE_LOCK, true);
-        // white balance drifting mid-scan corrupts photometric matching and texture: lock it with exposure
-        awbLockAvailable = Build.VERSION.SDK_INT >= 23
-                && Boolean.TRUE.equals(chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
-        if (awbLockAvailable) builder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
-        boolean af = supportsAf();
-        if (af) {
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
-            session.capture(builder.build(), callback, handler);
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+        boolean manual;
+        Boolean lockAvail;
+        boolean af;
+        synchronized (requestLock) {
+            manual = applyExposureCap();
+            // the availability key is API 23; below it, try the lock and let the capture result say whether it held
+            lockAvail = manual ? Boolean.FALSE
+                    : Build.VERSION.SDK_INT >= 23 ? chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) : Boolean.TRUE;
+            if (Boolean.TRUE.equals(lockAvail)) builder.set(CaptureRequest.CONTROL_AE_LOCK, true);
+            // white balance drifting mid-scan corrupts photometric matching and texture: lock it with exposure
+            awbLockAvailable = Build.VERSION.SDK_INT >= 23
+                    && Boolean.TRUE.equals(chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+            if (awbLockAvailable) builder.set(CaptureRequest.CONTROL_AWB_LOCK, true);
+            af = supportsAf();
+            if (af) {
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                session.capture(builder.build(), callback, handler);
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            }
+            session.setRepeatingRequest(builder.build(), callback, handler);
         }
-        session.setRepeatingRequest(builder.build(), callback, handler);
         t0 = System.nanoTime();
         while (elapsedMs(t0) < 2500 && !(elapsedMs(t0) > 200 && (!af || afIsLocked())
                 && (!Boolean.TRUE.equals(lockAvail) || aeLockSeen) && (!manual || manualSeen()))) {
@@ -488,22 +514,24 @@ final class CameraCapture {
      * an AE that sees the light would change the exposure between lit and unlit frames.
      */
     private void startFlashBurst(boolean manual) throws CameraAccessException {
-        if (!manual || !manualSeen()) {
-            flashNote = "interleave refused: no manual exposure (" + exposureNote + ")";
-            flashPeriod = 0;
-            return;
-        }
-        java.util.List<CaptureRequest> burst = new java.util.ArrayList<>();
-        for (int k = 0; k < flashPeriod; k++) {
-            builder.set(CaptureRequest.FLASH_MODE, FlashPlan.requestFlashMode(k));
-            burst.add(builder.build());
-        }
-        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
-        session.setRepeatingBurst(burst, callback, handler);
-        flashMode = FlashPlan.INTERLEAVE;
-        Integer sync = chars.get(CameraCharacteristics.SYNC_MAX_LATENCY);
-        if (sync == null || sync != CameraCharacteristics.SYNC_MAX_LATENCY_PER_FRAME_CONTROL) {
-            flashNote = "camera lacks per-frame control (sync.maxLatency " + sync + "): bit 0 follows the results";
+        synchronized (requestLock) {
+            if (!manual || !manualSeen()) {
+                flashNote = "interleave refused: no manual exposure (" + exposureNote + ")";
+                flashPeriod = 0;
+                return;
+            }
+            java.util.List<CaptureRequest> burst = new java.util.ArrayList<>();
+            for (int k = 0; k < flashPeriod; k++) {
+                builder.set(CaptureRequest.FLASH_MODE, FlashPlan.requestFlashMode(k));
+                burst.add(builder.build());
+            }
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+            session.setRepeatingBurst(burst, callback, handler);
+            flashMode = FlashPlan.INTERLEAVE;
+            Integer sync = chars.get(CameraCharacteristics.SYNC_MAX_LATENCY);
+            if (sync == null || sync != CameraCharacteristics.SYNC_MAX_LATENCY_PER_FRAME_CONTROL) {
+                flashNote = "camera lacks per-frame control (sync.maxLatency " + sync + "): bit 0 follows the results";
+            }
         }
     }
 
@@ -536,10 +564,12 @@ final class CameraCapture {
         Float min = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
         focusDiopters = Math.min(afFocusDiopters, min);
         focusRule = FocusHold.rule(chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION));
-        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
-        builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiopters);
-        session.setRepeatingRequest(builder.build(), callback, handler);
+        synchronized (requestLock) {
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiopters);
+            session.setRepeatingRequest(builder.build(), callback, handler);
+        }
         // held = three consecutive results that pass the FocusHold rule (distance where calibrated, else lens state)
         long t0 = System.nanoTime();
         int since = -1;
@@ -584,20 +614,40 @@ final class CameraCapture {
         return (System.nanoTime() - t0) / 1_000_000L;
     }
 
-    void close() {
+    synchronized void close() {
+        if (closed) return;
+        closed = true;
         if (pairer != null) pairer.setRecording(false);
-        try {
-            if (session != null) {
-                session.stopRepeating();
-                session.abortCaptures();
+        synchronized (requestLock) {
+            try {
+                if (session != null) {
+                    session.stopRepeating();
+                    session.abortCaptures();
+                }
+            } catch (CameraAccessException | IllegalStateException ignored) {
+                // device already gone: closing below is all that is left to do
             }
-        } catch (CameraAccessException | IllegalStateException ignored) {
-            // device already gone: closing below is all that is left to do
+            if (session != null) session.close();
+            session = null;
         }
-        if (session != null) session.close();
-        if (camera != null) camera.close();
+        if (camera != null) {
+            camera.close();
+            camera = null;
+        }
+        // Quit and join the camera handler BEFORE releasing pairer / closing ImageReader (AN-12)
+        // so no queued onImageAvailable callback can run against a closed reader or insert after release().
+        if (thread.isAlive()) {
+            thread.quitSafely();
+            try {
+                thread.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (pairer != null) pairer.release();
-        if (reader != null) reader.close();
-        thread.quitSafely();
+        if (reader != null) {
+            reader.close();
+            reader = null;
+        }
     }
 }

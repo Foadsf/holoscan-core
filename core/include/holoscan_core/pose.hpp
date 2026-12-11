@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -58,10 +59,14 @@ struct FrameTiming {
     int height = 0;
     int n() const { return static_cast<int>(t_sensor_ns.size()); }
     double anchor(const GyroIntegrator& g, int f, double t_d) const {
+        if (f < 0 || f >= n()) return t_d;  // CO-10: unchecked per-frame index
         return (t_sensor_ns[f] - g.t0_ns) * 1e-9 + t_d + exposure_s[f] / 2 + skew_s[f] / 2;
     }
     double row_time(const GyroIntegrator& g, int f, double v, double t_d) const {
-        return (t_sensor_ns[f] - g.t0_ns) * 1e-9 + t_d + exposure_s[f] / 2 + skew_s[f] * v / (height - 1);
+        if (f < 0 || f >= n()) return t_d;
+        // CO-10: height == 1 divided by (height - 1) == 0 -> inf.
+        const double skew_term = height > 1 ? skew_s[f] * v / (height - 1) : 0.0;
+        return (t_sensor_ns[f] - g.t0_ns) * 1e-9 + t_d + exposure_s[f] / 2 + skew_term;
     }
     std::vector<double> anchors(const GyroIntegrator& g, double t_d) const;
     // The same frames with every readout (skew) times `scale`, about each frame's centre row: the first-row stamps
@@ -83,6 +88,23 @@ struct Tracks {
     Tracks keep(const std::vector<char>& mask_tracks) const;   // keep tracks, renumber densely
     Tracks select_obs(const std::vector<char>& mask_obs) const;  // keep observations, same track ids
 };
+
+// Shared solver-boundary validator (CO-14/CO-16): every observation's frame and
+// track ids must be in range and its pixels finite, or the solvers' unchecked
+// indexing (by_frame, RsProblem, lm::Structure) reads/writes out of bounds.
+inline bool tracks_valid(const Tracks& tr, int n_frames) {
+    if (n_frames <= 0 || tr.n_tracks < 0 || tr.frame.size() != tr.track.size() || tr.frame.size() != tr.u.size() ||
+        tr.frame.size() != tr.v.size())
+        return false;
+    if (!tr.depth.empty() && tr.depth.size() != tr.frame.size()) return false;
+    for (size_t o = 0; o < tr.frame.size(); ++o) {
+        if (tr.frame[o] < 0 || tr.frame[o] >= n_frames || tr.track[o] < 0 || tr.track[o] >= tr.n_tracks ||
+            !std::isfinite(tr.u[o]) || !std::isfinite(tr.v[o]))
+            return false;
+    }
+    return true;
+}
+
 
 struct Intrinsics {
     double fx = 0, fy = 0, cx = 0, cy = 0;

@@ -17,6 +17,7 @@
 // /proc/meminfo), as the app does with the phone's RAM.
 // SPDX-License-Identifier: Apache-2.0
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,7 +35,7 @@
 
 using namespace holoscan_core;
 
-int main(int argc, char** argv) {
+static int run_tool(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[1], "--write-deferred") == 0) {
         std::string err;
         if (write_deferred_export(argv[2], argv[3], &err)) return 0;
@@ -159,6 +160,28 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    // CO-17: the CLI passed --num-depths / --vi-outer / --marker-size-mm /
+    // --dense-levels / --kf-parallax through atoi/atof with no range check.
+    if (opt.num_depths < 3 || opt.num_depths > 256) {
+        std::fprintf(stderr, "--num-depths must be 3..256\n");
+        return 2;
+    }
+    if (opt.vi_outer < 0) {
+        std::fprintf(stderr, "--vi-outer must be >= 0\n");
+        return 2;
+    }
+    if (opt.marker_size_m <= 0 || !std::isfinite(opt.marker_size_m)) {
+        std::fprintf(stderr, "--marker-size-mm must be > 0\n");
+        return 2;
+    }
+    if (opt.dense_levels < 1 || opt.dense_levels > 4) {
+        std::fprintf(stderr, "--dense-levels must be 1..4\n");
+        return 2;
+    }
+    if (opt.keyframes.parallax_px < 0 || !std::isfinite(opt.keyframes.parallax_px)) {
+        std::fprintf(stderr, "--kf-parallax must be >= 0\n");
+        return 2;
+    }
     if (device_profile) {
         double total_kb = 0, avail_kb = 0;
         std::ifstream mi("/proc/meminfo");
@@ -244,4 +267,18 @@ int main(int argc, char** argv) {
         std::printf("vulkan sweeps: GPU %.0f ms, host %.0f ms\n", vk_gpu_ms, vk_host_ms);
     std::printf("done in %.2f s: %s\n", secs(), argv[2]);
     return 0;
+}
+
+// CO-4: a bad_alloc (or any exception) from the reconstruction must print an
+// error and exit 1, not terminate the process across an unguarded main.
+int main(int argc, char** argv) {
+    try {
+        return run_tool(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "error: unknown exception\n");
+        return 1;
+    }
 }

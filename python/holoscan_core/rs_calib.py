@@ -227,6 +227,42 @@ def fit_readout(frames: list[BoardFrame], board_xyz: np.ndarray, gyro: Gyro, hei
                       sigma_gain=sig[8:11].copy(), centres=C)
 
 
+# ------------------------------------------------------------------------------------------ frames cache
+def save_frames_cache(path: Path, frames: list[BoardFrame]) -> None:
+    """Board frames as .npz (plain arrays only). Pickle is never used for this cache: a cache file is data, and
+    unpickling one would execute arbitrary code from whoever supplied the file."""
+    data: dict[str, np.ndarray] = {"n_frames": np.array([len(frames)])}
+    for i, fr in enumerate(frames):
+        data[f"{i}_t_ns"] = np.array([fr.t_ns], dtype=np.int64)
+        data[f"{i}_exposure_s"] = np.array([fr.exposure_s], dtype=np.float64)
+        data[f"{i}_ids"] = np.asarray(fr.ids, dtype=np.int64)
+        data[f"{i}_xy"] = np.asarray(fr.xy, dtype=np.float64)
+        data[f"{i}_rows"] = np.asarray(fr.rows, dtype=np.float64)
+        data[f"{i}_R_cb"] = np.asarray(fr.R_cb, dtype=np.float64)
+        data[f"{i}_C_b"] = np.asarray(fr.C_b, dtype=np.float64)
+    with open(path, "wb") as f:  # through a handle so np.savez does not append ".npz" to the given name
+        np.savez(f, **data)
+
+
+def load_frames_cache(path: Path) -> list[BoardFrame]:
+    """Read a cache written by save_frames_cache. Anything that is not an .npz file — including the old pickle
+    caches — is refused, never unpickled."""
+    import zipfile
+    with open(path, "rb") as f:
+        if f.read(4) != b"PK\x03\x04":
+            raise ValueError(f"{path}: not an .npz frames cache (old pickle caches are refused: re-run detection)")
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            n = int(z["n_frames"][0])
+            if n < 0:
+                raise ValueError(f"negative n_frames {n}")
+            return [BoardFrame(int(z[f"{i}_t_ns"][0]), float(z[f"{i}_exposure_s"][0]), z[f"{i}_ids"].copy(),
+                               z[f"{i}_xy"].copy(), z[f"{i}_rows"].copy(), z[f"{i}_R_cb"].copy(), z[f"{i}_C_b"].copy())
+                    for i in range(n)]
+    except (KeyError, IndexError, ValueError, zipfile.BadZipFile, EOFError, OSError) as e:
+        raise ValueError(f"{path}: malformed frames cache ({e})") from e
+
+
 # ---------------------------------------------------------------------------------------------------------- CLI
 def board_frames_from_capture(cap, K: np.ndarray, dist: np.ndarray, board, det, min_corners: int = 12,
                               max_pnp_px: float = 3.0, every: int = 1) -> list[BoardFrame]:
@@ -271,12 +307,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--marker-mm", type=float, default=14.0)
     ap.add_argument("--dict", default="5x5_100")
     ap.add_argument("--every", type=int, default=1, help="use every N-th frame (consecutive frames give velocities)")
-    ap.add_argument("--frames-cache", type=Path, help="pickle of the detected board frames (written if missing)")
+    ap.add_argument("--frames-cache", type=Path, help="npz cache of the detected board frames (written if missing)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
-    profile = json.loads(a.profile.read_text())
+    profile = json.loads(a.profile.read_text(encoding="utf-8"))
     cap = load_capture(a.mcap, camera_id=a.camera)
+    if not cap.frames:
+        print(f"{a.mcap}: no frames from camera {a.camera}", file=sys.stderr)
+        return 2
     key = a.camera
     if decode_pair_header(cap.frames[0].image[0]) is not None:
         key = "2.wide"
@@ -295,13 +334,11 @@ def main(argv: list[str] | None = None) -> int:
     gyro = Gyro(tg, wg)
     board = make_board(a.squares, a.square_mm, a.marker_mm, a.dict)
     if a.frames_cache and a.frames_cache.exists():
-        import pickle
-        frames = pickle.loads(a.frames_cache.read_bytes())
+        frames = load_frames_cache(a.frames_cache)
     else:
         frames = board_frames_from_capture(cap, K, dist, board, make_detector(board), every=a.every)
         if a.frames_cache:
-            import pickle
-            a.frames_cache.write_bytes(pickle.dumps(frames))
+            save_frames_cache(a.frames_cache, frames)
     if len(frames) < 20:
         print(f"only {len(frames)} frames with the board", file=sys.stderr)
         return 1

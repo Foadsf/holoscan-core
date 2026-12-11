@@ -99,13 +99,16 @@ def run_steps(ph: Phone, steps: list[str], work: Path, out: Path, ledpulse: Path
             return
         cap = load_capture(ph.pull_and_clean(rid, rep, work))
         res[name] = {"extras": extras, "report_flash": rep.get("flash"),
+                     "period_effective": ((cap.session.get("controls") or {}).get("flash") or {}).get("period"),
                      "exposure": rep.get("session", {}).get("controls", {}).get("exposure"),
                      "analysis": analyse(cap)}
         (out / f"{name}.json").write_text(json.dumps(res[name], indent=1), encoding="utf-8")
         print(name, json.dumps(res[name]["analysis"])[:300], flush=True)
 
     if "alt" in steps:  # 0.1 per-frame alternation, AE converged then manual
-        one("alt2_linear", {"flash": "interleave", "flash_period": 2, "tonemap": "linear", "duration_ms": 4000},
+        # Period 2 does not exist: FlashPlan clamps it to 3, so the old alt2_linear step measured period 3 twice.
+        # alt3_linear is the same step at the real minimum period, differing from alt3_default only in tonemap.
+        one("alt3_linear", {"flash": "interleave", "flash_period": 3, "tonemap": "linear", "duration_ms": 4000},
             flash.alternation)
         one("alt3_default", {"flash": "interleave", "flash_period": 3, "duration_ms": 4000}, flash.alternation)
     if "lin" in steps or "lindef" in steps:  # 0.2 linearity: flash signal against exposure at a fixed ISO
@@ -172,9 +175,10 @@ def rs_step(ph: Phone, work: Path, out: Path, ledpulse: Path | None) -> dict:
         local = work / Path(log).name
         ph.adb("pull", log, str(local), check=True)
         ph.sh(f"rm -f {log}")
-        if ref_until is None:
-            ref_until = flash.read_ledlog(local)[1][0, 1] * 1e-9 - 0.1
         try:
+            if ref_until is None:
+                lg = flash.read_ledlog(local)[1]
+                ref_until = float(lg[0, 1]) * 1e-9 - 0.1 if len(lg) else None
             fits.append({"freq_hz": f, "duty": d, **flash.rsbands(cap, local, ref_until_s=ref_until)})
         except Exception as e:  # noqa: BLE001 - recorded as a failed fit
             fits.append({"freq_hz": f, "duty": d, "error": str(e)})

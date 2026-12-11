@@ -16,7 +16,7 @@ namespace holoscan_core {
 namespace {
 
 inline int reflect101(int i, int n) {
-    if (n == 1) return 0;
+    if (n <= 1) return 0;  // CO-15: n == 0 looped forever (i = 0 -> -2 -> 2 -> ...); n == 1 was already guarded
     while (i < 0 || i >= n) i = i < 0 ? -i : 2 * n - 2 - i;
     return i;
 }
@@ -24,6 +24,7 @@ inline int reflect101(int i, int n) {
 }  // namespace
 
 void box_blur(const float* in, int w, int h, int k, float* out) {
+    if (!in || !out || w <= 0 || h <= 0 || k <= 0) return;  // CO-15: a 0-size image must not reach reflect101's callers
     const int r = k / 2;
     std::vector<double> tmp(static_cast<size_t>(w) * h);
     const double inv = 1.0 / k;
@@ -140,6 +141,26 @@ std::shared_ptr<const UndistortMap> undistort_map(const Intrinsics& K, int w, in
         std::lock_guard<std::mutex> lk(mu);
         if (last && last->same(K, w, h)) return last;
     }
+    // CO-12: a zero/non-finite fx (or non-finite distortion) makes mx/my inf/NaN
+    // and the floor() cast below UB. Fall back to the identity map (callers treat
+    // a zero fx as "no calibration" elsewhere); undistort_image still bounds-checks.
+    bool dist_ok = true;
+    for (int i = 0; i < 5; ++i)
+        if (!std::isfinite(K.dist[i])) dist_ok = false;
+    if (!(K.fx > 0) || !(K.fy > 0) || !std::isfinite(K.fx) || !std::isfinite(K.fy) || !std::isfinite(K.cx) ||
+        !std::isfinite(K.cy) || !dist_ok) {
+        auto m = std::make_shared<UndistortMap>();
+        m->fx = K.fx; m->fy = K.fy; m->cx = K.cx; m->cy = K.cy;
+        std::memcpy(m->dist, K.dist, sizeof m->dist);
+        m->w = w; m->h = h;
+        const size_t n0 = static_cast<size_t>(std::max(w, 0)) * std::max(h, 0);
+        m->x0.assign(n0, 0); m->y0.assign(n0, 0); m->ax32.assign(n0, 0); m->ay32.assign(n0, 0);
+        for (int v = 0; v < h; ++v)
+            for (int u = 0; u < w; ++u) { m->x0[static_cast<size_t>(v) * w + u] = u; m->y0[static_cast<size_t>(v) * w + u] = v; }
+        std::lock_guard<std::mutex> lk(mu);
+        last = m;
+        return last;
+    }
     auto m = std::make_shared<UndistortMap>();
     m->fx = K.fx;
     m->fy = K.fy;
@@ -159,12 +180,21 @@ std::shared_ptr<const UndistortMap> undistort_map(const Intrinsics& K, int w, in
             K.distort_normalized((u - K.cx) / K.fx, (v - K.cy) / K.fy, &xd, &yd);
             const double mx = std::round((xd * K.fx + K.cx) * 32.0) / 32.0;
             const double my = std::round((yd * K.fy + K.cy) * 32.0) / 32.0;
-            const int x0 = static_cast<int>(std::floor(mx)), y0 = static_cast<int>(std::floor(my));
             const size_t k = static_cast<size_t>(v) * w + u;
+            // CO-12: out-of-range or non-finite distorted coordinates map outside the image (x0=-2 -> px() returns 0),
+            // avoiding both int-cast and uint8_t fractional-cast UB.
+            if (!std::isfinite(mx) || !std::isfinite(my) || std::fabs(mx) > 1e6 || std::fabs(my) > 1e6) {
+                m->x0[k] = -2;
+                m->y0[k] = -2;
+                m->ax32[k] = 0;
+                m->ay32[k] = 0;
+                continue;
+            }
+            const int x0 = static_cast<int>(std::floor(mx)), y0 = static_cast<int>(std::floor(my));
             m->x0[k] = x0;
             m->y0[k] = y0;
-            m->ax32[k] = static_cast<uint8_t>((mx - x0) * 32.0);  // exact: mx is a multiple of 1/32
-            m->ay32[k] = static_cast<uint8_t>((my - y0) * 32.0);
+            m->ax32[k] = static_cast<uint8_t>(std::min(std::max(static_cast<int>(std::lround((mx - x0) * 32.0)), 0), 32));
+            m->ay32[k] = static_cast<uint8_t>(std::min(std::max(static_cast<int>(std::lround((my - y0) * 32.0)), 0), 32));
         }
     }, 8);
     std::lock_guard<std::mutex> lk(mu);
@@ -175,6 +205,7 @@ std::shared_ptr<const UndistortMap> undistort_map(const Intrinsics& K, int w, in
 }  // namespace
 
 std::vector<uint8_t> undistort_image(const Intrinsics& K, const uint8_t* img, int w, int h, int stride) {
+    if (!img || w <= 0 || h <= 0 || stride < w) return {};
     std::vector<uint8_t> out(static_cast<size_t>(w) * h, 0);
     if (!K.has_distortion()) {
         for (int y = 0; y < h; ++y) std::memcpy(&out[static_cast<size_t>(y) * w], img + static_cast<size_t>(y) * stride, w);

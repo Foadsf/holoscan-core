@@ -4,12 +4,15 @@
 #include <algorithm>
 #include <cmath>
 
+#include "checked.hpp"
 #include "holoscan_core/pose.hpp"
 
 namespace holoscan_core {
 
 GyroIntegrator::GyroIntegrator(const std::vector<int64_t>& t_ns, const std::vector<V3>& w) {
-    const size_t n = t_ns.size();
+    // CO-10: the constructor assumed w.size() == t_ns.size(); truncate to the
+    // shorter stream instead of reading past it.
+    const size_t n = std::min(t_ns.size(), w.size());
     t0_ns = n ? t_ns[0] : 0;
     t.resize(n);
     for (size_t k = 0; k < n; ++k) t[k] = static_cast<double>(t_ns[k] - t0_ns) * 1e-9;
@@ -28,14 +31,20 @@ GyroIntegrator::GyroIntegrator(const std::vector<int64_t>& t_ns, const std::vect
 
 void GyroIntegrator::locate(double ts, int* k, double* a) const {
     const int n = static_cast<int>(t.size());
+    if (n < 2) {  // CO-10: n == 0 made min(i, -2) select 0 and read t[1]; n == 1 likewise
+        *k = 0;
+        *a = 0;
+        return;
+    }
     int i = static_cast<int>(std::upper_bound(t.begin(), t.end(), ts) - t.begin()) - 1;
     i = std::max(0, std::min(i, n - 2));
     const double dt = t[i + 1] - t[i];
     *k = i;
-    *a = std::max(0.0, std::min(1.0, (ts - t[i]) / dt));
+    *a = dt > 0 ? std::max(0.0, std::min(1.0, (ts - t[i]) / dt)) : 0.0;  // duplicate timestamps: dt == 0
 }
 
 M3 GyroIntegrator::rotation_s(double ts, const V3* db) const {
+    if (t.size() < 2 || theta.empty() || R.empty()) return eye3();  // CO-10: empty/short stream
     int k;
     double a;
     locate(ts, &k, &a);
@@ -56,16 +65,20 @@ std::vector<double> FrameTiming::anchors(const GyroIntegrator& g, double t_d) co
 
 FrameTiming FrameTiming::with_readout(double scale) const {
     FrameTiming r = *this;
-    if (scale == 1.0) return r;
+    if (scale == 1.0 || !std::isfinite(scale)) return r;  // CO-12: llround(inf/NaN) is UB
     for (int f = 0; f < n(); ++f) {
-        r.t_sensor_ns[f] -= static_cast<int64_t>(std::llround((scale - 1.0) * skew_s[f] * 0.5e9));
+        const double d_ns = (scale - 1.0) * skew_s[f] * 0.5e9;
+        const int64_t delta = llround_clamped(std::min(std::max(d_ns, -1.0e15), 1.0e15));
+        r.t_sensor_ns[f] -= delta;
         r.skew_s[f] = scale * skew_s[f];
     }
     return r;
 }
 
 V3 interp3(const std::vector<int64_t>& ts, const std::vector<V3>& v, double t_ns) {
-    const size_t n = ts.size();
+    // CO-10: empty input read ts[0]/v[0]; mismatched sizes read past the shorter one.
+    if (ts.empty() || v.empty()) return V3{};
+    const size_t n = std::min(ts.size(), v.size());
     const double x = t_ns - static_cast<double>(ts[0]);
     if (x <= 0.0) return v[0];
     if (x >= static_cast<double>(ts[n - 1] - ts[0])) return v[n - 1];
@@ -84,7 +97,8 @@ Preint preintegrate(const GyroIntegrator& g, const std::vector<int64_t>& t_acc, 
                     int64_t ta, int64_t tb, const V3& db) {
     Preint p;
     p.dt = static_cast<double>(tb - ta) * 1e-9;
-    const int n = std::max({static_cast<int>(std::ceil(p.dt * 1000.0)), 20, 4});
+    const double nd = std::ceil(std::min(std::max(p.dt * 1000.0, 20.0), 1.0e6));
+    const int n = std::isfinite(nd) ? static_cast<int>(nd) : 20;
     const double h = p.dt / n;
     std::vector<M3> Rk(n + 1);
     std::vector<V3> aw(n + 1);
@@ -165,9 +179,9 @@ void Intrinsics::undistort_normalized(double xd, double yd, double* xo, double* 
     const double k1 = dist[0], k2 = dist[1], p1 = dist[2], p2 = dist[3], k3 = dist[4];
     double x = xd, y = yd;
     for (int it = 0; it < 30; ++it) {
-        double fx, fy;
-        distort_normalized(x, y, &fx, &fy);
-        const double rx = fx - xd, ry = fy - yd;
+        double ux, uy;
+        distort_normalized(x, y, &ux, &uy);
+        const double rx = ux - xd, ry = uy - yd;
         if (std::max(std::fabs(rx), std::fabs(ry)) < 1e-15) break;
         const double r2 = x * x + y * y;
         const double rad = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
@@ -177,6 +191,7 @@ void Intrinsics::undistort_normalized(double xd, double yd, double* xo, double* 
         const double j21 = j12;
         const double j22 = rad + y * y * drad + 6 * p1 * y + 2 * p2 * x;
         const double det = j11 * j22 - j12 * j21;
+        if (det == 0 || !std::isfinite(det)) break;  // CO-10: division by a zero Jacobian -> inf/NaN
         x -= (j22 * rx - j12 * ry) / det;
         y -= (j11 * ry - j21 * rx) / det;
     }

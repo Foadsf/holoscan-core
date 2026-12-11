@@ -15,11 +15,19 @@ def frame_blur_px(gyro, t_sensor_ns: np.ndarray, exposure_s: np.ndarray, f_px: f
                   b_g: np.ndarray | None = None, samples: int = 5) -> np.ndarray:
     """(n,) blur length in pixels: mean over the exposure window of |omega - b_g| * f * exposure."""
     dt = np.diff(gyro.t)
-    w = gyro.theta / dt[:, None]                      # rate per gyro interval (camera frame), rad/s
+    if len(dt) == 0:
+        raise ValueError("frame_blur_px needs at least 2 gyro samples")
+    # Rate per gyro interval; a zero-length interval (duplicate timestamp) carries no rotation, so its rate is 0
+    # rather than 0/0 = NaN.
+    w = np.divide(gyro.theta, dt[:, None], out=np.zeros_like(gyro.theta), where=dt[:, None] != 0)
     if b_g is not None:
         w = w - np.asarray(b_g, dtype=np.float64)
     tm = 0.5 * (gyro.t[:-1] + gyro.t[1:])
-    t0 = (np.asarray(t_sensor_ns, dtype=np.float64) - gyro.t0_ns) * 1e-9 + t_d
+    t_arr = np.asarray(t_sensor_ns)
+    if np.issubdtype(t_arr.dtype, np.integer):
+        t0 = (t_arr.astype(np.int64) - np.int64(gyro.t0_ns)) * 1e-9 + t_d
+    else:
+        t0 = (t_arr.astype(np.float64) - float(gyro.t0_ns)) * 1e-9 + t_d
     exp = np.asarray(exposure_s, dtype=np.float64)
     ts = t0[:, None] + exp[:, None] * np.linspace(0.0, 1.0, samples)[None, :]
     wi = np.stack([np.interp(ts.ravel(), tm, w[:, k]) for k in range(3)], 1).reshape(len(t0), samples, 3)

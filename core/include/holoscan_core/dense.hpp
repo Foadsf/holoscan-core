@@ -106,6 +106,17 @@ struct Mesh {
     std::vector<uint8_t> colors;  // sRGB per vertex (3 bytes), or empty: no colour
 };
 
+// Every face index in range and the arrays well-formed; exporters and colour_mesh
+// must reject (not read through) a mesh that fails this (CO-8).
+inline bool mesh_valid(const Mesh& m) {
+    if (m.vertices.size() % 3 != 0 || m.faces.size() % 3 != 0) return false;
+    const size_t nv = m.vertices.size() / 3;
+    if (!m.colors.empty() && m.colors.size() != 3 * nv) return false;
+    for (int32_t f : m.faces)
+        if (f < 0 || static_cast<size_t>(f) >= nv) return false;
+    return true;
+}
+
 class TsdfVolume {
 public:
     TsdfVolume(double voxel_size, double truncation);

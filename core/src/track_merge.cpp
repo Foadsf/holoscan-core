@@ -12,6 +12,7 @@
 #include <numeric>
 #include <vector>
 
+#include "checked.hpp"
 #include "holoscan_core/dense.hpp"  // popcount32
 #include "parallel.hpp"
 
@@ -121,6 +122,7 @@ std::array<double, 2> map_offset(const void* c, double du, double dv) {
     const MapCtx& m = *static_cast<const MapCtx*>(c);
     if (m.identity) return {m.u0 + du, m.v0 + dv};
     const V3 x = m.H * v3(m.ua + m.scale * du, m.va + m.scale * dv, 1.0);
+    if (x[2] == 0 || !std::isfinite(x[2])) return {1e9, 1e9};  // CO-12: x[2]==0 -> inf/NaN, lround UB in brief256
     const double xn = (x[0] / x[2] - m.K->cx) / m.K->fx, yn = (x[1] / x[2] - m.K->cy) / m.K->fy;
     double xd = xn, yd = yn;
     if (m.K->has_distortion()) m.K->distort_normalized(xn, yn, &xd, &yd);
@@ -148,13 +150,16 @@ std::string TrackMergeInfo::json() const {
 }
 
 bool brief256(const GrayImage& g, const void* ctx, PatternMap map, uint32_t out[8]) {
+    if (!g.data || g.width <= 0 || g.height <= 0 || g.stride < g.width || !out) return false;  // CO-2/CO-16
     const auto& pat = pattern();
     for (int i = 0; i < 8; ++i) out[i] = 0;
     for (int k = 0; k < kBits; ++k) {
         const auto a = map(ctx, pat[k][0], pat[k][1]);
         const auto b = map(ctx, pat[k][2], pat[k][3]);
-        const int ax = static_cast<int>(std::lround(a[0])), ay = static_cast<int>(std::lround(a[1]));
-        const int bx = static_cast<int>(std::lround(b[0])), by = static_cast<int>(std::lround(b[1]));
+        if (!std::isfinite(a[0]) || !std::isfinite(a[1]) || !std::isfinite(b[0]) || !std::isfinite(b[1]))
+            return false;  // CO-12
+        const int ax = finite_clamped_int(a[0], -1000000, 1000000, -1), ay = finite_clamped_int(a[1], -1000000, 1000000, -1);
+        const int bx = finite_clamped_int(b[0], -1000000, 1000000, -1), by = finite_clamped_int(b[1], -1000000, 1000000, -1);
         if (ax < 1 || ay < 1 || bx < 1 || by < 1 || ax >= g.width - 1 || bx >= g.width - 1 || ay >= g.height - 1 ||
             by >= g.height - 1)
             return false;
@@ -197,6 +202,9 @@ Tracks merge_tracks_long_range(const std::vector<GrayImage>& imgs, const Tracks&
     TrackMergeInfo inf;
     inf.tracks_before = tr.n_tracks;
     const int n = static_cast<int>(imgs.size());
+    // CO-14/CO-16: unchecked frame/track ids and R_cw[anchors[b]] indexing.
+    if (imgs.empty() || !tracks_valid(tr, n) || R_cw.size() != imgs.size()) return tr;
+    if (p.anchor_every <= 0 || p.min_inliers < 0) return tr;
     // observations per frame, and each track's frames
     std::vector<std::vector<int>> obs_of(n);
     for (size_t o = 0; o < tr.size(); ++o) obs_of[tr.frame[o]].push_back(static_cast<int>(o));

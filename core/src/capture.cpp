@@ -69,8 +69,8 @@ void encode_frame_header(const FrameHeaderV1& h, uint8_t out[kFrameHeaderBytes])
 }
 
 bool decode_frame_header(const uint8_t* in, size_t n, FrameHeaderV1* h) {
-    if (n < kFrameHeaderBytes || get<uint32_t>(in, 0) != kFrameMagic || get<uint16_t>(in, 4) != kFrameVersion ||
-        get<uint16_t>(in, 6) < kFrameHeaderBytes)
+    if (!in || !h || n < kFrameHeaderBytes || get<uint32_t>(in, 0) != kFrameMagic ||
+        get<uint16_t>(in, 4) != kFrameVersion || get<uint16_t>(in, 6) < kFrameHeaderBytes)
         return false;
     h->t_sensor_ns = get<int64_t>(in, 8);
     h->exposure_ns = get<int64_t>(in, 16);
@@ -98,21 +98,42 @@ bool decode_frame_header(const uint8_t* in, size_t n, FrameHeaderV1* h) {
     h->chroma_format = get<uint8_t>(in, 120);
     h->chroma_subsample = get<uint8_t>(in, 121);
     h->colour_encoding = get<uint8_t>(in, 122);
+    // CO-2: every image consumer indexes rows as y * row_stride + x with x < width,
+    // so a stride below the width reads out of bounds. Zero-size frames are invalid.
+    if (h->width == 0 || h->height == 0 || h->row_stride < h->width) return false;
     return true;
+}
+
+size_t frame_payload_size(const FrameHeaderV1& h) {
+    if (h.pixel_format != kPixY8 || h.width == 0 || h.height == 0 || h.row_stride < h.width) return 0;
+    const uint64_t y64 = static_cast<uint64_t>(h.row_stride) * h.height;
+    if (y64 > SIZE_MAX) return 0;
+    uint64_t total = y64;
+    if (h.chroma_format == kChromaCbCr8) {
+        if (h.chroma_subsample == 0) return 0;
+        const size_t cb = chroma_bytes(h.width, h.height, h.chroma_subsample);
+        if (cb == 0 || cb > SIZE_MAX - total) return 0;
+        total += cb;
+    }
+    return static_cast<size_t>(total);
 }
 
 size_t chroma_bytes(int width, int height, int s) {
     if (s <= 0 || width <= 0 || height <= 0) return 0;
-    return 2 * static_cast<size_t>((width + s - 1) / s) * static_cast<size_t>((height + s - 1) / s);
+    const uint64_t cw = (static_cast<uint64_t>(width) + s - 1) / s;
+    const uint64_t ch = (static_cast<uint64_t>(height) + s - 1) / s;
+    if (cw > SIZE_MAX / 2 || ch > (SIZE_MAX / 2) / cw) return 0;
+    return static_cast<size_t>(2 * cw * ch);
 }
 
 ChromaPlane chroma_plane(const FrameHeaderV1& h, const uint8_t* payload) {
     ChromaPlane c;
     if (!payload || h.pixel_format != kPixY8 || h.chroma_format != kChromaCbCr8 || h.chroma_subsample == 0) return c;
-    const size_t y_bytes = static_cast<size_t>(h.row_stride) * h.height;
+    const uint64_t y_bytes = static_cast<uint64_t>(h.row_stride) * h.height;
     const int s = h.chroma_subsample;
-    if (y_bytes + chroma_bytes(h.width, h.height, s) > h.payload_bytes) return c;
-    c.cbcr = payload + y_bytes;
+    const size_t cb = chroma_bytes(h.width, h.height, s);
+    if (cb == 0 || y_bytes > SIZE_MAX || y_bytes + cb > static_cast<uint64_t>(h.payload_bytes)) return c;
+    c.cbcr = payload + static_cast<size_t>(y_bytes);
     c.w = (h.width + s - 1) / s;
     c.h = (h.height + s - 1) / s;
     c.sub = s;
@@ -128,7 +149,7 @@ void encode_sensor_event(const SensorEventV1& e, uint8_t out[kSensorEventBytes])
 }
 
 bool decode_sensor_event(const uint8_t* in, size_t n, SensorEventV1* e) {
-    if (n < kSensorEventBytes) return false;
+    if (!in || !e || n < kSensorEventBytes) return false;
     e->t_ns = get<int64_t>(in, 0);
     e->type = get<int32_t>(in, 8);
     e->accuracy = get<int32_t>(in, 12);
@@ -167,6 +188,10 @@ bool CaptureWriter::open(const std::string& path, const std::string& library, co
 
 bool CaptureWriter::write_frame(const std::string& camera_id, const FrameHeaderV1& h, const uint8_t* pixels,
                                 uint64_t publish_time_ns) {
+    // CO-3: an inflated payload_bytes would make write_message read past the
+    // caller's buffer; a null pixels pointer would crash. The expected size is
+    // computed from the header (Y plane + chroma tail) and must match exactly.
+    if (!pixels || h.payload_bytes != frame_payload_size(h)) return false;
     auto it = camera_channels_.find(camera_id);
     if (it == camera_channels_.end()) {
         const uint16_t ch = mcap_.add_channel(frame_schema_, "/camera/" + camera_id + "/image", kMessageEncoding,

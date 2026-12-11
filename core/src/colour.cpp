@@ -81,9 +81,11 @@ double bilinear(const uint8_t* base, int w, int h, int stride, int step, double 
 
 // Rolling-shutter projection (project_rs without the image bounds): pixel, row and z in that row's camera.
 bool project(const RowPoseView& v, const float* X, double* u, double* row, double* z) {
+    if (v.height <= 0 || v.width <= 0 || !v.R || !v.C || !X) return false;  // CO-19
     double r = 0.5 * (v.height - 1), uu = 0, vv = 0, zc = 0;
     for (int it = 0; it < 3; ++it) {
-        const int ri = std::min(std::max(static_cast<int>(std::lround(r)), 0), v.height - 1);
+        const double rc = std::min(std::max(r, 0.0), static_cast<double>(v.height - 1));
+        const int ri = std::min(std::max(static_cast<int>(std::lround(rc)), 0), v.height - 1);
         const double* R = v.R + 9 * ri;
         const double* C = v.C + 3 * ri;
         const double d0 = X[0] - C[0], d1 = X[1] - C[1], d2 = X[2] - C[2];
@@ -91,6 +93,7 @@ bool project(const RowPoseView& v, const float* X, double* u, double* row, doubl
         if (zc <= 1e-6) return false;
         uu = v.fx * (R[0] * d0 + R[3] * d1 + R[6] * d2) / zc + v.cx;
         vv = v.fy * (R[1] * d0 + R[4] * d1 + R[7] * d2) / zc + v.cy;
+        if (!std::isfinite(vv) || !std::isfinite(uu)) return false;  // CO-12
         if (std::fabs(vv - r) < 0.25) break;
         r = vv;
     }
@@ -128,6 +131,7 @@ bool sample_linear_rgb(const ColourSource& s, double u, double v, float rgb[3], 
 }
 
 void colour_mesh(Mesh* m, const std::vector<ColourSource>& views, const ColourOptions& o, ColourStats* st) {
+    if (!m || !mesh_valid(*m)) return;  // CO-8: face indices are read unchecked below
     const auto t0 = std::chrono::steady_clock::now();
     const size_t nv = m->vertices.size() / 3, nf = m->faces.size() / 3;
     ColourStats stats;

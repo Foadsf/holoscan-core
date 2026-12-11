@@ -101,6 +101,11 @@ bool NativeCapture::offer_frame(const uint8_t* header128, const uint8_t* plane, 
     s->arrival_ns = arrival_ns;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (stopping_) {
+            free_.push_back(s);
+            dropped_frames_++;
+            return false;
+        }
         ready_frames_.push_back(s);
     }
     cv_.notify_one();

@@ -16,13 +16,17 @@ namespace {
 
 // Left anchor of the bracketing interval, clipped so that k0 + 1 is valid (sfm.interp_weights, order 2).
 inline int left_anchor(int frame, double t, const std::vector<double>& anchors) {
+    // CO-14: frame out of range read anchors[frame] OOB; n == 1 made k0+1 OOB.
     const int n = static_cast<int>(anchors.size());
+    if (n < 2 || frame < 0 || frame >= n) return 0;
     const int ia = t >= anchors[frame] ? frame : frame - 1;
     return std::max(0, std::min(ia, n - 2));
 }
 
 inline void lagrange2(const std::vector<double>& a, int k0, double t, double* w0, double* w1) {
+    if (k0 < 0 || k0 + 1 >= static_cast<int>(a.size())) { *w0 = 1; *w1 = 0; return; }  // CO-14
     const double T0 = a[k0], T1 = a[k0 + 1];
+    if (T0 == T1) { *w0 = 1; *w1 = 0; return; }  // CO-14: duplicate anchors -> 0/0 NaN
     *w0 = (t - T1) / (T0 - T1);
     *w1 = (t - T0) / (T1 - T0);
 }
@@ -51,8 +55,9 @@ inline void proj_jac(const Intrinsics& K, const V3& pc, const M3& R, double JX[6
 // ------------------------------------------------------------------------------------------- RsProblem
 RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming& tm, const Tracks& tr,
                      double scale_ref, const ViSetup* vi, const std::vector<char>* keyframe)
-    : K_(K), g_(g), tm_(tm), tr_(tr), scale_ref_(scale_ref), vi_(vi != nullptr), n_(tm.n()), m_(tr.n_tracks),
-      nobs_(static_cast<int>(tr.size())) {
+    : K_(K), g_(g), tm_(tm), tr_(tr), scale_ref_(scale_ref),
+      vi_(vi != nullptr && vi->intra != nullptr),  // CO-14: a null intra was dereferenced below
+      n_(tm.n()), m_(tr.n_tracks), nobs_(static_cast<int>(tr.size())) {
     st_.m = m_;
     st_.pt0 = 3 * (n_ - 1);
     st_.na = 3 * (n_ - 1) + 4 + (vi_ ? 1 + 3 * n_ + 6 + (vi->readout > 0 ? 1 : 0) : 0);
@@ -239,7 +244,10 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
             }
             int b = f + 1;
             while (!kf[b]) ++b;
-            const double T = a0[b] - a0[a], u = (a0[f] - a0[a]) / T;
+            // CO-14: duplicate anchors make T == 0 (u = 0/0 NaN) and s0 == 0 makes T/s0 inf.
+            const double T = a0[b] - a0[a];
+            const double Ts = T > 0 ? T : 1.0, s0s = s0 != 0 ? s0 : 1.0;
+            const double u = T > 0 ? (a0[f] - a0[a]) / T : 0.0;
             for (int c = 0; c < 3; ++c) {
                 auto& pp = pro[cP(f) + c];
                 st_.chain_order[cP(f) + c] = ch++;
@@ -252,8 +260,8 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
                              h01 = -2 * u * u * u + 3 * u * u, h11 = u * u * u - u * u;
                 if (a >= 1) pp.emplace_back(cco[cP(a) + c], h00);
                 pp.emplace_back(cco[cP(b) + c], h01);
-                pp.emplace_back(cco[cV(a) + c], T / s0 * h10);
-                pp.emplace_back(cco[cV(b) + c], T / s0 * h11);
+                pp.emplace_back(cco[cV(a) + c], Ts / s0s * h10);
+                pp.emplace_back(cco[cV(b) + c], Ts / s0s * h11);
             }
             if (vi_)
                 for (int c = 0; c < 3; ++c) {
@@ -261,8 +269,8 @@ RsProblem::RsProblem(const Intrinsics& K, const GyroIntegrator& g, const FrameTi
                     st_.chain_order[cV(f) + c] = ch++;
                     const double d00 = 6 * u * u - 6 * u, d10 = 3 * u * u - 4 * u + 1, d01 = -6 * u * u + 6 * u,
                                  d11 = 3 * u * u - 2 * u;
-                    if (a >= 1) pv.emplace_back(cco[cP(a) + c], s0 / T * d00);
-                    pv.emplace_back(cco[cP(b) + c], s0 / T * d01);
+                    if (a >= 1) pv.emplace_back(cco[cP(a) + c], s0s / Ts * d00);
+                    pv.emplace_back(cco[cP(b) + c], s0s / Ts * d01);
                     pv.emplace_back(cco[cV(a) + c], d10);
                     pv.emplace_back(cco[cV(b) + c], d11);
                 }
@@ -619,7 +627,7 @@ bool linear_init(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming
     const int n = tm.n(), m = tr.n_tracks, N = static_cast<int>(tr.size());
     const int iters = 5;
     const double huber_px = 1.5, reject_px = 8.0;
-    if (n < 2 || m < 1) return false;
+    if (n < 2 || m < 1 || !tracks_valid(tr, n)) return false;  // CO-14/CO-16
     const std::vector<double> an = tm.anchors(g, t_d0);
     std::vector<V3> d(N);
     std::vector<int> k0(N);
@@ -734,6 +742,7 @@ bool linear_init(const Intrinsics& K, const GyroIntegrator& g, const FrameTiming
             for (auto& v : depth) v = -v;
             med = -med;
         }
+        if (med == 0) break;  // CO-14: s = 1/0 -> inf positions
         const double s = 1.0 / med;
         for (auto& p : P) p = s * p;
         for (auto& v : depth) v *= s;
@@ -790,6 +799,11 @@ SfmResult bundle_adjust(const Intrinsics& K, const GyroIntegrator& g, const Fram
                         const std::atomic<bool>* cancel) {
     const int n = tm.n();
     SfmResult res;
+    // CO-14: n == 0 made norm(P0[n-1]) OOB; mismatched P0/X0 sizes and invalid
+    // tracks made the solver index out of bounds. Return an empty result.
+    if (n < 2 || !tracks_valid(tr0, n) || static_cast<int>(P0.size()) != n ||
+        static_cast<int>(X0.size()) != tr0.n_tracks)
+        return res;
     res.tracks = tr0;
     Tracks& tr = res.tracks;
     std::vector<double> x;
@@ -874,6 +888,9 @@ std::vector<M3> position_covariance(const Intrinsics& K, const GyroIntegrator& g
                                     const SfmResult& sfm, double outlier_px) {
     const Tracks& tr = sfm.tracks;
     const int n = static_cast<int>(sfm.positions.size());
+    if (n < 2 || n != tm.n() || !tracks_valid(tr, tm.n()) || static_cast<int>(sfm.points.size()) != tr.n_tracks ||
+        !(sfm.rms_px > 0))
+        return std::vector<M3>(std::max(n, 0), zero3());  // CO-14: rms == 0 -> inv_r2 inf
     const std::vector<double> an = tm.anchors(g, sfm.t_d);
     std::vector<int> first(3 * n);
     for (int i = 0; i < 3 * n; ++i) first[i] = std::max(0, 3 * (i / 3 - 1));  // blocks (k, k+1) coupled

@@ -198,9 +198,10 @@ class Capture:
     stats: dict
     metadata: dict[str, dict[str, str]]
     frames: list[Frame]
-    sensors: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N, 8): t_ns, accuracy, v0..v5
+    sensors: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N, 8) float64: t_ns, accuracy, v0..v5
     data_crc_ok: bool | None = None
     summary_crc_ok: bool | None = None
+    sensor_t_ns: dict[int, np.ndarray] = field(default_factory=dict)  # type -> (N,) int64 exact ns timestamps
 
     def sensor(self, *types: int) -> tuple[int, np.ndarray] | None:
         """First available sensor stream among types (preference order)."""
@@ -209,10 +210,26 @@ class Capture:
                 return t, self.sensors[t]
         return None
 
+    def sensor_times(self, typ: int) -> np.ndarray:
+        """Exact int64 nanosecond timestamps for sensor stream `typ`."""
+        if typ in self.sensor_t_ns:
+            return self.sensor_t_ns[typ]
+        return self.sensors[typ][:, 0].astype(np.int64)
+
 
 def _json_attachment(f, name: str) -> dict:
+    """One JSON attachment, or {} when absent. A malformed attachment (or a non-object) is a ValueError naming it:
+    silently substituting {} would hide a corrupt device/session record."""
     raw = f.attachments.get(name)
-    return json.loads(raw.decode()) if raw else {}
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(f"attachment {name}: not valid JSON ({e})") from e
+    if not isinstance(obj, dict):
+        raise ValueError(f"attachment {name}: expected a JSON object, got {type(obj).__name__}")
+    return obj
 
 
 def load_capture(path: str | Path, camera_id: str | None = None, load_images: bool = True) -> Capture:
@@ -224,13 +241,26 @@ def load_capture(path: str | Path, camera_id: str | None = None, load_images: bo
     frames: list[Frame] = []
     events: dict[int, list[tuple]] = {}
     for m in f.messages:
-        sid, _topic, _enc, meta = f.channels[m.channel_id]
+        ch = f.channels.get(m.channel_id)
+        if ch is None:
+            raise ValueError(f"message references unknown channel id {m.channel_id}")
+        sid, _topic, _enc, meta = ch
         kind = schema_kind.get(sid)
         if kind == FRAME_SCHEMA:
             cam = meta.get("camera_id", "0")
             if camera_id is not None and cam != camera_id:
                 continue
             h = FrameHeader.decode(m.data)
+            if h.width <= 0 or h.height <= 0:
+                raise ValueError(f"frame {h.frame_number}: non-positive size {h.width}x{h.height}")
+            if h.row_stride < h.width:
+                raise ValueError(f"frame {h.frame_number}: row_stride {h.row_stride} < width {h.width}")
+            if h.payload_bytes > len(m.data) - FRAME_HEADER_BYTES:
+                raise ValueError(f"frame {h.frame_number}: payload_bytes {h.payload_bytes} exceeds the "
+                                 f"{len(m.data) - FRAME_HEADER_BYTES}-byte message payload")
+            if h.row_stride * h.height > h.payload_bytes:
+                raise ValueError(f"frame {h.frame_number}: row_stride {h.row_stride} x height {h.height} "
+                                 f"exceeds payload_bytes {h.payload_bytes}")
             img = np.empty((0, 0), np.uint8)
             chroma = None
             if load_images and h.pixel_format == PIX_Y8:
@@ -244,15 +274,24 @@ def load_capture(path: str | Path, camera_id: str | None = None, load_images: bo
                         -(-h.height // s), -(-h.width // s), 2).copy()
             frames.append(Frame(cam, h, img, chroma))
         elif kind == SENSOR_SCHEMA:
+            if len(m.data) < SENSOR_EVENT_BYTES:
+                raise ValueError(f"sensor message is {len(m.data)} bytes, shorter than {SENSOR_EVENT_BYTES}")
             t, typ, acc, *v = _EVT.unpack_from(m.data, 0)
             events.setdefault(typ, []).append((t, acc, *v))
     frames.sort(key=lambda fr: fr.header.t_sensor_ns)
     sensors = {}
+    sensor_t_ns = {}
     for typ, rows in events.items():
-        a = np.array(rows, dtype=np.float64)
-        a = a[np.argsort(a[:, 0], kind="stable")]
-        a[:, 0] = np.array(sorted(r[0] for r in rows), dtype=np.int64)  # exact ns survive the float cast
-        sensors[typ] = a
+        rows.sort(key=lambda r: r[0])
+        ts = np.array([r[0] for r in rows], dtype=np.int64)
+        # A zero-length interval is unusable downstream (gyro integration and blur divide by dt): keep the first
+        # sample of each distinct nanosecond timestamp.
+        keep = np.ones(len(ts), bool)
+        keep[1:] = ts[1:] != ts[:-1]
+        # Keep exact 64-bit ns timestamps in sensor_t_ns (int64 works identically on Windows, macOS ARM64, and Linux;
+        # np.longdouble is only float64 on Windows/ARM64), while keeping sensors[typ] as float64 for scipy/cv2/JSON.
+        sensor_t_ns[typ] = ts[keep]
+        sensors[typ] = np.array([r for r, k in zip(rows, keep) if k], dtype=np.float64)
     return Capture(Path(path), f.library, _json_attachment(f, "device.json"), _json_attachment(f, "session.json"),
                    _json_attachment(f, "stats.json"), f.metadata, frames, sensors, f.data_crc_ok,
-                   f.summary_crc_ok)
+                   f.summary_crc_ok, sensor_t_ns)

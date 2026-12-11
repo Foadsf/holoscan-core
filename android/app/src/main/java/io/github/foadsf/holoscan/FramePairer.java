@@ -168,7 +168,10 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
     @Override
     public synchronized void onImageAvailable(ImageReader reader) {
         Image img;
-        while ((img = reader.acquireNextImage()) != null) {
+        // A callback already queued on this handler can still run after close(): acquireNextImage() on a closed
+        // reader throws IllegalStateException on the camera thread, which has no handler for it (AN-12).
+        try {
+            while ((img = reader.acquireNextImage()) != null) {
             if (stereoChecked < STEREO_CHECK_FRAMES) {
                 Image.Plane y = img.getPlanes()[0];
                 if (stereoHeader(y.getBuffer(), y.getPixelStride(), width, height)) stereoHeaders++;
@@ -190,6 +193,9 @@ final class FramePairer implements ImageReader.OnImageAvailableListener {
                 images.put(ts, img);
                 trimImages();
             }
+            }
+        } catch (IllegalStateException e) {
+            // the reader was closed while this callback was queued: nothing left to drain
         }
     }
 

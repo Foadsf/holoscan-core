@@ -158,7 +158,11 @@ def accel_noise_density(t_ns: np.ndarray, acc: np.ndarray, f_lo: float = 30.0, s
     """White-noise density (m/s^2/sqrt(Hz)) of the accelerometer: median of the averaged periodogram between
     f_lo and 0.8 x Nyquist, where handheld motion (< 15 Hz) has no power. An on-chip low-pass filter makes this
     an underestimate, which only makes the scale estimator assume more visual noise (the safe direction)."""
-    fs = 1e9 / float(np.median(np.diff(t_ns)))
+    _dt = float(np.median(np.diff(t_ns)))
+    if not np.isfinite(_dt) or _dt <= 0:
+        raise ValueError("accel_noise_density: accelerometer timestamps are not strictly increasing "
+                         f"(median interval {_dt} ns)")
+    fs = 1e9 / _dt
     x = acc - acc.mean(0)
     nseg = len(x) // seg
     if nseg < 1 or fs * 0.4 <= f_lo:

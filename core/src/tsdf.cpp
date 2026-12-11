@@ -29,6 +29,14 @@ inline int64_t pack(int x, int y, int z) {
     const int64_t o = 1 << 20;
     return ((x + o) & 0x1FFFFF) | (((y + o) & 0x1FFFFF) << 21) | (((z + o) & 0x1FFFFF) << 42);
 }
+// CO-13: pack() masks coordinates to 21 bits, so anything beyond +/-2^20 aliases
+// silently onto another block. Range-check first; out-of-range voxels are skipped.
+inline bool pack_checked(int x, int y, int z, int64_t* key) {
+    const int64_t o = 1 << 20;
+    if (x < -o || x >= o || y < -o || y >= o || z < -o || z >= o) return false;
+    *key = pack(x, y, z);
+    return true;
+}
 
 inline int floordiv(int a, int b) { return (a >= 0) ? a / b : -((-a + b - 1) / b); }
 
@@ -55,9 +63,10 @@ struct TsdfVolume::Impl {
     double vsize, trunc;
     std::unordered_map<int64_t, Block> blocks;
 
-    Block& block_at(int bx, int by, int bz) { return blocks[pack(bx, by, bz)]; }
     const Block* find_block(int bx, int by, int bz) const {
-        auto it = blocks.find(pack(bx, by, bz));
+        int64_t key;
+        if (!pack_checked(bx, by, bz, &key)) return nullptr;
+        auto it = blocks.find(key);
         return it == blocks.end() ? nullptr : &it->second;
     }
     // Voxel (integer grid) value lookup; returns false when unobserved.
@@ -74,8 +83,12 @@ struct TsdfVolume::Impl {
     int64_t last_key = INT64_MIN;
     Block* last = nullptr;
     void update(int x, int y, int z, float sdf, float weight) {
+        // CO-13: enforce the same 21-bit voxel range for update, carve, and extract (including x+1 corners in extract).
+        int64_t vkey;
+        if (!pack_checked(x, y, z, &vkey) || !pack_checked(x + 1, y + 1, z + 1, &vkey)) return;
         const int bx = floordiv(x, kB), by = floordiv(y, kB), bz = floordiv(z, kB);
-        const int64_t key = pack(bx, by, bz);
+        int64_t key;
+        if (!pack_checked(bx, by, bz, &key)) return;
         if (key != last_key) {
             last = &blocks[key];
             last_key = key;
@@ -97,6 +110,10 @@ void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_s
 void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_step, float max_depth,
                            const uint8_t* level) {
     const double vs = impl_->vsize, mu = impl_->trunc;
+    // CO-13: voxel_size <= 0 or non-finite makes step inf/UB; truncation <= 0 divides by zero at sdf / mu.
+    if (!std::isfinite(vs) || !(vs > 0) || !std::isfinite(mu) || !(mu > 0) || !depth || v.width <= 0 || v.height <= 0 ||
+        !(v.fx > 0) || !(v.fy > 0) || !v.R || !v.C)
+        return;
     pixel_step = std::max(pixel_step, 1);
     for (int y = 0; y < v.height; y += pixel_step) {
         const double* R = v.R + 9 * y;
@@ -112,13 +129,22 @@ void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_s
             double dir[3];
             for (int i = 0; i < 3; ++i) dir[i] = (R[3 * i] * xc + R[3 * i + 1] * yc + R[3 * i + 2]) / n;
             const double r = z * n;  // range along the ray
-            const int steps = static_cast<int>(std::ceil(2 * mu / (0.5 * vs)));
+            // CO-13/CO-12: cap the band walk (a huge mu/vs ratio is not a real band)
+            // and skip non-finite voxel coords instead of casting them to int (UB).
+            const double steps_d = std::ceil(2 * mu / (0.5 * vs));
+            if (!std::isfinite(steps_d) || steps_d > 100000) continue;
+            const int steps = static_cast<int>(steps_d);
             for (int k = 0; k <= steps; ++k) {
                 const double t = r - mu + k * (0.5 * vs);
                 if (t <= 0) continue;
-                const int ix = static_cast<int>(std::floor((C[0] + t * dir[0]) / vs + 0.5));
-                const int iy = static_cast<int>(std::floor((C[1] + t * dir[1]) / vs + 0.5));
-                const int iz = static_cast<int>(std::floor((C[2] + t * dir[2]) / vs + 0.5));
+                const double gx = (C[0] + t * dir[0]) / vs + 0.5, gy = (C[1] + t * dir[1]) / vs + 0.5,
+                             gz = (C[2] + t * dir[2]) / vs + 0.5;
+                if (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) continue;
+                // CO-12: a finite but huge coordinate still overflows the int cast.
+                if (gx < -2.0e9 || gx > 2.0e9 || gy < -2.0e9 || gy > 2.0e9 || gz < -2.0e9 || gz > 2.0e9) continue;
+                const int ix = static_cast<int>(std::floor(gx));
+                const int iy = static_cast<int>(std::floor(gy));
+                const int iz = static_cast<int>(std::floor(gz));
                 // signed distance of the voxel centre along this ray
                 const double tc = (ix * vs - C[0]) * dir[0] + (iy * vs - C[1]) * dir[1] + (iz * vs - C[2]) * dir[2];
                 const double sdf = r - tc;
@@ -131,6 +157,9 @@ void TsdfVolume::integrate(const RowPoseView& v, const float* depth, int pixel_s
 
 long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_step, float max_depth, float weight) {
     const double vs = impl_->vsize, mu = impl_->trunc;
+    if (!std::isfinite(vs) || !(vs > 0) || !std::isfinite(mu) || !(mu > 0) || !depth || v.width <= 0 || v.height <= 0 ||
+        !(v.fx > 0) || !(v.fy > 0) || !v.R || !v.C)
+        return 0;  // CO-13: vs <= 0 / non-finite made t stall or decrease forever in the march loop
     const double block = vs * kB;
     pixel_step = std::max(pixel_step, 1);
     // Two passes, the same updates as walking the rays one after another and updating as they go:
@@ -162,30 +191,51 @@ long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_
             const double t_end = r - 2.0 * mu;  // free space: clearly in front of the measured surface
             int64_t last_voxel = INT64_MIN, last_block = INT64_MIN;
             Block* bp = nullptr;
+            int iter = 0;
+            auto advance = [&](double& t_cur, double dt) -> bool {
+                const double t_next = t_cur + dt;
+                if (!(t_next > t_cur) || ++iter > 1000000) return false;
+                t_cur = t_next;
+                return true;
+            };
             for (double t = 0.1 * r; t < t_end;) {
                 const double P[3] = {C[0] + t * dir[0], C[1] + t * dir[1], C[2] + t * dir[2]};
-                const int ix = static_cast<int>(std::floor(P[0] / vs + 0.5));
-                const int iy = static_cast<int>(std::floor(P[1] / vs + 0.5));
-                const int iz = static_cast<int>(std::floor(P[2] / vs + 0.5));
+                const double qx = P[0] / vs + 0.5, qy = P[1] / vs + 0.5, qz = P[2] / vs + 0.5;
+                if (!std::isfinite(qx) || !std::isfinite(qy) || !std::isfinite(qz) || qx < -2.0e9 || qx > 2.0e9 ||
+                    qy < -2.0e9 || qy > 2.0e9 || qz < -2.0e9 || qz > 2.0e9) {
+                    if (!advance(t, 0.5 * vs)) break;
+                    continue;
+                }
+                const int ix = static_cast<int>(std::floor(qx));
+                const int iy = static_cast<int>(std::floor(qy));
+                const int iz = static_cast<int>(std::floor(qz));
                 const int bx = floordiv(ix, kB), by = floordiv(iy, kB), bz = floordiv(iz, kB);
-                const int64_t bkey = pack(bx, by, bz);
+                int64_t bkey;
+                if (!pack_checked(bx, by, bz, &bkey)) {  // CO-13: out-of-range block
+                    if (!advance(t, 0.5 * block)) break;
+                    continue;
+                }
                 if (bkey != last_block) {
                     last_block = bkey;
                     auto it = impl_->blocks.find(bkey);
                     bp = it == impl_->blocks.end() ? nullptr : &it->second;
                 }
                 if (!bp) {
-                    t += 0.5 * block;  // no observed voxel here: skip ahead
+                    if (!advance(t, 0.5 * block)) break;  // no observed voxel here: skip ahead
                     continue;
                 }
-                const int64_t key = pack(ix, iy, iz);
+                int64_t key;
+                if (!pack_checked(ix, iy, iz, &key)) {  // CO-13
+                    if (!advance(t, 0.5 * vs)) break;
+                    continue;
+                }
                 if (key != last_voxel) {
                     last_voxel = key;
                     // only voxels something else put a surface sample into; empty space stays unallocated
                     const uint32_t i = static_cast<uint32_t>((ix - bx * kB) + kB * ((iy - by * kB) + kB * (iz - bz * kB)));
                     if (bp->w[i] > 0) out.push_back({bp, i});
                 }
-                t += 0.5 * vs;
+                if (!advance(t, 0.5 * vs)) break;
             }
         }
     }, 4);
@@ -212,7 +262,12 @@ long long TsdfVolume::carve(const RowPoseView& v, const float* depth, int pixel_
 
 bool TsdfVolume::sample(const double X[3], float* sdf) const {
     const double vs = impl_->vsize;
+    if (!std::isfinite(vs) || !(vs > 0) || !std::isfinite(impl_->trunc) || !(impl_->trunc > 0) || !X || !sdf)
+        return false;  // CO-13
     const double gx = X[0] / vs, gy = X[1] / vs, gz = X[2] / vs;
+    if (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz) || gx < -2.0e9 || gx > 2.0e9 ||
+        gy < -2.0e9 || gy > 2.0e9 || gz < -2.0e9 || gz > 2.0e9)
+        return false;  // CO-12
     const int x0 = static_cast<int>(std::floor(gx)), y0 = static_cast<int>(std::floor(gy)),
               z0 = static_cast<int>(std::floor(gz));
     const double fx = gx - x0, fy = gy - y0, fz = gz - z0;
@@ -228,6 +283,9 @@ bool TsdfVolume::sample(const double X[3], float* sdf) const {
 }
 
 Mesh TsdfVolume::extract(float min_weight) const {
+    Mesh empty;
+    if (!std::isfinite(impl_->vsize) || !(impl_->vsize > 0) || !std::isfinite(impl_->trunc) || !(impl_->trunc > 0))
+        return empty;  // CO-13
     static const int kTets[6][4] = {{0, 1, 3, 7}, {0, 3, 2, 7}, {0, 2, 6, 7}, {0, 6, 4, 7}, {0, 4, 5, 7}, {0, 5, 1, 7}};
     Mesh m;
     std::unordered_map<EdgeKey, int32_t, EdgeHash> edge_vertex;

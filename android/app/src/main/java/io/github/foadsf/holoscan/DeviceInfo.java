@@ -75,6 +75,7 @@ final class DeviceInfo {
         Report.put(o, "intrinsic_calibration", intr);
         Report.put(o, "pose_translation", pose);
         Report.put(o, "lens_distortion", distortion(c));
+        Report.put(o, "lens_radial_distortion", radialDistortion(c));
         Integer fdc = c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
         Report.put(o, "focus_distance_calibration", fdc == null ? "unknown"
                 : fdc == 0 ? "UNCALIBRATED" : fdc == 1 ? "APPROXIMATE" : fdc == 2 ? "CALIBRATED" : "level_" + fdc);
@@ -93,16 +94,35 @@ final class DeviceInfo {
     }
 
     /**
-     * Android order [k1, k2, k3, p1, p2] (LENS_DISTORTION, API 28; the deprecated LENS_RADIAL_DISTORTION on
-     * 23-27 has the same layout per the framework docs). null when the HAL publishes none, which is common:
-     * the host then needs a ChArUco calibration (holoscan-core calibrate) before metric reconstruction.
+     * Android order [k1, k2, k3, p1, p2] (LENS_DISTORTION, API 28). The deprecated LENS_RADIAL_DISTORTION on
+     * 23-27 is NOT the same layout: it is 6 floats [kappa_0 .. kappa_5], radial-only, normalised to the sensor's
+     * pixel-array dimensions (and was inconsistently defined per the framework docs), so it must never be written
+     * into lens_distortion, whose contract is exactly 5 Brown-Conrady coefficients. Only a 5-float array is
+     * recorded as lens_distortion; null when the HAL publishes none, which is common: the host then needs a
+     * ChArUco calibration (holoscan-core calibrate) before metric reconstruction.
      */
     @SuppressWarnings("deprecation")
     private static Object distortion(CameraCharacteristics c) {
-        float[] d = null;
-        if (Build.VERSION.SDK_INT >= 28) d = c.get(CameraCharacteristics.LENS_DISTORTION);
-        if (d == null && Build.VERSION.SDK_INT >= 23) d = c.get(CameraCharacteristics.LENS_RADIAL_DISTORTION);
-        return d == null ? JSONObject.NULL : floats(d);
+        float[] d = Build.VERSION.SDK_INT >= 28 ? c.get(CameraCharacteristics.LENS_DISTORTION) : null;
+        return selectDistortion(Build.VERSION.SDK_INT, d);
+    }
+
+    /** Pure-Java selection rule for lens_distortion: API 28+ and exactly 5 floats, else JSONObject.NULL. */
+    static Object selectDistortion(int sdkInt, float[] d) {
+        if (sdkInt >= 28 && d != null && d.length == 5) return floats(d);
+        return JSONObject.NULL;
+    }
+
+    /** The deprecated 6-float LENS_RADIAL_DISTORTION as published, for diagnosis only: never a lens_distortion. */
+    @SuppressWarnings("deprecation")
+    private static Object radialDistortion(CameraCharacteristics c) {
+        float[] d = Build.VERSION.SDK_INT >= 23 ? c.get(CameraCharacteristics.LENS_RADIAL_DISTORTION) : null;
+        return selectRadialDistortion(Build.VERSION.SDK_INT, d);
+    }
+
+    static Object selectRadialDistortion(int sdkInt, float[] d) {
+        if (sdkInt < 23 || d == null) return JSONObject.NULL;
+        return floats(d);
     }
 
     private static JSONArray capabilities(CameraCharacteristics c) {

@@ -44,10 +44,14 @@ final class Report {
         report.optJSONArray("errors").put(message);
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong SEQ = new java.util.concurrent.atomic.AtomicLong();
+
     /** Writes report_<run>.json into dir; returns the file. */
     static File write(File dir, String runId, JSONObject report) throws IOException {
         File out = new File(dir, "report_" + runId + ".json");
-        File tmp = new File(dir, "report_" + runId + ".json.tmp");
+        // Unique temp name per write: two threads writing the same run id must never share one (AN-8).
+        File tmp = new File(dir, "report_" + runId + ".json.tmp." + System.nanoTime() + "."
+                + Thread.currentThread().getId() + "." + SEQ.incrementAndGet());
         byte[] bytes;
         try {
             bytes = (report.toString(2) + "\n").getBytes(StandardCharsets.UTF_8);
@@ -57,9 +61,26 @@ final class Report {
         try (FileOutputStream f = new FileOutputStream(tmp)) {
             f.write(bytes);
             f.getFD().sync();
+        } catch (IOException e) {
+            tmp.delete();
+            throw e;
         }
         if (!tmp.renameTo(out)) {
-            throw new IOException("cannot rename " + tmp + " to " + out);
+            // On POSIX/Android rename(2) atomically replaces out. On Windows JVM tests, File.renameTo fails if out exists.
+            boolean moved = false;
+            if (File.separatorChar == '\\') {
+                for (int attempt = 0; attempt < 20 && !moved; attempt++) {
+                    out.delete();
+                    moved = tmp.renameTo(out);
+                    if (!moved) {
+                        try { Thread.sleep(2); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    }
+                }
+            }
+            if (!moved) {
+                tmp.delete();
+                throw new IOException("cannot rename " + tmp + " to " + out);
+            }
         }
         return out;
     }

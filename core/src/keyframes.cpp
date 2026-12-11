@@ -18,13 +18,15 @@ namespace holoscan_core {
 namespace {
 
 // First observation of each frame (observations sorted by frame, stable), n + 1 entries, and the order.
-void by_frame(const Tracks& tr, int n, std::vector<int>* off, std::vector<int>* order) {
+bool by_frame(const Tracks& tr, int n, std::vector<int>* off, std::vector<int>* order) {
+    if (!tracks_valid(tr, n)) return false;  // CO-16: an out-of-range frame id wrote OOB
     off->assign(n + 1, 0);
     for (int f : tr.frame) ++(*off)[f + 1];
     for (int f = 0; f < n; ++f) (*off)[f + 1] += (*off)[f];
     order->resize(tr.size());
     std::vector<int> at(off->begin(), off->end() - 1);
     for (size_t o = 0; o < tr.size(); ++o) (*order)[at[tr.frame[o]]++] = static_cast<int>(o);
+    return true;
 }
 
 }  // namespace
@@ -35,7 +37,8 @@ std::vector<int> pose_keyframes(const Tracks& tr, const Intrinsics& K, const Gyr
     std::vector<int> kf;
     if (n <= 0) return kf;
     std::vector<int> off, order;
-    by_frame(tr, n, &off, &order);
+    if (!by_frame(tr, n, &off, &order)) return kf;  // CO-16
+    if (tr.n_tracks <= 0) return kf;
     std::vector<M3> R(n);
     std::vector<double> an(n);
     for (int f = 0; f < n; ++f) {
