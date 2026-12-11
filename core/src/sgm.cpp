@@ -132,8 +132,19 @@ float select_depth(const uint16_t* s, const uint8_t* valid, int D, const SweepPa
 int plane_sweep_sgm(const RowPoseView& ref, const RowPoseView* sources, int num_sources, const SweepParams& p,
                     float* depth_out) {
     const int w = ref.width, h = ref.height, D = p.num_depths;
+    // CO-6/CO-21: validate first, touch memory second. The Vulkan backend caps D
+    // at 256; the CPU path now does too, and rejects non-finite or unordered depth
+    // ranges, negative SGM penalties (CO-L1) and null views (CO-4/CO-21 class).
+    if (!depth_out || !sources || num_sources <= 0 || num_sources > 8 || D < 3 || D > 256 || w < 5 || h < 5 ||
+        !std::isfinite(p.depth_min) || !std::isfinite(p.depth_max) || !(0 < p.depth_min && p.depth_min < p.depth_max) ||
+        p.p1 < 0 || p.p2 < 0 || !ref.image || !ref.R || !ref.C || ref.stride < w ||
+        static_cast<int64_t>(w) * h > 268435456LL)
+        return 0;
+    for (int s = 0; s < num_sources; ++s)
+        if (!sources[s].image || !sources[s].R || !sources[s].C || sources[s].stride < sources[s].width ||
+            sources[s].width <= 0 || sources[s].height <= 0)
+            return 0;
     std::memset(depth_out, 0, sizeof(float) * static_cast<size_t>(w) * h);
-    if (num_sources <= 0 || D < 3 || w < 5 || h < 5) return 0;
     std::vector<uint16_t> C;
     std::vector<uint8_t> valid;
     build_cost(ref, sources, num_sources, p, C, valid);
@@ -155,6 +166,9 @@ int plane_sweep_sgm(const RowPoseView& ref, const RowPoseView* sources, int num_
 int filter_depth_consistency(const RowPoseView& ref, float* ref_depth, const RowPoseView* others,
                              const float* const* other_depths, int num_others, float rel_tol, int min_agree) {
     const int w = ref.width, h = ref.height;
+    if (!ref_depth || w <= 0 || h <= 0 || num_others < 0 || (num_others > 0 && (!others || !other_depths))) return 0;
+    for (int k = 0; k < num_others; ++k)
+        if (!other_depths[k] || !others[k].R || !others[k].C) return 0;
     // Rows are independent (a pixel reads only its own ref depth and the others' depths); counts are summed per row.
     std::vector<int> kept_row(static_cast<size_t>(std::max(h, 0)), 0);
     parallel_for(h, [&](int y) {

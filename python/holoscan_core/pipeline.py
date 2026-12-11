@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .blur import BLUR_THRESHOLD_PX, blur_from_header, blur_stats, frame_blur_px
-from .capture import (TS_REALTIME, TYPE_ACCELEROMETER, TYPE_ACCELEROMETER_UNCALIBRATED, TYPE_GYROSCOPE,
+from .capture import (FLAG_TORCH, TS_REALTIME, TYPE_ACCELEROMETER, TYPE_ACCELEROMETER_UNCALIBRATED, TYPE_GYROSCOPE,
                       TYPE_GYROSCOPE_UNCALIBRATED, Capture, load_capture)
 from .geom import Intrinsics, camera_rotation, center_crop, load_profile, resolve_intrinsics
 from .imu import GyroIntegrator
@@ -50,6 +50,38 @@ class PoseResult:
         anchors = self.timing.anchors(self.gyro, td)
         p = interp_pos(self.p_wc, *interp_weights(anchors, t, fr))
         return R, p
+
+
+def flash_exclusion(cap: Capture) -> dict:
+    """Set the lit frames aside for an interleave capture (docs/FORMAT.md): every lit frame and the frame after
+    each — the LED switches mid-readout, so the next frame's top rows are lit too. Only applies when
+    controls.flash.mode is 'interleave' (a torch toggled from the HUD mid-scan keeps all frames). Mutates
+    cap.frames; returns the record that goes into recon.json so the exclusion is auditable."""
+    flash = (cap.session.get("controls") or {}).get("flash", {}) or {}
+    mode, period = flash.get("mode"), flash.get("period")
+    nums = [int(f.header.frame_number) for f in cap.frames]
+    lit = [i for i, f in enumerate(cap.frames) if f.header.flags & FLAG_TORCH]
+    if mode != "interleave" or not lit:
+        return {"mode": mode or "off", "period": period, "lit_frames": [nums[i] for i in lit],
+                "excluded_frames": [], "frames_kept": len(cap.frames)}
+    ex = sorted(set(lit) | {i + 1 for i in lit if i + 1 < len(cap.frames)})
+    out = {"mode": "interleave", "period": period, "lit_frames": [nums[i] for i in lit],
+           "excluded_frames": [nums[i] for i in ex], "frames_kept": len(cap.frames) - len(ex)}
+    cap.frames = [f for i, f in enumerate(cap.frames) if i not in set(ex)]
+    return out
+
+
+def pose_check(pr: PoseResult) -> dict:
+    """The docs/UNITS.md pose gates on the finished estimate: reproj_rms_px <= 1.5, inlier_ratio >= 0.5, and a
+    finite positive scale. recon.json records the measures and limits under 'pose_check'."""
+    checks = {
+        "reproj_rms_px": {"value": float(pr.sfm.rms_px), "limit": 1.5,
+                          "pass": bool(np.isfinite(pr.sfm.rms_px) and pr.sfm.rms_px <= 1.5)},
+        "inlier_ratio": {"value": float(pr.sfm.inlier_ratio), "limit": 0.5,
+                         "pass": bool(np.isfinite(pr.sfm.inlier_ratio) and pr.sfm.inlier_ratio >= 0.5)},
+        "scale": {"value": float(pr.scale.s), "limit": "finite and > 0",
+                  "pass": bool(np.isfinite(pr.scale.s) and pr.scale.s > 0)}}
+    return {"checks": checks, "pass": all(c["pass"] for c in checks.values())}
 
 
 def imu_in_camera(cap: Capture, R_dc: np.ndarray):
@@ -151,6 +183,7 @@ def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, ma
                    t_d0: float = 0.0, vi_outer: int = 3, log=print) -> PoseResult:
     camera_id = camera_id or cap.frames[0].camera_id
     cap.frames = [f for f in cap.frames if f.camera_id == camera_id]
+    flash_info = flash_exclusion(cap)
     if len(cap.frames) < 5:
         raise ValueError(f"camera {camera_id}: only {len(cap.frames)} frames")
     warnings: list[str] = []
@@ -206,7 +239,7 @@ def estimate_poses(cap: Capture, profile: dict, camera_id: str | None = None, ma
     info = {"linear_init": li, "ba": sfm.info, "n_tracks": int(sfm.tracks.n_tracks),
             "n_obs": int(len(sfm.tracks.frame)), "intrinsics_source": intr.source,
             "sigma_vis_m": sc.sigma_vis_m, "sigma_acc": sc.sigma_acc, "scale_sigma": sc.sigma_s,
-            "scale_loose": sc0.s, "camera_clock": clock, "rolling_shutter": rs,
+            "scale_loose": sc0.s, "camera_clock": clock, "rolling_shutter": rs, "flash": flash_info,
             "blur": blur_stats(blur, BLUR_THRESHOLD_PX, from_hdr, blur_host), "warnings": warnings}
     return PoseResult(camera_id, intr, timing, gyro, sfm, sc, Ra, anchor_ns, R_wc, p_wc, pts, info, intra, blur)
 
@@ -230,6 +263,11 @@ def recon_summary(pr: PoseResult) -> dict:
             "reproj_rms_px": pr.sfm.rms_px, "inlier_ratio": pr.sfm.inlier_ratio, "scale": pr.scale.s,
             "scale_linear": pr.scale.linear_s, "g_norm_linear": pr.scale.g_norm_linear,
             "b_a": pr.scale.b_a.tolist(), "scale_residual_m": pr.scale.residual_rms_m,
+            "pose_check": pose_check(pr),
+            # The readout the outputs use: the header skew (the Python pipeline never fits the readout, so it is
+            # not freed). twin_app.recon_done reports these; they must not be None on a Python recon.
+            "readout_ms": float(np.median(pr.timing.skew_s)) * 1e3,
+            "readout_sigma_ms": float(np.std(pr.timing.skew_s)) * 1e3, "readout_freed": False,
             "path_length_m": float(np.sum(np.linalg.norm(np.diff(pr.p_wc, axis=0), axis=1))), **pr.info}
 
 
@@ -241,10 +279,15 @@ def run(capture_path: str | Path, out_dir: str | Path, profile_path: str | Path 
     if cap.data_crc_ok is False:
         raise ValueError("capture data CRC mismatch (file corrupted)")
     pr = estimate_poses(cap, load_profile(profile_path), camera_id, log=log)
+    pc = pose_check(pr)
+    if not pc["pass"]:
+        failed = "; ".join(f"{k}={c['value']} (limit {c['limit']})" for k, c in pc["checks"].items() if not c["pass"])
+        raise ValueError(f"pose check failed: {failed} (docs/UNITS.md gates)")
     write_tum(out / "trajectory.tum", pr.anchor_ns, pr.R_wc, pr.p_wc)
     summary = recon_summary(pr)
     if dense:
         from .dense import reconstruct
         summary["dense"] = reconstruct(cap, pr, out, log=log)
-    (out / "recon.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    # Strict JSON: a NaN/Infinity anywhere (a diverged fit) must fail here, not land in recon.json as a bare token.
+    (out / "recon.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
     return summary

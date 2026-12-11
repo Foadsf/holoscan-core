@@ -8,7 +8,7 @@ SI throughout: metres, seconds, radians, m/s², rad/s. Timestamps are signed 64-
 
 - `t_sensor_ns` (frame header): Camera2 `SENSOR_TIMESTAMP`. With `SENSOR_INFO_TIMESTAMP_SOURCE = REALTIME` it is on `CLOCK_BOOTTIME`, the same clock as `SensorEvent.timestamp`. On devices reporting `UNKNOWN` the offset is unknown and becomes part of `t_d`.
 - `t_d` (estimated by the pipeline): the camera-IMU offset. The true start of exposure of row 0 is `t_sensor + t_d`.
-- Row time: `t(v) = t_sensor + t_d + exposure/2 + skew · v/(h−1)`, where `skew` is `SENSOR_ROLLING_SHUTTER_SKEW`.
+- Row time: `t(v) = t_sensor + t_d + exposure/2 + skew · v/(h−1)`, where `skew` is `SENSOR_ROLLING_SHUTTER_SKEW`. Rows are `0 … h−1`; the last row is exposed a full `skew` after row 0. The Lean model (`lean/ScannerMath/RollingShutter.lean`), this note, and the C++ core (`FrameTiming::row_time`) all use the same `v/(h−1)` convention.
 - Frame anchor (the pose a trajectory reports for a frame): `t_sensor + t_d + exposure/2 + skew/2`, the mid-exposure of the middle row.
 - `t_arrival_ns`: when the frame reached the app. It is used only for diagnostics, never for geometry.
 

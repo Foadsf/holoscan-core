@@ -101,6 +101,9 @@ bool stereo_rig_from_profile(const Json& profile, StereoRig* rig, std::string* e
 std::vector<StereoPointScale> stereo_point_scales(const GrayImage& wide, const Intrinsics& Kw, const GrayImage& tele,
                                                   const StereoRig& rig, const std::vector<V3>& X_c, double s_lo,
                                                   double s_hi, int half, double min_ncc) {
+    // CO-17: s_lo <= 0 or s_hi <= s_lo made q_hi = 1/s_lo inf/negative -> a
+    // degenerate search; return no scales instead of meaningless ones.
+    if (!(s_lo > 0) || !(s_hi > s_lo) || !std::isfinite(s_lo) || !std::isfinite(s_hi)) return {};
     std::vector<StereoPointScale> out(X_c.size());
     const int side = 2 * half + 1, ns = side * side;
     parallel_for(static_cast<int>(X_c.size()), [&](int i) {

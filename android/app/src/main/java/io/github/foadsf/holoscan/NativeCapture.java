@@ -74,6 +74,12 @@ final class NativeCapture {
     static native void cancelRecon();
 
     /**
+     * Clears a cancel left over from a finished run, so the next run does not abort at once (AN-14). Only
+     * called when no reconstruction is running; a cancel for a queued run is kept in ScanActivity instead.
+     */
+    static native void clearReconCancel();
+
+    /**
      * Writes a deferred export of the reconstruction in dir (reconstruct with "defer_exports"): kind "stl" makes
      * mesh.stl from mesh.ply, "step" makes points.step from points.ply, with the bytes the reconstruction would have
      * written. Blocks (about a second for a 2 M-face mesh). Returns "" on success, else the error.

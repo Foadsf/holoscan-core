@@ -294,9 +294,11 @@ std::vector<MarkerDetection> detect_markers(const uint8_t* img, int w, int h, in
     const Img im{img, w, h, stride};
     const DictView dv = dict_of(dict);
     const size_t W1 = static_cast<size_t>(w) + 1;
-    std::vector<uint32_t> ii(W1 * (h + 1), 0);
+    // CO-20: the integral image was uint32_t; for images ~8000 px wide the summed
+    // area (radius ~ w/25, area * 255) exceeds 2^32 and wraps, breaking the mask.
+    std::vector<uint64_t> ii(W1 * (h + 1), 0);
     for (int y = 0; y < h; ++y) {
-        uint32_t row = 0;
+        uint64_t row = 0;
         const uint8_t* src = img + static_cast<size_t>(y) * stride;
         for (int x = 0; x < w; ++x) {
             row += src[x];
@@ -313,10 +315,10 @@ std::vector<MarkerDetection> detect_markers(const uint8_t* img, int w, int h, in
             const int y0 = std::max(0, y - rad), y1 = std::min(h, y + rad + 1);
             for (int x = 0; x < w; ++x) {
                 const int x0 = std::max(0, x - rad), x1 = std::min(w, x + rad + 1);
-                const uint32_t s = ii[y1 * W1 + x1] - ii[y0 * W1 + x1] - ii[y1 * W1 + x0] + ii[y0 * W1 + x0];
-                const int area = (y1 - y0) * (x1 - x0);
+                const uint64_t s = ii[y1 * W1 + x1] - ii[y0 * W1 + x1] - ii[y1 * W1 + x0] + ii[y0 * W1 + x0];
+                const uint64_t area = static_cast<uint64_t>(y1 - y0) * static_cast<uint64_t>(x1 - x0);
                 dark[static_cast<size_t>(y) * w + x] =
-                    static_cast<int>(img[static_cast<size_t>(y) * stride + x]) * area + 7 * area < static_cast<int>(s);
+                    static_cast<uint64_t>(img[static_cast<size_t>(y) * stride + x]) * area + 7 * area < s;
             }
         }
         std::fill(label.begin(), label.end(), -1);

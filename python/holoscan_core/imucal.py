@@ -138,12 +138,16 @@ def six_face_fit(means: np.ndarray, g: float) -> SixFace:
 
 def calibrate(path: str, g: float = G_DEFAULT) -> dict:
     cap = load_capture(path)
-    S = {int(k): np.asarray(v, float) for k, v in cap.sensors.items()}
+    S = {int(k): np.asarray(v) for k, v in cap.sensors.items()}  # keep the exact (long double) time column
     out: dict = {"capture": path, "g": g, "streams": {}}
     for typ, a in sorted(S.items()):
         if len(a) < 10:
             continue
-        rate = 1e9 / float(np.median(np.diff(a[:, 0])))
+        dt = float(np.median(np.diff(a[:, 0])))
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError(f"stream {typ}: sensor timestamps are not strictly increasing "
+                             f"(median interval {dt} ns)")
+        rate = 1e9 / dt
         out["streams"][typ] = {"n": int(len(a)), "rate_hz": rate, "span_s": float((a[-1, 0] - a[0, 0]) / 1e9)}
     acc_t = next((t for t in (35, 1) if t in S), None)
     gyr_t = next((t for t in (16, 4) if t in S), None)
@@ -152,7 +156,11 @@ def calibrate(path: str, g: float = G_DEFAULT) -> dict:
         if typ is None:
             continue
         a = S[typ]
-        rate = 1e9 / float(np.median(np.diff(a[:, 0])))
+        dt = float(np.median(np.diff(a[:, 0])))
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError(f"stream {typ}: sensor timestamps are not strictly increasing "
+                             f"(median interval {dt} ns)")
+        rate = 1e9 / dt
         allan[typ] = {"unit": unit, "axes": [asdict(allan_axis(a[:, 2 + i], rate)) for i in range(3)]}
     out["allan"] = allan
     if acc_t is not None:

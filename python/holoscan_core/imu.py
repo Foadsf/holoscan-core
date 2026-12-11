@@ -12,6 +12,11 @@ from .geom import so3_exp
 
 class GyroIntegrator:
     def __init__(self, t_ns: np.ndarray, omega_c: np.ndarray, b0: np.ndarray | None = None):
+        t_ns = np.asarray(t_ns, dtype=np.int64)
+        if len(t_ns) < 2:
+            raise ValueError("GyroIntegrator needs at least 2 gyro samples")
+        if np.any(np.diff(t_ns) <= 0):
+            raise ValueError("gyro timestamps must be strictly increasing (duplicate or out-of-order sample)")
         self.t0_ns = int(t_ns[0])
         self.t = (np.asarray(t_ns, dtype=np.int64) - self.t0_ns) * 1e-9
         self.b0 = np.zeros(3) if b0 is None else np.asarray(b0, dtype=np.float64)
@@ -33,7 +38,9 @@ class GyroIntegrator:
     def _locate(self, t_s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         k = np.clip(np.searchsorted(self.t, t_s, side="right") - 1, 0, len(self.t) - 2)
         dt = self.t[k + 1] - self.t[k]
-        return k, np.clip((t_s - self.t[k]) / dt, 0.0, 1.0)
+        # A zero-length interval (duplicate timestamp) has no interior: sit at its start rather than 0/0.
+        a = np.where(dt > 0, (t_s - self.t[k]) / np.where(dt == 0, 1.0, dt), 0.0)
+        return k, np.clip(a, 0.0, 1.0)
 
     def rotation(self, t_ns: np.ndarray, db: np.ndarray | None = None) -> np.ndarray:
         """R_wc at boot times t_ns (array), optionally with an extra gyro bias db."""

@@ -1,11 +1,15 @@
 // holoscan-core: trajectory and mesh exports (pipeline.write_tum, dense.write_glb, dense.write_stl).
 // SPDX-License-Identifier: Apache-2.0
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
 #include <string>
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
 
 #include "holoscan_core/colour.hpp"
 #include "holoscan_core/json.hpp"
@@ -32,11 +36,17 @@ void quat_from_matrix(const M3& R, double q[4]) {
         q[3] = 1 + d[3];
     }
     const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(n > 0)) {  // CO-8: a zero rotation matrix gives a zero quaternion -> NaN
+        q[0] = q[1] = q[2] = 0;
+        q[3] = 1;
+        return;
+    }
     for (int i = 0; i < 4; ++i) q[i] /= n;
 }
 
 bool write_tum(const std::string& path, const std::vector<int64_t>& t_ns, const std::vector<M3>& R,
                const std::vector<V3>& p) {
+    if (R.size() != t_ns.size() || p.size() != t_ns.size()) return false;  // CO-8: mismatched sizes OOB
     FILE* f = std::fopen(path.c_str(), "w");
     if (!f) return false;
     for (size_t i = 0; i < t_ns.size(); ++i) {
@@ -49,6 +59,7 @@ bool write_tum(const std::string& path, const std::vector<int64_t>& t_ns, const 
 }
 
 bool write_glb(const std::string& path, const Mesh& m) {
+    if (!mesh_valid(m)) return false;  // CO-8: face indices are read unchecked below
     const size_t nv = m.vertices.size() / 3, nf = m.faces.size() / 3;
     if (nv == 0 || nf == 0) return false;
     std::vector<double> N(3 * nv, 0.0);
@@ -80,6 +91,8 @@ bool write_glb(const std::string& path, const Mesh& m) {
     // render the scan as bare metal (glTF's default metallicFactor is 1).
     const bool col = m.colors.size() == 3 * nv;
     const size_t lp = 12 * nv, ln = 12 * nv, lc = col ? 8 * nv : 0, li = 12 * nf, lbin = lp + ln + lc + li;
+    // CO-8: the GLB total is a uint32_t; a mesh past 4 GiB would truncate silently.
+    if (lbin > UINT32_MAX || 12 + 8 + 8 + lbin > UINT32_MAX) return false;
     char buf[1536];
     std::snprintf(buf, sizeof buf,
                   "{\"asset\":{\"version\":\"2.0\",\"generator\":\"holoscan_core\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
@@ -122,11 +135,13 @@ bool write_glb(const std::string& path, const Mesh& m) {
               std::fwrite(js.data(), 1, js.size(), f) == js.size() && u32(static_cast<uint32_t>(lbin)) &&
               u32(0x004E4942);
     ok = ok && std::fwrite(m.vertices.data(), 4, 3 * nv, f) == 3 * nv && std::fwrite(Nf.data(), 4, 3 * nv, f) == 3 * nv &&
-         std::fwrite(C.data(), 2, C.size(), f) == C.size() && std::fwrite(m.faces.data(), 4, 3 * nf, f) == 3 * nf;
+         (C.empty() || std::fwrite(C.data(), 2, C.size(), f) == C.size()) &&  // CO-9: fwrite(null, 2, 0) is UB
+         std::fwrite(m.faces.data(), 4, 3 * nf, f) == 3 * nf;
     return std::fclose(f) == 0 && ok;
 }
 
 bool write_stl(const std::string& path, const Mesh& m) {
+    if (!mesh_valid(m)) return false;  // CO-8
     const size_t nf = m.faces.size() / 3, nv = m.vertices.size() / 3;
     if (nf > 0xFFFFFFFFull) return false;
     std::vector<float> P(3 * nv);  // millimetres: what slicers assume for a unitless STL
@@ -220,8 +235,19 @@ bool write_deferred_export(const std::string& dir, const std::string& kind, std:
     Mesh m;
     std::string err;
     if (!read_ply_mesh(src.string().c_str(), &m, &err)) return fail(src.string() + ": " + err);
-    // a temporary name, then a rename: a reader (the share sheet, adb pull) never sees half a file
-    const std::filesystem::path tmp = d / (dst.filename().string() + ".part");
+    // a temporary name, then a rename: a reader (the share sheet, adb pull) never sees half a file.
+    // AN-4(b): the fixed ".part" name collided when two exports ran at once (the
+    // second overwrote/truncated the first's half-written file before its rename);
+    // the name is now unique per process and per call.
+    static std::atomic<unsigned long> counter{0};
+    const unsigned long pid =
+#if defined(__unix__) || defined(__APPLE__)
+        static_cast<unsigned long>(::getpid());
+#else
+        0;
+#endif
+    const std::filesystem::path tmp =
+        d / (dst.filename().string() + ".part." + std::to_string(pid) + "." + std::to_string(++counter));
     const bool ok = stl ? write_stl(tmp.string(), m)
                         : write_step_points(tmp.string(), m.vertices.data(), m.vertices.size() / 3) >= 0;
     std::error_code ec;

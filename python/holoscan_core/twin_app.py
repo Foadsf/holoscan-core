@@ -513,6 +513,17 @@ def write_capture(path_host: str, p: dict[str, Any], dev: dict, session: dict, r
 
 RECON_STAGES = ("load", "gyro", "tracks", "init", "ba", "viba", "depth", "fusion", "mesh", "export")
 
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def validate_run_id(run_id: str) -> str:
+    """A run_id becomes part of file names (report_<run_id>.json, scan_<run_id>.mcap): only [A-Za-z0-9_-],
+    starting alphanumeric, at most 64 chars, so it cannot escape the app's files directory."""
+    run_id = str(run_id)
+    if not _RUN_ID_RE.fullmatch(run_id):
+        raise ValueError(f"run_id {run_id!r} is not safe for a file name (want [A-Za-z0-9][A-Za-z0-9_-]{{0,63}})")
+    return run_id
+
 
 def recon_done(summary: dict[str, Any], out_rel: str, seconds: float, error: str | None,
                warnings: list[str]) -> dict[str, Any]:
@@ -544,6 +555,7 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
     label = "HoloScan Core"
 
     def report(self, run_id: str, body: dict[str, Any]) -> str:
+        run_id = validate_run_id(run_id)
         path = posixpath.join(self.files_dir, f"report_{run_id}.json")
         body = {"schema": "holoscan_core.report/1", "run_id": run_id, "app_version": __version__, **body,
                 "sim3d_twin": {"twin": True, "profile": self.device.profile.root.name,
@@ -559,6 +571,11 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
             self.stop_event.wait()
             return
         run_id = str(ex.get("run_id") or time.strftime("%H%M%S-twin"))
+        try:
+            run_id = validate_run_id(run_id)
+        except ValueError as e:
+            self.log("E", "HoloScan", str(e))
+            return
         p = scan_params(ex)
         if action == "probe":
             self.report(run_id, {"action": "probe", "status": "ok", "device": device_json(self, p), "errors": []})
@@ -584,7 +601,13 @@ class ScanApp(VirtualApp):  # type: ignore[misc,valid-type]
         import shutil
         import subprocess
 
-        src =posixpath.join(self.files_dir, f"scan_{source}.mcap")
+        try:
+            source = validate_run_id(source)
+        except ValueError as e:
+            self.report(run_id, {"action": "reconstruct", "status": "error", "source_run": source,
+                                 "errors": [str(e)]})
+            return
+        src = posixpath.join(self.files_dir, f"scan_{source}.mcap")
         host_src = Path(self.device.vfs.host(src))
         if not host_src.is_file():
             self.report(run_id, {"action": "reconstruct", "status": "error", "source_run": source,

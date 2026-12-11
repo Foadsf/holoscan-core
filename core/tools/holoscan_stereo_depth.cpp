@@ -18,7 +18,7 @@
 
 using namespace holoscan_core;
 
-int main(int argc, char** argv) {
+static int run_tool(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: holoscan_stereo_depth scan.mcap out.csv --profile P.json [--every N] [--grid PX] "
                              "[--depth LO HI]\n");
@@ -113,4 +113,18 @@ int main(int argc, char** argv) {
     std::fclose(out);
     std::fprintf(stderr, "%d frames, %ld depths\n", done, total);
     return 0;
+}
+
+// CO-4: a bad_alloc (or any exception) from the reconstruction must print an
+// error and exit 1, not terminate the process across an unguarded main.
+int main(int argc, char** argv) {
+    try {
+        return run_tool(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "error: unknown exception\n");
+        return 1;
+    }
 }

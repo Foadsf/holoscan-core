@@ -7,6 +7,18 @@
 namespace holoscan_core {
 
 void backproject_rs(const RowPoseView& v, double u, double row, double depth, double X[3]) {
+    // CO-19: height == 0 made the clamp yield -1 and index row -1; CO-12: a
+    // non-finite row or zero fx/fy makes the lround/division UB.
+    if (v.height <= 0 || v.width <= 0 || !v.R || !v.C || !std::isfinite(row) || !std::isfinite(u) ||
+        !std::isfinite(depth)) {
+        X[0] = X[1] = X[2] = 0;
+        return;
+    }
+    if (v.fx == 0 || v.fy == 0) {
+        const double* C = v.C;
+        X[0] = C[0]; X[1] = C[1]; X[2] = C[2];
+        return;
+    }
     const int r = std::min(std::max(static_cast<int>(std::lround(row)), 0), v.height - 1);
     const double* R = v.R + 9 * r;
     const double* C = v.C + 3 * r;
@@ -15,7 +27,8 @@ void backproject_rs(const RowPoseView& v, double u, double row, double depth, do
 }
 
 bool project_rs(const RowPoseView& v, const double X[3], double row_guess, double* u, double* vrow) {
-    double row = row_guess;
+    if (v.height <= 0 || v.width <= 0 || !v.R || !v.C || !X || !u || !vrow) return false;  // CO-19
+    double row = std::isfinite(row_guess) ? row_guess : 0.0;  // CO-12: lround(NaN/inf) is UB
     double uu = 0, vv = 0;
     for (int it = 0; it < 3; ++it) {
         const int r = std::min(std::max(static_cast<int>(std::lround(row)), 0), v.height - 1);
@@ -29,6 +42,7 @@ bool project_rs(const RowPoseView& v, const double X[3], double row_guess, doubl
         if (zc <= 1e-6) return false;
         uu = v.fx * xc / zc + v.cx;
         vv = v.fy * yc / zc + v.cy;
+        if (!std::isfinite(vv) || !std::isfinite(uu)) return false;  // CO-12: inf row -> lround UB next round
         if (std::fabs(vv - row) < 0.25) break;
         row = vv;
     }

@@ -80,7 +80,9 @@ final class ScanParams {
                 clamp(ex, "exposure_us", 0, 1000000, 0), clamp(ex, "iso", 0, 100000, 0));
     }
 
-    /** Marker extras as native options, or null when none was given. Bad numbers are dropped, not guessed. */
+    /** Marker extras as native options, or null when none was given. A malformed marker extra (bad size or bad id
+     * list) drops the whole marker option: returning a marker object without its marker_ids would silently widen
+     * the scale to "any marker", and a guessed size would silently rescale the reconstruction. */
     static org.json.JSONObject marker(Bundle ex) {
         String dict = sanitizeOrNull(str(ex, "marker", null));
         String size = str(ex, "marker_size_mm", null);
@@ -90,14 +92,13 @@ final class ScanParams {
         org.json.JSONObject o = new org.json.JSONObject();
         try {
             o.put("marker", dict != null ? dict : "4x4_50");
-            o.put("marker_size_mm", 60.0);
-            if (size != null) o.put("marker_size_mm", Double.parseDouble(size.trim()));
+            o.put("marker_size_mm", size != null ? Double.parseDouble(size.trim()) : 60.0);
             org.json.JSONArray a = new org.json.JSONArray();
             if (ids != null) for (String s : ids.split(",")) if (!s.trim().isEmpty()) a.put(Integer.parseInt(s.trim()));
             o.put("marker_ids", a);
             if (apply != null) o.put("marker_apply", !"false".equalsIgnoreCase(apply.trim()));
         } catch (org.json.JSONException | NumberFormatException e) {
-            return o;
+            return null;
         }
         return o;
     }

@@ -20,8 +20,9 @@
 
 namespace {
 
-std::mutex g_mu;  // open/close are rare and called from one worker thread; offers use a snapshot pointer
-std::unique_ptr<hsc_app::NativeCapture> g_cap;
+std::mutex g_mu;  // guards g_cap/g_imu: open/close/startImu/stopImu take it; offerFrame takes a shared_ptr
+                   // snapshot under it, so close() cannot destroy the capture under an in-flight offer (AN-1)
+std::shared_ptr<hsc_app::NativeCapture> g_cap;
 std::unique_ptr<hsc_app::ImuReader> g_imu;
 std::atomic<bool> g_recon_cancel{false};
 std::mutex g_recon_mu;  // one reconstruction at a time
@@ -56,7 +57,7 @@ JNI(jlong, nowNs)(JNIEnv*, jclass) { return static_cast<jlong>(hsc_app::boottime
 JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring device, jstring session,
                     jlong create_ns, jstring run_id, jint payload_bytes, jint frame_slots, jint sensor_capacity) {
     std::lock_guard<std::mutex> lk(g_mu);
-    g_cap = std::make_unique<hsc_app::NativeCapture>();
+    g_cap = std::make_shared<hsc_app::NativeCapture>();
     if (!g_cap->open(str(env, path), str(env, camera), str(env, device), str(env, session),
                      static_cast<uint64_t>(create_ns), str(env, run_id), static_cast<size_t>(payload_bytes),
                      static_cast<size_t>(frame_slots), static_cast<size_t>(sensor_capacity))) {
@@ -71,7 +72,13 @@ JNI(jboolean, open)(JNIEnv* env, jclass, jstring path, jstring camera, jstring d
 JNI(jboolean, offerFrame)(JNIEnv* env, jclass, jbyteArray header, jobject plane, jint width, jint height,
                           jint row_stride, jint pixel_stride, jobject u_plane, jobject v_plane, jint uv_row_stride,
                           jint uv_pixel_stride, jlong arrival_ns) {
-    hsc_app::NativeCapture* cap = g_cap.get();
+    // AN-1: take a shared_ptr snapshot under g_mu and offer on that. The old raw .get() snapshot could be
+    // destroyed by close() (which resets g_cap under g_mu) while this offer was still using it.
+    std::shared_ptr<hsc_app::NativeCapture> cap;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        cap = g_cap;
+    }
     auto* p = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
     if (!cap || !p || !header || env->GetArrayLength(header) != 128) return JNI_FALSE;
     const size_t capacity = static_cast<size_t>(env->GetDirectBufferCapacity(plane));
@@ -150,7 +157,11 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
         fh.t_sensor_ns = 2000 + f * 33000000;
         fh.t_arrival_ns = fh.t_sensor_ns + 1000;
         holoscan_core::encode_frame_header(fh, hdr);
-        if (!hsc_capture_write_frame(cap, "selftest", hdr, px, static_cast<uint64_t>(fh.t_arrival_ns))) return -2;
+        if (!hsc_capture_write_frame(cap, "selftest", hdr, px, static_cast<uint64_t>(fh.t_arrival_ns))) {
+            // #24: a write failure must still close (and free) the writer; the early return leaked it.
+            hsc_capture_close(cap, "{\"error\":\"selftest write_frame failed\"}", 100000000);
+            return -2;
+        }
     }
     for (int k = 0; k < 4; ++k) {
         holoscan_core::SensorEventV1 e;
@@ -159,7 +170,10 @@ JNI(jlong, selfTest)(JNIEnv* env, jclass, jstring path) {
         e.v[0] = 0.1f * static_cast<float>(k);
         uint8_t ev[holoscan_core::kSensorEventBytes];
         holoscan_core::encode_sensor_event(e, ev);
-        if (!hsc_capture_write_sensor(cap, ev, static_cast<uint64_t>(e.t_ns + 100))) return -3;
+        if (!hsc_capture_write_sensor(cap, ev, static_cast<uint64_t>(e.t_ns + 100))) {
+            hsc_capture_close(cap, "{\"error\":\"selftest write_sensor failed\"}", 100000000);
+            return -3;
+        }
     }
     if (!hsc_capture_close(cap, "{\"frames\":2,\"sensor_events\":4}", 100000000)) return -4;
     return 0;
@@ -188,7 +202,14 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
     };
     std::unique_lock<std::mutex> busy(g_recon_mu, std::try_to_lock);
     if (!busy.owns_lock()) return fail("a reconstruction is already running");
-    g_recon_cancel = false;
+    // AN-14: do NOT reset g_recon_cancel here. A cancel issued while this run was queued (or between the
+    // Java pre-check and this call) must survive into run_recon. The flag is cleared only when this run
+    // finishes, below: a stale cancel from an earlier run is gone by then, and a cancel for the next run
+    // is kept on the Java side (ScanActivity's per-run cancelled set) until that run starts.
+    struct ClearCancelOnExit {
+        ~ClearCancelOnExit() { g_recon_cancel = false; }
+    };
+    ClearCancelOnExit clear_cancel;
     holoscan_core::ReconOptions opt;
     std::string perr;
     const std::string pj = str(env, profile_json);
@@ -280,6 +301,11 @@ JNI(jstring, reconstruct)(JNIEnv* env, jclass, jstring capture, jstring out_dir,
 }
 
 JNI(void, cancelRecon)(JNIEnv*, jclass) { g_recon_cancel = true; }
+
+// Clears a cancel left over from a finished run (e.g. one that arrived after the native call returned but
+// before the Java side noticed the run was done): without it the next run would abort at once. Only called
+// when no reconstruction is running; a cancel for a queued run lives in ScanActivity, not in this flag.
+JNI(void, clearReconCancel)(JNIEnv*, jclass) { g_recon_cancel = false; }
 
 // A deferred export of a finished reconstruction (holoscan_core::write_deferred_export): kind "stl" (mesh.stl from
 // mesh.ply) or "step" (points.step from points.ply). Returns "" on success, else the error.

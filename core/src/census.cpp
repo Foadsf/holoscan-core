@@ -7,6 +7,9 @@
 namespace holoscan_core {
 
 void census5x5(const uint8_t* img, int w, int h, int stride, uint32_t* out) {
+    // CO-6: validate before touching memory (a negative w/h wrapped the memset
+    // size); CO-2: rows are indexed y * stride + x with x < w, so stride < w OOBs.
+    if (!img || !out || w <= 0 || h <= 0 || stride < w) return;
     std::memset(out, 0, sizeof(uint32_t) * static_cast<size_t>(w) * static_cast<size_t>(h));
     parallel_for(h - 4, [&](int yi) {  // rows are independent: the codes do not depend on the thread count
         const int y = yi + 2;

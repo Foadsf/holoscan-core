@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes as C
 import os
+import struct
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -118,13 +119,26 @@ def census5x5(img: np.ndarray) -> np.ndarray:
     return out
 
 
+def _check_sweep_args(ref: View, num_depths: int, depth_min: float, depth_max: float) -> None:
+    if ref.width <= 0 or ref.height <= 0:
+        raise ValueError(f"sweep needs a non-empty reference view, got {ref.width}x{ref.height}")
+    if num_depths < 1:
+        raise ValueError(f"sweep needs num_depths >= 1, got {num_depths}")
+    if not (0 < depth_min < depth_max):
+        raise ValueError(f"sweep needs 0 < depth_min ({depth_min}) < depth_max ({depth_max})")
+
+
 def plane_sweep(ref: View, sources: list[View], num_depths=64, depth_min=0.1, depth_max=1.0, p1=10, p2=120,
                 uniqueness=0.97, min_valid_sources=1) -> np.ndarray:
+    _check_sweep_args(ref, num_depths, depth_min, depth_max)
     srcs = (S3dView * len(sources))(*[s.struct() for s in sources])
     params = S3dSweepParams(num_depths, depth_min, depth_max, p1, p2, uniqueness, min_valid_sources)
     depth = np.zeros((ref.height, ref.width), np.float32)
     r = ref.struct()
-    lib().hsc_plane_sweep(C.byref(r), srcs, len(sources), C.byref(params), depth.ctypes.data)
+    rc = lib().hsc_plane_sweep(C.byref(r), srcs, len(sources), C.byref(params), depth.ctypes.data)
+    if rc != 0:
+        raise RuntimeError(f"hsc_plane_sweep failed (return code {rc}; depth {depth_min}..{depth_max} m, "
+                           f"{num_depths} depths, {len(sources)} sources)")
     return depth
 
 
@@ -143,14 +157,20 @@ def depth_coarse_to_fine(ref: View, sources: list[View], num_depths=64, depth_mi
                          min_valid_sources=1) -> tuple[np.ndarray, np.ndarray, list[int]]:
     """Texture-gated sweep at full resolution with its holes filled from 1/2, 1/4 ... (C++ depth_coarse_to_fine,
     CPU sweep). Returns (depth, level per pixel with 255 = none, depths taken from each level)."""
+    _check_sweep_args(ref, num_depths, depth_min, depth_max)
+    if levels < 1:
+        raise ValueError(f"depth_coarse_to_fine needs levels >= 1, got {levels}")
     srcs = (S3dView * len(sources))(*[s.struct() for s in sources])
     params = S3dSweepParams(num_depths, depth_min, depth_max, p1, p2, uniqueness, min_valid_sources)
     depth = np.zeros((ref.height, ref.width), np.float32)
     level = np.zeros((ref.height, ref.width), np.uint8)
     px = (C.c_longlong * 4)()
     r = ref.struct()
-    lib().hsc_depth_coarse_to_fine(C.byref(r), srcs, len(sources), C.byref(params), levels, level_tol,
-                                   depth.ctypes.data, level.ctypes.data, px)
+    rc = lib().hsc_depth_coarse_to_fine(C.byref(r), srcs, len(sources), C.byref(params), levels, level_tol,
+                                        depth.ctypes.data, level.ctypes.data, px)
+    if rc != 0:
+        raise RuntimeError(f"hsc_depth_coarse_to_fine failed (return code {rc}; depth {depth_min}..{depth_max} m, "
+                           f"{num_depths} depths, {levels} levels, {len(sources)} sources)")
     return depth, level, [int(v) for v in px]
 
 
@@ -181,7 +201,13 @@ def filter_speckles(depth: np.ndarray, rel_tol=0.02, min_px=92, inv_tol=0.0) -> 
 
 class Tsdf:
     def __init__(self, voxel: float, truncation: float):
+        if not voxel > 0:
+            raise ValueError(f"Tsdf voxel size must be positive, got {voxel}")
+        if not truncation > 0:
+            raise ValueError(f"Tsdf truncation must be positive, got {truncation}")
         self._h = lib().hsc_tsdf_create(voxel, truncation)
+        if not self._h:
+            raise OSError(f"hsc_tsdf_create failed (voxel={voxel}, truncation={truncation})")
 
     def __del__(self):
         h, self._h = getattr(self, "_h", None), None
@@ -227,10 +253,17 @@ class NativeCaptureWriter:
             raise OSError(f"hsc_capture_open failed for {path}")
 
     def write_frame(self, camera_id: str, header128: bytes, pixels: bytes, publish_ns: int) -> None:
+        if len(header128) != 128:
+            raise ValueError(f"frame header must be 128 bytes, got {len(header128)}")
+        (payload_bytes,) = struct.unpack_from("<I", header128, 100)
+        if len(pixels) != payload_bytes:
+            raise ValueError(f"pixels are {len(pixels)} bytes but the header says payload_bytes={payload_bytes}")
         if not lib().hsc_capture_write_frame(self._h, camera_id.encode(), header128, pixels, publish_ns):
             raise OSError("hsc_capture_write_frame failed")
 
     def write_sensor(self, event40: bytes, publish_ns: int) -> None:
+        if len(event40) != 40:
+            raise ValueError(f"sensor event must be 40 bytes, got {len(event40)}")
         if not lib().hsc_capture_write_sensor(self._h, event40, publish_ns):
             raise OSError("hsc_capture_write_sensor failed")
 

@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     rec = json.loads((a.recon_dir / "recon.json").read_text())
     tum = np.loadtxt(a.recon_dir / "trajectory.tum")
     cap = load_capture(a.mcap, camera_id=a.camera)
+    if not cap.frames:
+        print(f"{a.mcap}: no frames from camera {a.camera}", file=sys.stderr)
+        return 2
     if len(tum) != len(cap.frames):
         print(f"trajectory has {len(tum)} rows for {len(cap.frames)} frames: rows must be one per frame", file=sys.stderr)
         return 2

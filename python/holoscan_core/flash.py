@@ -48,6 +48,8 @@ def frame_luma(cap: Capture) -> np.ndarray:
 def two_level_split(x: np.ndarray) -> tuple[float, np.ndarray]:
     """Otsu threshold of a 1-D sample (the brightness that best splits it into two groups) and the bright mask."""
     s = np.sort(x)
+    if len(s) == 0:
+        raise ValueError("two_level_split needs at least one sample")
     best, thr = -1.0, float(s[0])
     for k in range(1, len(s)):
         a, b = s[:k], s[k:]
@@ -64,6 +66,8 @@ def alternation(cap: Capture) -> dict[str, Any]:
     job (the row thirds are reported, but a scene's own light differs from third to third)."""
     lit = lit_mask(cap)
     fired = np.array([bool(f.header.flags & FLAG_FLASH_FIRED) for f in cap.frames])
+    if not len(lit):
+        return {"error": "no frames"}
     y = frame_luma(cap)
     thr, bright = two_level_split(y.mean(1))
     seq = "".join("L" if v else "u" for v in lit[:24])
@@ -119,10 +123,15 @@ def switch(cap: Capture) -> dict[str, Any]:
         full = float(np.median(d[int(0.6 * h):int(0.8 * h)]))
         if full < 5:
             continue
-        on_rows.append(int(np.argmax(d > 0.5 * full)))
-        off_rows.append(int(np.argmax(d1 < 0.5 * full)))
-    if not on_rows:
-        return {"error": "no lit frame with a clear flash in its lower rows"}
+        # np.argmax returns 0 when nothing crosses: only record a row when the crossing actually happens, so a
+        # dim or mistimed flash is skipped instead of reported as an instant switch at row 0.
+        if np.any(d > 0.5 * full):
+            on_rows.append(int(np.argmax(d > 0.5 * full)))
+        if np.any(d1 < 0.5 * full):
+            off_rows.append(int(np.argmax(d1 < 0.5 * full)))
+    if not on_rows or not off_rows:
+        return {"error": "no lit frame with a clear on/off switch (LED never reaches half level, or never drops "
+                        "below it in the next frame)"}
     e_ms = h0.exposure_ns * 1e-6
     on_ms = first_ms + np.array(on_rows) * row_ms + e_ms / 2
     off_ms = first_ms + np.array(off_rows) * row_ms + e_ms / 2
@@ -199,7 +208,10 @@ def linearity(caps: list[Capture], roi: float = 0.2, max_exposure_ms: float | No
         return {"error": "need two or more interleaved captures with lit frames"}
     x = np.array([r[0] for r in rows])
     y = np.array([r[1] for r in rows])
-    k = float(x @ y / (x @ x))
+    xx = float(x @ x)
+    if xx == 0.0 or not np.isfinite(xx) or float(np.ptp(x)) == 0.0:
+        return {"error": "exposure x ISO is zero or constant across the captures: cannot fit a line through the origin"}
+    k = float(x @ y / xx)
     slope, icpt = np.polyfit(x, y, 1)
     rel = (y - k * x) / np.maximum(y, 1e-9)
     return {"points": [{"exposure_ms_x_iso_100": round(r[0], 4), "flash_luma": r[1], "ambient_luma": r[2],
@@ -223,6 +235,8 @@ def flicker(cap: Capture, mains_hz: float = MAINS_HZ) -> dict[str, Any]:
     exposure of a whole number of flicker periods integrates the flicker away."""
     lit = lit_mask(cap)
     f = 2 * mains_hz
+    if not len(lit):
+        return {"error": "no frames"}
     dt = row_time_ns(cap) * 1e-9
     h = cap.frames[0].image.shape[0]
     t = np.arange(h) * dt
@@ -233,16 +247,20 @@ def flicker(cap: Capture, mains_hz: float = MAINS_HZ) -> dict[str, Any]:
         return float(np.hypot(c[0], c[1]))
 
     unl = [k for k in range(len(lit)) if not lit[k]]
+    if not unl:
+        return {"error": "no unlit frames"}
     prof = {k: cap.frames[k].image.mean(1) for k in unl}
     diffs = [prof[k] - prof[k + 1] for k in unl if k + 1 in prof]
     a_diff = [amp(d) for d in diffs]
-    mean_luma = float(np.mean([prof[k].mean() for k in unl])) if unl else float("nan")
+    mean_luma = float(np.mean([prof[k].mean() for k in unl]))
     exp_s = cap.frames[0].header.exposure_ns * 1e-9
     return {"flicker_hz": f, "row_time_us": round(dt * 1e6, 3), "exposure_ms": round(exp_s * 1e3, 4),
             "exposure_in_flicker_periods": round(exp_s * f, 3), "unlit_frames": len(unl),
 
             "diff_amplitude_luma_median": round(float(np.median(a_diff)), 4) if a_diff else None,
-            "diff_amplitude_rel_to_ambient": round(float(np.median(a_diff)) / mean_luma, 5) if a_diff else None,
+            # Black unlit frames have no ambient to relate the amplitude to: report None, not inf.
+            "diff_amplitude_rel_to_ambient": round(float(np.median(a_diff)) / mean_luma, 5)
+            if a_diff and mean_luma > 0 else None,
             "ambient_luma": round(mean_luma, 2)}
 
 
@@ -302,15 +320,24 @@ def beam(cap: Capture, distance_m: float, profile: dict | None = None, bins_deg:
 
 # ---------------------------------------------------------------------------------------------- rolling shutter
 def read_ledlog(path: str | Path) -> tuple[dict[str, str], np.ndarray]:
-    """ledpulse's log: header fields and rows (t_req, t_before, t_after, level) in BOOTTIME ns."""
+    """ledpulse's log: header fields and rows (t_req, t_before, t_after, level) in BOOTTIME ns.
+
+    Every data row must have exactly 4 integers; a malformed line is a ValueError naming the line, not a raw
+    int()/reshape failure downstream."""
     meta: dict[str, str] = {}
     rows = []
-    for line in Path(path).read_text().splitlines():
+    for ln, line in enumerate(Path(path).read_text().splitlines(), 1):
         if line.startswith("#"):
             meta.update(kv.split("=", 1) for kv in line[1:].split() if "=" in kv)
         elif line.strip():
-            rows.append([int(v) for v in line.split()])
-    return meta, np.array(rows, dtype=np.int64)
+            parts = line.split()
+            if len(parts) != 4:
+                raise ValueError(f"{path}:{ln}: ledlog row needs 4 integers, got {len(parts)}: {line!r}")
+            try:
+                rows.append([int(v) for v in parts])
+            except ValueError as e:
+                raise ValueError(f"{path}:{ln}: ledlog row is not integers: {line!r}") from e
+    return meta, np.array(rows, dtype=np.int64).reshape(-1, 4)
 
 
 def led_waveform(t: np.ndarray, t_on: np.ndarray, t_off: np.ndarray, rise_s: float, fall_s: float) -> np.ndarray:
@@ -349,6 +376,8 @@ def rsbands(cap: Capture, log_path: str | Path, clock_offset_ns: int | None = No
     meta, log = read_ledlog(log_path)
     if len(log) < 4:
         return {"error": "ledpulse log has fewer than 4 writes"}
+    if not cap.frames:
+        return {"error": "no frames in the capture"}
     off = clock_offset_ns if clock_offset_ns is not None else int(cap.session.get("camera_clock_offset_ns", 0) or 0)
     # a sysfs write to the camera flash node is a synchronous I2C transfer (~1 ms on the SM-N950F): the LED is taken
     # to switch when the write returns, plus the fitted latency
@@ -394,7 +423,13 @@ def rsbands(cap: Capture, log_path: str | Path, clock_offset_ns: int | None = No
         return a, float(np.sqrt(np.mean((prof - a * m) ** 2)))
 
     best = None
-    period = 1.0 / float(meta.get("freq_hz", 1000))
+    try:
+        freq_hz = float(meta.get("freq_hz", 1000))
+    except (TypeError, ValueError):
+        return {"error": f"ledpulse log freq_hz {meta.get('freq_hz')!r} is not a number"}
+    if not np.isfinite(freq_hz) or freq_hz <= 0:
+        return {"error": f"ledpulse log freq_hz {freq_hz} must be positive"}
+    period = 1.0 / freq_hz
     # coarse grid: latency over one period, then rise/fall, then row time around the header's
     for lat in np.linspace(-period, 2 * period, 61):
         a, e = fit_amp(model(lat, 1e-5, 1e-5, rt0))

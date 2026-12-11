@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import sys
 from pathlib import Path
+
+import cv2
+import numpy as np
 
 from . import __version__
 
@@ -19,7 +23,7 @@ def cmd_inspect(a) -> int:
         cams[f.camera_id] = cams.get(f.camera_id, 0) + 1
     out = {"library": cap.library, "data_crc_ok": cap.data_crc_ok, "summary_crc_ok": cap.summary_crc_ok,
            "frames": cams, "sensors": {str(k): int(len(v)) for k, v in cap.sensors.items()},
-           "device": cap.device.get("device", {}), "stats": cap.stats, "metadata": cap.metadata}
+           "device": cap.device, "stats": cap.stats, "metadata": cap.metadata}
     if cap.frames:
         h = cap.frames[0].header
         ts = [f.header.t_sensor_ns for f in cap.frames]
@@ -88,7 +92,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (FileNotFoundError, ValueError) as e:
+    # The pipeline's failure surface is wider than FileNotFound/ValueError: a malformed capture raises
+    # struct.error/KeyError (PY-8/PY-9), an OpenCV failure raises cv2.error, a singular fit raises LinAlgError.
+    # All are input errors (exit 2), not gate failures (exit 1).
+    except (FileNotFoundError, ValueError, struct.error, KeyError, cv2.error, np.linalg.LinAlgError) as e:
         print(f"holoscan_core: error: {e}", file=sys.stderr)
         return 2
 

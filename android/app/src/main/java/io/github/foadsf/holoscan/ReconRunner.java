@@ -154,7 +154,10 @@ final class ReconRunner implements NativeCapture.ReconListener {
             Report.put(opt, "avail_mem_mb", mi.availMem / 1048576.0);
         }
         String result;
-        if (profile.isEmpty() && profileName != null) {
+        if (cancelled) {
+            // Cancelled before the native call started (AN-14): report it without running the pipeline.
+            result = "{\"error\":\"cancelled\",\"cancelled\":true}";
+        } else if (profile.isEmpty() && profileName != null) {
             result = "{\"error\":" + JSONObject.quote("no bundled rig profile " + profileName) + ",\"cancelled\":false}";
         } else {
             try {

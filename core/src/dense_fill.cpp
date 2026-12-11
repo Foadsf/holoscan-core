@@ -80,6 +80,8 @@ int depth_coarse_to_fine(const RowPoseView& ref, const RowPoseView* sources, int
                          const CoarseToFineParams& cp, const SweepFn& sweep, float* depth_out, uint8_t* level_out,
                          CoarseToFineStats* stats) {
     const int W = ref.width, H = ref.height;
+    // CO-6: a negative num_sources made pyr[l].resize(num_sources + 1) a huge resize.
+    if (!depth_out || W <= 0 || H <= 0 || num_sources < 0 || (num_sources > 0 && !sources)) return 0;
     const size_t N = static_cast<size_t>(W) * H;
     const int levels = std::max(1, std::min(cp.levels, 4));
     CoarseToFineStats st;
@@ -206,6 +208,9 @@ int filter_depth_visibility(const RowPoseView& ref, float* ref_depth, const uint
                             const uint8_t* const* other_levels, int num_others, const VisibilityParams& vp,
                             long long* removed_free_space) {
     const int w = ref.width, h = ref.height;
+    if (!ref_depth || w <= 0 || h <= 0 || num_others < 0 || (num_others > 0 && (!others || !other_depths))) return 0;
+    for (int k = 0; k < num_others; ++k)
+        if (!other_depths[k] || !others[k].R || !others[k].C) return 0;
     std::vector<int> kept_row(static_cast<size_t>(h), 0), fs_row(static_cast<size_t>(h), 0);
     std::vector<float> out(ref_depth, ref_depth + static_cast<size_t>(w) * h);
     parallel_for(h, [&](int y) {

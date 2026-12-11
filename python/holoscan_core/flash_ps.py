@@ -221,22 +221,59 @@ def tum_pose_fn(t: np.ndarray, p: np.ndarray, R: np.ndarray) -> PoseFn:
 
 def read_mesh_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
     b = path.read_bytes()
-    end = b.index(b"end_header\n") + len(b"end_header\n")
+    try:
+        end = b.index(b"end_header\n") + len(b"end_header\n")
+    except ValueError as e:
+        raise ValueError(f"{path}: no end_header") from e
+    try:
+        header = b[:end].decode()
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path}: header is not ASCII") from e
     nv = nf = 0
     vprops: list[tuple[str, str]] = []
     cur = None
     types = {"float": "<f4", "uchar": "u1", "int": "<i4", "double": "<f8"}
-    for ln in b[:end].decode().splitlines():
+    for ln in header.splitlines():
         t = ln.split()
+        if not t:
+            continue
         if t[:2] == ["element", "vertex"]:
-            nv, cur = int(t[2]), "v"
+            if len(t) != 3:
+                raise ValueError(f"{path}: malformed element line {ln!r}")
+            try:
+                nv = int(t[2])
+            except ValueError as e:
+                raise ValueError(f"{path}: bad vertex count {t[2]!r}") from e
+            if nv < 0:
+                raise ValueError(f"{path}: negative vertex count {nv}")
+            cur = "v"
         elif t[:2] == ["element", "face"]:
-            nf, cur = int(t[2]), "f"
+            if len(t) != 3:
+                raise ValueError(f"{path}: malformed element line {ln!r}")
+            try:
+                nf = int(t[2])
+            except ValueError as e:
+                raise ValueError(f"{path}: bad face count {t[2]!r}") from e
+            if nf < 0:
+                raise ValueError(f"{path}: negative face count {nf}")
+            cur = "f"
         elif t[:1] == ["property"] and cur == "v":
+            if len(t) < 3:
+                raise ValueError(f"{path}: malformed property line {ln!r}")
+            if t[1] not in types:
+                raise ValueError(f"{path}: unknown property type {t[1]!r} in {ln!r}")
             vprops.append((t[2], types[t[1]]))
-    v = np.frombuffer(b, np.dtype(vprops), nv, end)
+    names = [p[0] for p in vprops]
+    if not {"x", "y", "z"} <= set(names):
+        raise ValueError(f"{path}: vertex properties lack x/y/z: {names}")
+    dt = np.dtype(vprops)
+    if len(b) - end < dt.itemsize * nv:
+        raise ValueError(f"{path}: truncated PLY body ({len(b) - end} bytes for {nv} vertices)")
+    v = np.frombuffer(b, dt, nv, end)
     V = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
     off = end + v.nbytes
+    if len(b) - off < 13 * nf:
+        raise ValueError(f"{path}: truncated PLY body ({len(b) - off} bytes for {nf} faces)")
     f = np.frombuffer(b, np.dtype([("n", "u1"), ("i", "<i4", (3,))]), nf, off)
     return V, f["i"].astype(np.int64)
 

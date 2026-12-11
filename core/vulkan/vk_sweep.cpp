@@ -247,10 +247,22 @@ struct VkSweep::Impl : VkBase {
   int run(const RowPoseView& ref, const RowPoseView* src, int ns, const SweepParams& p, float* depth,
           std::string* err) {
     const int w = ref.width, h = ref.height, D = p.num_depths;
+    // CO-21: null depth_out / view pointers and a zero or unordered depth range
+    // were never checked (segfault via census5x5/memcpy/R/C reads; depth_min/max
+    // == 0 made pc.inv_a/inv_b inf and every hypothesis invalid, silently).
+    // CO-L4: the memset below also ran with a null depth at size 0.
+    if (!depth) return vk_fail(err, "null depth_out"), -1;
+    if (!ref.image || !ref.R || !ref.C || ref.stride < w) return vk_fail(err, "null reference view"), -1;
+    if (ns > 0 && !src) return vk_fail(err, "null source views"), -1;
+    if (!std::isfinite(p.depth_min) || !std::isfinite(p.depth_max) || !(0 < p.depth_min && p.depth_min < p.depth_max))
+      return vk_fail(err, "depth range must satisfy 0 < depth_min < depth_max"), -1;
     if (ns <= 0 || D < 3 || w < 5 || h < 5) {
       std::memset(depth, 0, sizeof(float) * static_cast<size_t>(w > 0 ? w : 0) * (h > 0 ? h : 0));
       return 0;
     }
+    for (int s = 0; s < ns; ++s)
+      if (!src[s].image || !src[s].R || !src[s].C || src[s].stride < src[s].width)
+        return vk_fail(err, "null source view"), -1;
     if (ns > kMaxSources) return vk_fail(err, "more than 8 sources"), -1;
     if (D > kMaxDepths) return vk_fail(err, "more than 256 depth labels"), -1;
     for (int s = 0; s < ns; ++s)

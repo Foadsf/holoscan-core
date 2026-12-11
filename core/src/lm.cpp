@@ -46,8 +46,10 @@ void Structure::finalize() {
         for (int i = 0; i < na; ++i) perm[i] = i;
     }
     track_cols.assign(m, {});
-    for (int o = 0; o < nobs(); ++o)
+    for (int o = 0; o < nobs(); ++o) {
+        if (obs_track[o] < 0 || obs_track[o] >= m) continue;  // CO-14: unchecked track id
         for (int k = obs_off[o]; k < obs_off[o + 1]; ++k) track_cols[obs_track[o]].push_back(obs_cols[k]);
+    }
     for (auto& tc : track_cols) {
         std::sort(tc.begin(), tc.end());
         tc.erase(std::unique(tc.begin(), tc.end()), tc.end());
@@ -665,6 +667,11 @@ bool inverse_diagonal(const Structure& s, const Normal& N, const std::vector<int
 Info levenberg_marquardt(Problem& p, std::vector<double>* x, double huber_px, int max_iter,
                          const std::atomic<bool>* cancel, double rtol) {
     const Structure& s = p.structure();
+    Info early;
+    if (!x || static_cast<int>(x->size()) != s.nx()) {  // CO-14: x/dx sized against s.nx() below
+        early.cancelled = true;
+        return early;
+    }
     g_prof = Prof{};
     const double t_lm = now_ms();
     Info info;

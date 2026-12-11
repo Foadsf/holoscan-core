@@ -97,6 +97,9 @@ def split_halves(img: np.ndarray, h: PairHeader) -> tuple[np.ndarray, np.ndarray
 
     Row 0 of the left half carries the header, so it is replaced by row 1 (a one-row edge, never a corner).
     """
+    if h.half_w < 2 or h.half_h < 2:
+        raise ValueError(f"pair header halves are {h.half_w}x{h.half_h}: need at least 2x2 "
+                         "(row 0 of the left half is replaced by row 1)")
     if img.shape[1] < 2 * h.half_w or img.shape[0] < h.half_h:
         raise ValueError(f"frame {img.shape[1]}x{img.shape[0]} smaller than two {h.half_w}x{h.half_h} halves")
     wide = img[:h.half_h, :h.half_w].copy()
@@ -155,7 +158,16 @@ DICTS = {"4x4_50": "DICT_4X4_50", "5x5_100": "DICT_5X5_100"}
 
 def make_board(squares: str = "10x8", square_mm: float = 20.0, marker_mm: float = 14.0, dict_name: str = "5x5_100"):
     import cv2
-    nx, ny = (int(v) for v in squares.split("x"))
+    try:
+        nx, ny = (int(v) for v in squares.split("x"))
+    except (ValueError, AttributeError) as e:
+        raise ValueError(f"squares must be 'NxM' with positive integers, got {squares!r}") from e
+    if nx <= 0 or ny <= 0:
+        raise ValueError(f"squares must be 'NxM' with positive integers, got {squares!r}")
+    if dict_name not in DICTS:
+        raise ValueError(f"unknown charuco dict {dict_name!r} (known: {sorted(DICTS)})")
+    if square_mm <= 0 or marker_mm <= 0:
+        raise ValueError(f"square_mm and marker_mm must be positive, got {square_mm} and {marker_mm}")
     return cv2.aruco.CharucoBoard((nx, ny), square_mm / 1000, marker_mm / 1000,
                                   cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, DICTS[dict_name])))
 
@@ -251,8 +263,14 @@ def _per_pair_extrinsics(board, pairs, Kw, dw, Kt, dt):
         poses = []
         for ids, p, K, d in ((iw, pw, Kw, dw), (it, pt, Kt, dt)):
             ok, rv, tv = cv2.solvePnP(obj_all[ids], p, K, d, flags=cv2.SOLVEPNP_IPPE)
-            ok, rv, tv = cv2.solvePnP(obj_all[ids], p, K, d, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
+            if ok:
+                ok, rv, tv = cv2.solvePnP(obj_all[ids], p, K, d, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
+            if not ok or rv is None or tv is None:
+                poses = None  # a failed PnP feeds garbage into Rodrigues: skip the pair, don't crash the run
+                break
             poses.append((cv2.Rodrigues(rv)[0], tv.ravel()))
+        if poses is None:
+            continue
         (Rw, tw), (Rt, tt) = poses
         R = Rt @ Rw.T
         out.append((R, tt - R @ tw))
@@ -524,7 +542,10 @@ def _calib(a) -> int:
     def prior(p, key, x, y):
         if not p:
             return None
-        cam = json.loads(Path(p).read_text())["cameras"][key]
+        try:
+            cam = json.loads(Path(p).read_text())["cameras"][key]
+        except (KeyError, TypeError) as e:
+            raise ValueError(f"profile {p} has no camera {key!r}") from e
         return half_intrinsics(cam, x, y, h0.half_w, h0.half_h)
 
     res = calibrate(wide_views, tele_views, (h0.half_w, h0.half_h),

@@ -39,6 +39,8 @@ final class CameraCapture {
     private CameraCaptureSession session;
     private CaptureRequest.Builder builder;
     private FramePairer pairer;
+    /** Set by close(): a camera that opens after this point has no owner and is closed at once (AN-7). */
+    private volatile boolean closed;
     private volatile String failure;
     private volatile Integer aeState, afState;
     private volatile boolean aeLockSeen;
@@ -140,25 +142,37 @@ final class CameraCapture {
         handler = new Handler(thread.getLooper());
         CountDownLatch opened = new CountDownLatch(1);
         cm.openCamera(cameraId, new CameraDevice.StateCallback() {
-            @Override public void onOpened(CameraDevice d) { camera = d; opened.countDown(); }
+            // A HAL that answers after the open below timed out (or after close()): the device has no owner
+            // then, so close it at once instead of leaking it (AN-7; the IdlePreview closed-flag pattern).
+            @Override public void onOpened(CameraDevice d) {
+                if (closed) { d.close(); return; }
+                camera = d; opened.countDown();
+            }
             @Override public void onDisconnected(CameraDevice d) { failure = "camera disconnected"; d.close(); opened.countDown(); }
             @Override public void onError(CameraDevice d, int e) { failure = "camera error " + e; d.close(); opened.countDown(); }
         }, handler);
         if (!opened.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("camera open timed out");
         if (camera == null) throw new IllegalStateException(failure != null ? failure : "camera not opened");
-        // Some HALs (LEGACY/LIMITED, odd vendor stream tables) reject YUV + preview or the requested size:
-        // degrade instead of failing the scan, and record every attempt.
-        Size[] all = DeviceInfo.yuvSizeArray(chars);
-        java.util.List<Size> sizes = new java.util.ArrayList<>();
-        sizes.add(size);
-        for (Size s : smallerThan(all, size)) if (sizes.size() < 4) sizes.add(s);
-        for (Size s : sizes) {
-            if (preview != null && s == size && tryConfigure(s, true)) break;
-            if (tryConfigure(s, false)) break;
+        try {
+            // Some HALs (LEGACY/LIMITED, odd vendor stream tables) reject YUV + preview or the requested size:
+            // degrade instead of failing the scan, and record every attempt.
+            Size[] all = DeviceInfo.yuvSizeArray(chars);
+            java.util.List<Size> sizes = new java.util.ArrayList<>();
+            sizes.add(size);
+            for (Size s : smallerThan(all, size)) if (sizes.size() < 4) sizes.add(s);
+            for (Size s : sizes) {
+                if (preview != null && s == size && tryConfigure(s, true)) break;
+                if (tryConfigure(s, false)) break;
+            }
+            if (session == null) throw new IllegalStateException("no capture session could be configured: " + configureLog);
+            builder = baseRequest();
+            session.setRepeatingRequest(builder.build(), callback, handler);
+        } catch (Exception e) {
+            // The camera opened but the session did not: close the device here (AN-7), or the next scan
+            // finds the camera still held by this dead capture.
+            close();
+            throw e;
         }
-        if (session == null) throw new IllegalStateException("no capture session could be configured: " + configureLog);
-        builder = baseRequest();
-        session.setRepeatingRequest(builder.build(), callback, handler);
     }
 
     private boolean tryConfigure(Size s, boolean withPreview) throws Exception {
@@ -268,7 +282,7 @@ final class CameraCapture {
 
     private volatile boolean torch;
     // Flash interleave (FlashPlan): one lit frame in flashPeriod, 0 = off. Set before open().
-    private int flashPeriod;
+    private volatile int flashPeriod;
     private boolean linearTonemap;
     // Manual exposure forced by the scan's exposure_us / iso extras (0 = not forced; iso 0 = keep the AE brightness)
     private long forcedExposureNs;
@@ -372,7 +386,7 @@ final class CameraCapture {
      * Replaces the converged AE exposure by a manual one at the cap when AE chose a longer one. Same brightness:
      * ISO scales by exposure/cap, clamped to the sensitivity range. Returns true when manual exposure was set.
      */
-    private boolean applyExposureCap() {
+    private synchronized boolean applyExposureCap() {
         aeExposureNs = pairer.lastExposureNs;
         aeIso = pairer.lastIso;
         if (forcedExposureNs > 0) return forceExposure(forcedExposureNs, forcedIso);
@@ -410,7 +424,7 @@ final class CameraCapture {
     }
 
     /** Manual exposure at exp ns and iso (0 = the AE ISO scaled by AE exposure / exp). False without MANUAL_SENSOR. */
-    private boolean forceExposure(long exp, int iso) {
+    private synchronized boolean forceExposure(long exp, int iso) {
         if (!supportsManualSensor()) {
             exposureNote = "camera lacks MANUAL_SENSOR: AE stays on";
             return false;
@@ -439,7 +453,7 @@ final class CameraCapture {
      * Lets AE/AF converge, then locks what the device allows. Sets aeLocked / afLocked, then holds focus at the
      * AF distance with AF off where the camera has manual focus (see holdFocus).
      */
-    void convergeAndLock() throws Exception {
+    synchronized void convergeAndLock() throws Exception {
         long t0 = System.nanoTime();
         while (elapsedMs(t0) < 3000 && !(elapsedMs(t0) > 600 && results >= 5 && aeSettled())) Thread.sleep(20);
         boolean manual = applyExposureCap();
@@ -487,7 +501,7 @@ final class CameraCapture {
      * the requests is the locked state. Refused (flash stays off) when the exposure could not be made manual, since
      * an AE that sees the light would change the exposure between lit and unlit frames.
      */
-    private void startFlashBurst(boolean manual) throws CameraAccessException {
+    private synchronized void startFlashBurst(boolean manual) throws CameraAccessException {
         if (!manual || !manualSeen()) {
             flashNote = "interleave refused: no manual exposure (" + exposureNote + ")";
             flashPeriod = 0;
@@ -521,7 +535,7 @@ final class CameraCapture {
      * distance with AF off, so neither focus nor the focal length that moves with it can change during the scan.
      * Without manual focus the AF lock stays as it was.
      */
-    private void holdFocus() throws Exception {
+    private synchronized void holdFocus() throws Exception {
         afFocusDiopters = pairer.lastFocusDiopters;
         focusMode = afLocked ? "af_locked" : "af_unlocked";
         if (!supportsManualFocus()) {
@@ -584,7 +598,8 @@ final class CameraCapture {
         return (System.nanoTime() - t0) / 1_000_000L;
     }
 
-    void close() {
+    synchronized void close() {
+        closed = true;
         if (pairer != null) pairer.setRecording(false);
         try {
             if (session != null) {
@@ -597,7 +612,9 @@ final class CameraCapture {
         if (session != null) session.close();
         if (camera != null) camera.close();
         if (pairer != null) pairer.release();
-        if (reader != null) reader.close();
+        // Quit the camera handler before closing the reader (AN-12): callbacks already queued on it can
+        // otherwise run against a closed reader. FramePairer's catch is the backstop for one already running.
         thread.quitSafely();
+        if (reader != null) reader.close();
     }
 }

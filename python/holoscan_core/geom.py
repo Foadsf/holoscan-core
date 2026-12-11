@@ -167,9 +167,14 @@ def resolve_distortion(device: dict, camera_id: str, profile: dict) -> tuple[np.
 
 
 def load_profile(path: str | Path | None) -> dict:
+    """The full JSON object in `path` — an intrinsic profile, or {} when no profile was given. The caller picks
+    fields with .get(), so a non-object here would fail there; reject it up front instead."""
     if not path:
         return {}
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    obj = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(obj, dict):
+        raise ValueError(f"profile {path}: top level must be a JSON object, got {type(obj).__name__}")
+    return obj
 
 
 def center_crop(W0: float, H0: float, w: float, h: float) -> tuple[float, float, float]:
@@ -201,9 +206,28 @@ def _resolve_pinhole(header, device: dict, camera_id: str, profile: dict) -> Int
         src = f"profile {profile.get('name', '?')}" + (f" (centre crop of {W0:g}x{H0:g})" if ox > 0.25 or oy > 0.25 else "")
         return Intrinsics(cam["fx"] * s, cam["fy"] * s, (cam["cx"] - ox + 0.5) * s - 0.5, (cam["cy"] - oy + 0.5) * s - 0.5,
                           src)
-    c = device.get("cameras", {}).get(camera_id, {})
-    f_mm = (c.get("focal_lengths_mm") or [header.focal_length_mm or 0.0])[0]
+    cams = device.get("cameras", {}) if isinstance(device, dict) else {}
+    c = cams.get(camera_id, {}) if isinstance(cams, dict) else {}
+    if not isinstance(c, dict):
+        raise ValueError(f"device camera {camera_id}: expected an object, got {type(c).__name__}")
+    fl = c.get("focal_lengths_mm")
+    if fl is None:
+        f_mm = header.focal_length_mm or 0.0
+    else:
+        if isinstance(fl, (str, bytes)) or not hasattr(fl, "__len__") or len(fl) == 0:
+            raise ValueError(f"device camera {camera_id}: focal_lengths_mm must be a non-empty list, got {fl!r}")
+        try:
+            f_mm = float(fl[0])
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"device camera {camera_id}: focal_lengths_mm[0] is not a number: {fl[0]!r}") from e
     size = c.get("physical_size_mm")
+    if size is not None:
+        if isinstance(size, (str, bytes)) or not hasattr(size, "__len__") or len(size) == 0:
+            raise ValueError(f"device camera {camera_id}: physical_size_mm must be a non-empty list, got {size!r}")
+        try:
+            size = [float(v) for v in size]
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"device camera {camera_id}: physical_size_mm is not numeric: {size!r}") from e
     if f_mm and size and size[0] > 0:
         # the stream spans the full sensor width only when it is at least as wide as the sensor's aspect
         sh = size[1] if len(size) > 1 and size[1] > 0 else size[0] * h / w
@@ -213,8 +237,28 @@ def _resolve_pinhole(header, device: dict, camera_id: str, profile: dict) -> Int
 
 
 def camera_rotation(device: dict, camera_id: str, profile: dict) -> np.ndarray:
-    cam = profile.get("cameras", {}).get(camera_id, {})
+    cams = profile.get("cameras", {}) if isinstance(profile, dict) else {}
+    cam = cams.get(camera_id, {}) if isinstance(cams, dict) else {}
+    if not isinstance(cam, dict):
+        raise ValueError(f"profile camera {camera_id}: expected an object, got {type(cam).__name__}")
     if "R_dc" in cam:
-        return np.asarray(cam["R_dc"], dtype=np.float64)
-    c = device.get("cameras", {}).get(camera_id, {})
-    return device_from_camera(c.get("facing", "back"), int(c.get("sensor_orientation", 90)))
+        try:
+            R = np.asarray(cam["R_dc"], dtype=np.float64)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"profile camera {camera_id}: R_dc is not a 3x3 numeric matrix: {cam['R_dc']!r}") from e
+        if R.shape != (3, 3) or not np.all(np.isfinite(R)):
+            raise ValueError(f"profile camera {camera_id}: R_dc must be a finite 3x3 matrix, got shape {R.shape}")
+        # A rotation is orthonormal with det +1; 1e-3 accepts hand-rounded entries but rejects gross errors.
+        if float(np.max(np.abs(R @ R.T - np.eye(3)))) > 1e-3 or abs(float(np.linalg.det(R)) - 1.0) > 1e-3:
+            raise ValueError(f"profile camera {camera_id}: R_dc is not a rotation (not orthonormal or det != +1)")
+        return R
+    dcams = device.get("cameras", {}) if isinstance(device, dict) else {}
+    c = dcams.get(camera_id, {}) if isinstance(dcams, dict) else {}
+    if not isinstance(c, dict):
+        raise ValueError(f"device camera {camera_id}: expected an object, got {type(c).__name__}")
+    so = c.get("sensor_orientation", 90)
+    try:
+        so = int(so)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"device camera {camera_id}: sensor_orientation {so!r} is not an integer") from e
+    return device_from_camera(c.get("facing", "back"), so)

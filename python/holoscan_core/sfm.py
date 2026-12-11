@@ -57,6 +57,8 @@ def interp_weights(anchor_t: np.ndarray, t: np.ndarray, frame: np.ndarray, order
     the off-anchor rows, which biases the accelerometer scale low. The refinement pass therefore takes the
     intra-frame motion from the accelerometer (`bundle_adjust(..., offset_fn=...)`)."""
     n = len(anchor_t)
+    if np.any(np.diff(anchor_t) <= 0):
+        raise ValueError("interp_weights needs strictly increasing anchor times (duplicate frame anchors)")
     k = min(order, n)
     ia = np.where(t >= anchor_t[frame], frame, frame - 1)  # left anchor of the bracketing interval
     k0 = np.clip(ia - (k // 2 - 1), 0, n - k)
@@ -163,9 +165,14 @@ def linear_init(K, gyro: GyroIntegrator, timing: FrameTiming, tr: Tracks, t_d0: 
         X, P = X - P[0], P - P[0]  # origin at the first camera
         pt = interp_pos(P, idx, wi)
         depth = np.einsum("ni,ni->n", d, X[tr.track] - pt)
-        if np.median(depth[w > 0]) < 0:
+        pos = depth[w > 0]
+        med = float(np.median(pos)) if len(pos) else float("nan")
+        if not np.isfinite(med) or med == 0.0:
+            break  # every observation rejected (or no finite depth): keep the best iterate so far
+        if med < 0:
             P, X, depth = -P, -X, -depth
-        s = 1.0 / np.median(depth[w > 0])
+            med = -med
+        s = 1.0 / med
         P, X, depth = P * s, X * s, depth * s
         X, err = triangulate(K, gyro, timing, tr, P, t_d0)
         score = float(np.mean(np.minimum(err, reject_px) ** 2))
@@ -175,6 +182,8 @@ def linear_init(K, gyro: GyroIntegrator, timing: FrameTiming, tr: Tracks, t_d0: 
             best = (score, P, X, info)
         hub = np.minimum(1.0, huber_px / np.maximum(err, 1e-9))
         w = np.where((err < reject_px) & (depth > 0), np.sqrt(hub), 0.0)
+    if best is None:
+        raise ValueError("linear_init: no iterate with a finite positive median depth (all observations rejected)")
     return best[1], best[2], best[3]
 
 
@@ -395,7 +404,12 @@ def bundle_adjust(K, gyro, timing, tr: Tracks, P0, X0, t_d0=0.0, max_nfev=60, hu
         x = np.r_[P[1:].ravel(), X[keep].ravel(), bg, td]
     P, X, bg, td = prob.unpack(x)
     info["intra_frame"] = "imu" if offset_fn is not None else f"lagrange{INTERP_ORDER}"
-    return SfmResult(P, X, bg, float(td), tr, float(np.sqrt(np.mean(err[inl] ** 2))), float(inl.mean()), info)
+    if not inl.any():
+        raise ValueError("bundle_adjust: no inlier observations survive (all tracks rejected)")
+    rms = float(np.sqrt(np.mean(err[inl] ** 2)))
+    if not np.isfinite(rms):
+        raise ValueError("bundle_adjust: non-finite final RMS")
+    return SfmResult(P, X, bg, float(td), tr, rms, float(inl.mean()), info)
 
 
 def position_covariance(K, gyro: GyroIntegrator, timing: FrameTiming, sfm: SfmResult, outlier_px: float = 4.0,

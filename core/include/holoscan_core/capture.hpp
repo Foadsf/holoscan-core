@@ -82,6 +82,9 @@ struct ChromaPlane {
     uint8_t encoding = kEncUnknown;
 };
 ChromaPlane chroma_plane(const FrameHeaderV1& h, const uint8_t* payload);
+// Bytes a frame of this header must carry (Y plane at row_stride, plus the chroma
+// tail when present); 0 when the header cannot describe a valid Y8 frame (CO-3).
+size_t frame_payload_size(const FrameHeaderV1& h);
 // Bytes of the CbCr plane a frame of this size carries at subsample s (0 when s is 0).
 size_t chroma_bytes(int width, int height, int s);
 

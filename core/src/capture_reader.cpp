@@ -36,7 +36,7 @@ struct Cursor {
     size_t n, o = 0;
     bool ok = true;
     bool need(size_t k) {
-        if (o + k > n) ok = false;
+        if (o > n || k > n - o) ok = false;  // checked subtraction: o + k may wrap (CO-1)
         return ok;
     }
     template <class T> T get() {
@@ -56,7 +56,7 @@ struct Cursor {
         const uint32_t len = get<uint32_t>();
         std::map<std::string, std::string> m;
         if (!need(len)) return m;
-        const size_t end = o + len;
+        const size_t end = o + len;  // safe: need() proved len <= n - o
         while (ok && o < end) {
             std::string k = str();
             std::string v = str();
@@ -162,7 +162,7 @@ bool CaptureBytes::open(const std::string& path, std::string* error) {
 }
 
 bool CaptureBytes::make_writable(const uint8_t* p, size_t len) {
-    if (!p_ || p < p_ || p + len > p_ + n_) return false;
+    if (!p_ || p < p_ || len > n_ - static_cast<size_t>(p - p_)) return false;  // CO-L5: no wrapping add
 #if defined(HOLOSCAN_CORE_MMAP)
     if (mapped_ && len) {
         const uintptr_t pg = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
@@ -202,7 +202,8 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
         if (o + 9 > n) return fail("truncated record header");
         const uint8_t op = b[o];
         const uint64_t len = rd<uint64_t>(b + o + 1);
-        if (o + 9 + len > n) return fail("truncated record at " + std::to_string(o));
+        // CO-1: checked subtraction; o + 9 + len wraps for len near 2^64.
+        if (len > n - o - 9) return fail("truncated record at " + std::to_string(o));
         Cursor c{b + o + 9, static_cast<size_t>(len)};
         if (op == 0x01) {
             out->profile = c.str();
@@ -237,6 +238,8 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
                 CaptureFrame fr;
                 fr.camera_id = cam;
                 if (!decode_frame_header(data, dn, &fr.header)) return fail("bad frame header");
+                // CO-2 is enforced in decode_frame_header (row_stride >= width, nonzero
+                // size); the payload check below is the second layer.
                 if (fr.header.pixel_format == kPixY8 &&
                     kFrameHeaderBytes + static_cast<size_t>(fr.header.payload_bytes) <= dn &&
                     static_cast<size_t>(fr.header.row_stride) * fr.header.height <= fr.header.payload_bytes) {
@@ -261,7 +264,8 @@ bool load_capture_file(const std::string& path, const std::string& camera_id, Ca
             const std::string name = c.str();
             c.str();
             const uint64_t dl = c.get<uint64_t>();
-            if (!c.need(static_cast<size_t>(dl))) return fail("truncated attachment");
+            if (dl > static_cast<uint64_t>(SIZE_MAX) || !c.need(static_cast<size_t>(dl)))
+                return fail("truncated attachment");
             attachments[name] = std::string(reinterpret_cast<const char*>(c.p + c.o), static_cast<size_t>(dl));
         } else if (op == 0x0F) {
             const uint32_t dcrc = c.get<uint32_t>();

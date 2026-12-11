@@ -15,7 +15,11 @@ def frame_blur_px(gyro, t_sensor_ns: np.ndarray, exposure_s: np.ndarray, f_px: f
                   b_g: np.ndarray | None = None, samples: int = 5) -> np.ndarray:
     """(n,) blur length in pixels: mean over the exposure window of |omega - b_g| * f * exposure."""
     dt = np.diff(gyro.t)
-    w = gyro.theta / dt[:, None]                      # rate per gyro interval (camera frame), rad/s
+    if len(dt) == 0:
+        raise ValueError("frame_blur_px needs at least 2 gyro samples")
+    # Rate per gyro interval; a zero-length interval (duplicate timestamp) carries no rotation, so its rate is 0
+    # rather than 0/0 = NaN.
+    w = np.divide(gyro.theta, dt[:, None], out=np.zeros_like(gyro.theta), where=dt[:, None] != 0)
     if b_g is not None:
         w = w - np.asarray(b_g, dtype=np.float64)
     tm = 0.5 * (gyro.t[:-1] + gyro.t[1:])

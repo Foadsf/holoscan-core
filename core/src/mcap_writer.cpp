@@ -36,6 +36,7 @@ void ByteBuilder::str_map(const std::map<std::string, std::string>& m) {
         inner.str(kv.first);
         inner.str(kv.second);
     }
+    if (inner.failed) failed = true;
     u32(static_cast<uint32_t>(inner.buf.size()));
     bytes(inner.buf.data(), inner.buf.size());
 }
@@ -72,7 +73,7 @@ bool McapWriter::open(const std::string& path, const std::string& profile, const
 }
 
 uint16_t McapWriter::add_schema(const std::string& name, const std::string& encoding, const std::string& data) {
-    if (!f_) return 0;
+    if (!f_ || schemas_.size() >= 65535) return 0;  // CO-22: ids wrap past 65535
     const auto id = static_cast<uint16_t>(schemas_.size() + 1);
     schemas_.push_back({id, name, encoding, data});
     ByteBuilder b;
@@ -80,13 +81,14 @@ uint16_t McapWriter::add_schema(const std::string& name, const std::string& enco
     b.str(name);
     b.str(encoding);
     b.str(data);  // u32 length + bytes, the same wire form as a string
+    if (b.failed) return 0;  // CO-22
     record(kSchema, b.buf, true);
     return failed_ ? 0 : id;
 }
 
 uint16_t McapWriter::add_channel(uint16_t schema_id, const std::string& topic, const std::string& message_encoding,
                                  const std::map<std::string, std::string>& metadata) {
-    if (!f_) return 0;
+    if (!f_ || channels_.size() >= 65535) return 0;  // CO-22
     const auto id = static_cast<uint16_t>(channels_.size() + 1);
     channels_.push_back({id, schema_id, topic, message_encoding, metadata});
     channel_counts_[id] = 0;
@@ -96,6 +98,7 @@ uint16_t McapWriter::add_channel(uint16_t schema_id, const std::string& topic, c
     b.str(topic);
     b.str(message_encoding);
     b.str_map(metadata);
+    if (b.failed) return 0;  // CO-22
     record(kChannel, b.buf, true);
     return failed_ ? 0 : id;
 }
@@ -128,9 +131,11 @@ bool McapWriter::add_attachment(const std::string& name, const std::string& medi
     b.u64(create_time);
     b.str(name);
     b.str(media_type);
+    if (data.size() > UINT32_MAX) return false;  // CO-22: attachment length is a u64, but str() caps at u32 elsewhere
     b.u64(static_cast<uint64_t>(data.size()));
     b.bytes(data.data(), data.size());
     b.u32(crc32_update(0, b.buf.data(), b.buf.size()));
+    if (b.failed) return false;  // CO-22
     const uint64_t offset = pos_;
     record(kAttachment, b.buf, true);
     attachments_.push_back({offset, pos_ - offset, log_time, create_time, data.size(), name, media_type});

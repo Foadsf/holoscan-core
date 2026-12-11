@@ -13,8 +13,14 @@ GATES = {"ate_sim3_mm": 15.0, "scale_error_pct": 5.0, "rot_err_deg": 1.0, "t_d_e
 
 def umeyama(src: np.ndarray, dst: np.ndarray, with_scale: bool) -> tuple[float, np.ndarray, np.ndarray]:
     """s, R, t minimising |dst - (s R src + t)|."""
+    src, dst = np.asarray(src, float), np.asarray(dst, float)
+    if len(src) < 2 or len(src) != len(dst):
+        raise ValueError(f"umeyama needs at least 2 matching points, got {len(src)} and {len(dst)}")
     mu_s, mu_d = src.mean(0), dst.mean(0)
     xs, xd = src - mu_s, dst - mu_d
+    # Coincident source points: the scale divides by the spread (zero), so there is no alignment to find.
+    if float(xs.var(0).sum()) == 0.0:
+        raise ValueError("umeyama: source points are coincident")
     U, D, Vt = np.linalg.svd(xd.T @ xs / len(src))
     S = np.eye(3)
     if np.linalg.det(U) * np.linalg.det(Vt) < 0:
@@ -27,6 +33,10 @@ def umeyama(src: np.ndarray, dst: np.ndarray, with_scale: bool) -> tuple[float, 
 def gt_poses_at(gt, t_ns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """GT camera rotation (nearest sample) and position (linear) at boot times."""
     tg = gt["t_ns"].astype(np.int64)
+    if len(tg) < 2:
+        raise ValueError("ground truth needs at least 2 poses to interpolate")
+    if np.any(np.diff(tg) <= 0):
+        raise ValueError("ground-truth timestamps must be strictly increasing (duplicate or out-of-order poses)")
     k = np.clip(np.searchsorted(tg, t_ns), 1, len(tg) - 1)
     a = ((t_ns - tg[k - 1]) / (tg[k] - tg[k - 1]))[:, None]
     p = (1 - a) * gt["p_wc"][k - 1] + a * gt["p_wc"][k]
@@ -64,26 +74,51 @@ def sample_mesh(V: np.ndarray, F: np.ndarray, spacing: float, rng=None) -> np.nd
 
 
 def surface_metrics(est_pts_world: np.ndarray, gt, thresholds_mm=(2.0, 5.0, 10.0)) -> dict:
-    """Accuracy: est -> GT mesh surface. Completeness: GT visible surface -> est. F-score at each threshold."""
+    """Accuracy: est -> GT mesh surface. Completeness: GT visible surface -> est. F-score at each threshold.
+
+    A missing input gives missing metrics (None, gate inconclusive) instead of a crash or NaN: no estimated
+    points, no GT mesh, or no visible GT points."""
     if len(est_pts_world) == 0:
-        return {"n_est": 0, "accuracy_mm": float("inf"), **{f"fscore_{int(t)}mm": 0.0 for t in thresholds_mm}}
-    mesh_pts = sample_mesh(gt["mesh_vertices"].astype(np.float64), gt["mesh_faces"], 0.0005)
+        return {"n_est": 0, "n_gt_visible": int(len(gt.get("visible_points", []))), "accuracy_mm": None,
+                "accuracy_median_mm": None, "completeness_mm": None,
+                **{f"fscore_{int(t)}mm": None for t in thresholds_mm}}
+    V = np.asarray(gt.get("mesh_vertices", []), dtype=np.float64)
+    F = np.asarray(gt.get("mesh_faces", []))
+    vis = np.asarray(gt.get("visible_points", []), dtype=np.float64)
+    if len(V) == 0 or len(F) == 0:
+        return {"n_est": int(len(est_pts_world)), "n_gt_visible": int(len(vis)), "accuracy_mm": None,
+                "accuracy_median_mm": None, "completeness_mm": None,
+                **{f"fscore_{int(t)}mm": None for t in thresholds_mm}}
+    mesh_pts = sample_mesh(V, F, 0.0005)
     d_acc = cKDTree(mesh_pts).query(est_pts_world)[0] * 1e3
-    vis = gt["visible_points"].astype(np.float64)
-    d_cmp = cKDTree(est_pts_world).query(vis)[0] * 1e3
     out = {"n_est": int(len(est_pts_world)), "n_gt_visible": int(len(vis)),
-           "accuracy_mm": float(np.mean(d_acc)), "accuracy_median_mm": float(np.median(d_acc)),
-           "completeness_mm": float(np.mean(d_cmp))}
+           "accuracy_mm": float(np.mean(d_acc)), "accuracy_median_mm": float(np.median(d_acc))}
+    if len(vis):
+        d_cmp = cKDTree(est_pts_world).query(vis)[0] * 1e3
+        out["completeness_mm"] = float(np.mean(d_cmp))
+    else:
+        d_cmp = np.zeros(0)
+        out["completeness_mm"] = None
     for t in thresholds_mm:
-        p, r = float(np.mean(d_acc < t)), float(np.mean(d_cmp < t))
-        out[f"precision_{int(t)}mm"], out[f"recall_{int(t)}mm"] = p, r
-        out[f"fscore_{int(t)}mm"] = 2 * p * r / (p + r) if p + r > 0 else 0.0
+        p = float(np.mean(d_acc < t))
+        if len(vis):
+            r = float(np.mean(d_cmp < t))
+            out[f"precision_{int(t)}mm"], out[f"recall_{int(t)}mm"] = p, r
+            out[f"fscore_{int(t)}mm"] = 2 * p * r / (p + r) if p + r > 0 else 0.0
+        else:
+            out[f"precision_{int(t)}mm"], out[f"recall_{int(t)}mm"] = p, None
+            out[f"fscore_{int(t)}mm"] = None
     return out
 
 
 def read_tum(path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     from scipy.spatial.transform import Rotation
-    a = np.loadtxt(path, ndmin=2)
+    try:
+        a = np.loadtxt(path, ndmin=2)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"malformed TUM trajectory {path}: {e}") from e
+    if a.ndim != 2 or a.shape[1] < 8 or len(a) == 0:
+        raise ValueError(f"malformed TUM trajectory {path}: expected rows of 8 columns, got shape {a.shape}")
     return np.round(a[:, 0] * 1e9).astype(np.int64), a[:, 1:4], Rotation.from_quat(a[:, 4:8]).as_matrix()
 
 
